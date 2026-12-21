@@ -71,6 +71,8 @@ pub use worker::{
     DeleteGroup, EXIFTOOL_TOO_OLD, Event as WorkerEvent, MetadataWorker, NO_JOURNAL, PositionRead,
     PositionsCancel, PreparedDelete, RequestId, SubmitError, WriteSetup,
 };
+#[cfg(windows)]
+pub use worker::{FolderAction, FolderChangeKind};
 
 use date::XmpCaptureTime;
 use edit::EditError;

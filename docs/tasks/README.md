@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T635](T635-folder-change-in-metadata-worker.md) | A folder rename or move, and its undo, as a request to the metadata worker | Open |
 
 ## Writing a task (owner and reviewer)
 

@@ -109,6 +109,9 @@ task of the later parts still gets `reviewing.md` §8 point 3's extra review whe
      tabs' files, view cores and thumbnails have the new paths (task 2); and also when the worker's
      answer is lost. A refusal after a hold that timed out names RawStride's own reading as the
      likely cause, not another program.
+   - Review of T635: a move's answer is the target joined with the folder's name **as sent**,
+     while Windows keeps the name on disk; the request sends the folder's long name in its letter
+     case on disk (never an 8.3 short name), or the following compares without regard to case.
    - Chain review: RawStride started inside the folder (its working directory, `main.rs:16133`)
      makes Windows refuse; this case is found and said, or the working directory is set elsewhere
      at start with relative paths still resolved.

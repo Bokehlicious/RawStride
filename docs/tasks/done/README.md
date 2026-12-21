@@ -641,3 +641,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T632](T632-folder-rename-and-move-one-drive.md) | A folder renamed or moved within one drive: checks, the move, undo (ADR 0035 FO1) |
 | [T633](T633-raw-jpeg-control-off-for-a-jpeg.md) | The RAW/JPEG control is off while the shown image is a JPEG or TIFF file |
 | [T634](T634-catalog-follows-a-moved-folder.md) | The catalog follows a folder RawStride renamed or moved on one drive (ADR 0035 FO3a) |
+| [T635](T635-folder-change-in-metadata-worker.md) | A folder rename or move, and its undo, as a request to the metadata worker (ADR 0035 FO4a) |

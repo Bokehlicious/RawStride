@@ -2608,6 +2608,9 @@ impl MetadataCache {
                     }
                 }
             }
+            // The folder changes (T635): handled by FO4a's later tasks.
+            #[cfg(windows)]
+            WorkerEvent::FolderChanged { .. } | WorkerEvent::FolderChangeUndone { .. } => {}
             // The moves (T170): `main.rs` takes their answers with `take_moves` (T173).
             WorkerEvent::Moved { id, image, result } => {
                 self.moves.push(MoveAnswer::Moved { id, image, result });

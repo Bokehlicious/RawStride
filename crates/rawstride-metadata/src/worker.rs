@@ -105,6 +105,8 @@ use crate::capture_time::{CaptureTimeChange, CaptureTimeReport};
 use crate::edit::{Edit, EditOptions, EditReport};
 use crate::exiftool::{ProcessInterrupt, ToolVersion};
 use crate::fileops;
+#[cfg(windows)]
+use crate::folder::{self, Change, Refusal};
 use crate::journal::Journal;
 use crate::read::MetadataRead;
 use crate::recycle::{self, DeleteError, DeleteRefusal};
@@ -217,6 +219,22 @@ pub enum SubmitError {
     Stopped,
 }
 
+/// A folder operation owned by the worker queue (ADR 0035 FO4a).
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderAction {
+    Rename(String),
+    MoveTo(PathBuf),
+}
+
+/// Which part of the original path to restore when undoing a folder change.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderChangeKind {
+    Rename,
+    Move,
+}
+
 #[derive(Debug)]
 pub enum Event {
     /// One entry per image sent, in order, with each image's error as text.
@@ -320,6 +338,24 @@ pub enum Event {
         moved: Vec<Moved>,
         result: std::result::Result<(), String>,
     },
+    /// The sent source and action, with the destination in the shell's spelling or a refusal.
+    #[cfg(windows)]
+    FolderChanged {
+        id: RequestId,
+        from: PathBuf,
+        action: FolderAction,
+        result: std::result::Result<PathBuf, Refusal>,
+    },
+    /// The undo starts at `from` (the sent new path). Its destination may differ from
+    /// `original` (the sent old path) after a later rename.
+    #[cfg(windows)]
+    FolderChangeUndone {
+        id: RequestId,
+        original: PathBuf,
+        from: PathBuf,
+        kind: FolderChangeKind,
+        result: std::result::Result<PathBuf, Refusal>,
+    },
     /// The answer to [`MetadataWorker::prepare_delete`] (T186): one entry per image, in the order
     /// sent.
     DeletePrepared {
@@ -355,6 +391,8 @@ impl Command {
                 | Request::Move { .. }
                 | Request::MoveBack { .. }
                 | Request::PrepareDelete { .. } => true,
+                #[cfg(windows)]
+                Request::ChangeFolder { .. } | Request::UndoFolderChange { .. } => true,
                 Request::ReadFilterValues { .. }
                 | Request::ReadPositions { .. }
                 | Request::ReadCatalogValues { .. }
@@ -439,6 +477,19 @@ enum Request {
     MoveBack {
         id: RequestId,
         moved: Vec<Moved>,
+    },
+    #[cfg(windows)]
+    ChangeFolder {
+        id: RequestId,
+        folder: PathBuf,
+        action: FolderAction,
+    },
+    #[cfg(windows)]
+    UndoFolderChange {
+        id: RequestId,
+        old: PathBuf,
+        new: PathBuf,
+        kind: FolderChangeKind,
     },
     PrepareDelete {
         id: RequestId,
@@ -736,6 +787,32 @@ impl MetadataWorker {
     pub fn move_back(&mut self, moved: Vec<Moved>) -> std::result::Result<RequestId, SubmitError> {
         let id = self.next_request_id();
         self.submit(Request::MoveBack { id, moved })?;
+        Ok(id)
+    }
+
+    /// Queues a folder rename or move after earlier writes, answered with [`Event::FolderChanged`].
+    /// The shell holds the folder before submitting either folder request.
+    #[cfg(windows)]
+    pub fn change_folder(
+        &mut self,
+        folder: PathBuf,
+        action: FolderAction,
+    ) -> std::result::Result<RequestId, SubmitError> {
+        let id = self.next_request_id();
+        self.submit(Request::ChangeFolder { id, folder, action })?;
+        Ok(id)
+    }
+
+    /// Queues the inverse using the shell's current paths, answered with [`Event::FolderChangeUndone`].
+    #[cfg(windows)]
+    pub fn undo_folder_change(
+        &mut self,
+        old: PathBuf,
+        new: PathBuf,
+        kind: FolderChangeKind,
+    ) -> std::result::Result<RequestId, SubmitError> {
+        let id = self.next_request_id();
+        self.submit(Request::UndoFolderChange { id, old, new, kind })?;
         Ok(id)
     }
 
@@ -1269,6 +1346,53 @@ impl Write {
     }
 }
 
+#[cfg(windows)]
+fn check_folder_path(path: &Path) -> std::result::Result<(), Refusal> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(Refusal::Other(
+            "Expected an absolute folder path without '..'".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn inverse_folder_change(
+    old: &Path,
+    kind: FolderChangeKind,
+) -> std::result::Result<Change<'_>, Refusal> {
+    // Validate the entire path before discarding its parent or name.
+    check_folder_path(old)?;
+    match kind {
+        FolderChangeKind::Rename => old
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(Change::Rename)
+            .ok_or_else(|| Refusal::Other(io::Error::from(io::ErrorKind::InvalidData).to_string())),
+        FolderChangeKind::Move => Ok(Change::MoveTo(old.parent().ok_or(Refusal::Root)?)),
+    }
+}
+
+#[cfg(windows)]
+fn apply_folder_change(from: &Path, change: Change<'_>) -> std::result::Result<PathBuf, Refusal> {
+    check_folder_path(from)?;
+    // Derive the shell path before moving. The canonical paths used for disk access
+    // would not match the tabs or the catalog.
+    let to = match change {
+        Change::Rename(name) => from.parent().ok_or(Refusal::Root)?.join(name),
+        Change::MoveTo(target) => {
+            check_folder_path(target)?;
+            target.join(from.file_name().ok_or(Refusal::Root)?)
+        }
+    };
+    folder::apply(from, change)?;
+    Ok(to)
+}
+
 fn handle(
     own: &mut OwnProcess<'_>,
     setup: Option<&WriteSetup>,
@@ -1278,6 +1402,8 @@ fn handle(
 ) -> Option<Event> {
     let (running, start_error) = match &request {
         Request::ReadEditorCrop { .. } | Request::ReadPositions { .. } => (None, None),
+        #[cfg(windows)]
+        Request::ChangeFolder { .. } | Request::UndoFolderChange { .. } => (None, None),
         _ => match own.backend() {
             Ok(running) => (Some(running), None),
             Err(error) => (None, Some(error)),
@@ -1476,6 +1602,32 @@ fn handle(
                 }
             };
             Event::MovedBack { id, moved, result }
+        }
+        #[cfg(windows)]
+        Request::ChangeFolder { id, folder, action } => {
+            let change = match &action {
+                FolderAction::Rename(name) => Change::Rename(name),
+                FolderAction::MoveTo(target) => Change::MoveTo(target),
+            };
+            let result = apply_folder_change(&folder, change);
+            Event::FolderChanged {
+                id,
+                from: folder,
+                action,
+                result,
+            }
+        }
+        #[cfg(windows)]
+        Request::UndoFolderChange { id, old, new, kind } => {
+            let result = inverse_folder_change(&old, kind)
+                .and_then(|change| apply_folder_change(&new, change));
+            Event::FolderChangeUndone {
+                id,
+                original: old,
+                from: new,
+                kind,
+                result,
+            }
         }
         // Neither delete request uses ExifTool (T186), as for a move.
         Request::PrepareDelete {
@@ -2436,6 +2588,10 @@ mod tests {
                     panic!("missing ExifTool unexpectedly succeeded")
                 }
                 Ok(Event::RatingWritten { .. }) => panic!("unexpected write result"),
+                #[cfg(windows)]
+                Ok(other @ (Event::FolderChanged { .. } | Event::FolderChangeUndone { .. })) => {
+                    panic!("unexpected event {other:?}")
+                }
                 Ok(
                     other @ (Event::MetadataRead { .. }
                     | Event::FocusPointRead { .. }
@@ -3511,6 +3667,196 @@ mod tests {
         assert!(raw.is_file() && dop.is_file());
     }
 
+    #[cfg(windows)]
+    mod folders {
+        use super::*;
+        use FolderAction::{MoveTo, Rename};
+        use FolderChangeKind::{Move, Rename as Renamed};
+        use std::fs;
+
+        fn populate(path: &Path, file: &str) {
+            fs::create_dir_all(path).unwrap();
+            file_in(path, file);
+        }
+
+        fn intact(path: &Path, file: &str) {
+            assert_eq!(names(path), [file]);
+            assert_eq!(fs::read(path.join(file)).unwrap(), file.as_bytes());
+        }
+
+        pub(super) fn answer(worker: &MetadataWorker, id: RequestId) -> Event {
+            worker
+                .events
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|e| panic!("waiting for request {id}, event channel: {e:?}"))
+        }
+
+        type Destination = std::result::Result<PathBuf, Refusal>;
+
+        fn change(worker: &mut MetadataWorker, folder: &Path, action: FolderAction) -> Destination {
+            let id = worker
+                .change_folder(folder.to_owned(), action.clone())
+                .unwrap();
+            match answer(worker, id) {
+                Event::FolderChanged {
+                    id: got,
+                    from,
+                    action: sent,
+                    result,
+                } => {
+                    assert_eq!(got, id);
+                    assert_eq!(from, folder);
+                    assert_eq!(sent, action);
+                    result
+                }
+                other => panic!("expected folder change {id}, got {other:?}"),
+            }
+        }
+
+        fn undo(
+            worker: &mut MetadataWorker,
+            old: &Path,
+            new: &Path,
+            kind: FolderChangeKind,
+        ) -> Destination {
+            let id = worker
+                .undo_folder_change(old.to_owned(), new.to_owned(), kind)
+                .unwrap();
+            match answer(worker, id) {
+                Event::FolderChangeUndone {
+                    id: got,
+                    original,
+                    from,
+                    kind: sent,
+                    result,
+                } => {
+                    assert_eq!(got, id);
+                    assert_eq!(original, old);
+                    assert_eq!(from, new);
+                    assert_eq!(sent, kind);
+                    result
+                }
+                other => panic!("expected folder undo {id}, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn rename_and_move_and_their_undos_use_shell_paths_without_a_write_setup() {
+            let root = TempDir::new("folder-round-trip");
+            let old = root.path().join("source");
+            let target = root.path().join("target");
+            populate(&old, "photo.jpg");
+            populate(&target, "other.jpg");
+            let mut worker = start_without_exiftool("folder-round-trip", None);
+            for (action, kind, expected) in [
+                (Rename("new".into()), Renamed, root.path().join("new")),
+                (MoveTo(target.clone()), Move, target.join("source")),
+            ] {
+                let new = change(&mut worker, &old, action).unwrap();
+                assert_eq!(new, expected);
+                assert!(!new.to_string_lossy().starts_with(r"\\?\"));
+                assert!(!old.exists());
+                intact(&new, "photo.jpg");
+                let restored = undo(&mut worker, &old, &new, kind).unwrap();
+                assert_eq!(restored, old);
+                assert!(!restored.to_string_lossy().starts_with(r"\\?\"));
+                assert!(!new.exists());
+                intact(&old, "photo.jpg");
+                intact(&target, "other.jpg");
+            }
+        }
+
+        #[test]
+        fn case_only_rename_changes_the_directory_entry() {
+            let root = TempDir::new("folder-case");
+            let old = root.path().join("photos");
+            populate(&old, "photo.jpg");
+            let mut worker = start_without_exiftool("folder-case", None);
+            let new = change(&mut worker, &old, Rename("Photos".into())).unwrap();
+            assert_eq!(new, root.path().join("Photos"));
+            assert_eq!(names(root.path()), ["Photos"]);
+            intact(&new, "photo.jpg");
+        }
+
+        #[test]
+        fn undo_move_keeps_a_later_name() {
+            let root = TempDir::new("folder-current-name");
+            let old = root.path().join("source");
+            let target = root.path().join("target");
+            populate(&old, "photo.jpg");
+            populate(&target, "other.jpg");
+            let mut worker = start_without_exiftool("folder-current-name", None);
+            let moved = change(&mut worker, &old, MoveTo(target.clone())).unwrap();
+            let renamed = change(&mut worker, &moved, Rename("current".into())).unwrap();
+            let back = undo(&mut worker, &old, &renamed, Move).unwrap();
+            assert_eq!(back, root.path().join("current"));
+            assert!(!old.exists());
+            intact(&back, "photo.jpg");
+            intact(&target, "other.jpg");
+        }
+
+        #[test]
+        fn taken_rename_and_move_leave_both_folders_intact() {
+            let root = TempDir::new("folder-taken");
+            let old = root.path().join("source");
+            let target = root.path().join("target");
+            populate(&old, "photo.jpg");
+            populate(&target, "other.jpg");
+            let mut worker = start_without_exiftool("folder-taken", None);
+            assert_eq!(
+                change(&mut worker, &old, Rename("target".into())),
+                Err(Refusal::Taken)
+            );
+            intact(&old, "photo.jpg");
+            intact(&target, "other.jpg");
+            let taken = target.join("source");
+            populate(&taken, "taken.jpg");
+            assert_eq!(
+                change(&mut worker, &old, MoveTo(target.clone())),
+                Err(Refusal::Taken)
+            );
+            intact(&old, "photo.jpg");
+            intact(&taken, "taken.jpg");
+            assert_eq!(fs::read(target.join("other.jpg")).unwrap(), b"other.jpg");
+        }
+
+        #[test]
+        fn undo_refuses_a_name_taken_since_the_rename() {
+            let root = TempDir::new("folder-undo-taken");
+            let old = root.path().join("source");
+            populate(&old, "photo.jpg");
+            let mut worker = start_without_exiftool("folder-undo-taken", None);
+            let new = change(&mut worker, &old, Rename("new".into())).unwrap();
+            populate(&old, "other.jpg");
+            assert_eq!(undo(&mut worker, &old, &new, Renamed), Err(Refusal::Taken));
+            intact(&old, "other.jpg");
+            intact(&new, "photo.jpg");
+        }
+
+        #[test]
+        fn relative_and_parent_components_are_refused_in_every_path_position() {
+            let root = TempDir::new("folder-invalid");
+            let source = root.path().join("source");
+            let target = root.path().join("target");
+            populate(&source, "photo.jpg");
+            populate(&target, "other.jpg");
+            let mut worker = start_without_exiftool("folder-invalid", None);
+            let refused = |result: Destination| {
+                assert!(matches!(result, Err(Refusal::Other(_))), "{result:?}");
+                intact(&source, "photo.jpg");
+                intact(&target, "other.jpg");
+            };
+            for bad in [PathBuf::from("relative"), target.join("..").join("source")] {
+                refused(change(&mut worker, &bad, Rename("new".into())));
+                refused(change(&mut worker, &source, MoveTo(bad.clone())));
+                for kind in [Renamed, Move] {
+                    refused(undo(&mut worker, &bad, &source, kind));
+                    refused(undo(&mut worker, &target.join("old"), &bad, kind));
+                }
+            }
+        }
+    }
+
     /// The tests below expect a group to pass T185's drive check, so the system's temporary
     /// folder must be on a fixed drive with the Recycle Bin on; if it is not, they fail with the
     /// refusal. Nothing goes to the Recycle Bin except in the ignored test.
@@ -3779,6 +4125,23 @@ mod tests {
                     Request::MoveBack {
                         id,
                         moved: Vec::new(),
+                    },
+                    true,
+                ),
+                (
+                    Request::ChangeFolder {
+                        id,
+                        folder: path(),
+                        action: FolderAction::MoveTo(path()),
+                    },
+                    true,
+                ),
+                (
+                    Request::UndoFolderChange {
+                        id,
+                        old: path(),
+                        new: path(),
+                        kind: FolderChangeKind::Rename,
                     },
                     true,
                 ),
@@ -4274,6 +4637,8 @@ mod tests {
                 | Event::MovedBack { id, .. }
                 | Event::DeletePrepared { id, .. }
                 | Event::Deleted { id, .. } => *id,
+                #[cfg(windows)]
+                Event::FolderChanged { id, .. } | Event::FolderChangeUndone { id, .. } => *id,
             }
         }
 
@@ -4467,6 +4832,61 @@ mod tests {
                 !reached(&files[2]) && !reached(&files[3]),
                 "a write queued at the drop reached ExifTool: {logged}"
             );
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn folder_change_and_undo_wait_for_the_rating_write_and_its_event() {
+            for n in [1, 2] {
+                let root = TempDir::new(&format!("folder-order-{n}"));
+                let journal = TempDir::new(&format!("folder-order-journal-{n}"));
+                let old = root.path().join("old");
+                let new = root.path().join("new");
+                std::fs::create_dir(&old).unwrap();
+                let file = image(&old, "photo.jpg", true);
+                let name = file.file_name().unwrap();
+                for (from, to, log_name) in [(&old, &new, "change.log"), (&new, &old, "undo.log")] {
+                    // The fake can only create its log while the source still exists.
+                    let log = from.join(log_name);
+                    let mut worker = start_slow(
+                        journal.path(),
+                        n,
+                        &[format!("{LOG_PREFIX}{}", log.display())],
+                    );
+                    let write = rate(&mut worker, &from.join(name));
+                    let changing = if from == &old {
+                        worker.change_folder(old.clone(), FolderAction::Rename("new".into()))
+                    } else {
+                        worker.undo_folder_change(
+                            old.clone(),
+                            new.clone(),
+                            FolderChangeKind::Rename,
+                        )
+                    }
+                    .unwrap();
+                    let first = folders::answer(&worker, write);
+                    assert!(
+                        matches!(first, Event::RatingWritten { id, .. } if id == write),
+                        "{first:?}"
+                    );
+                    let second = folders::answer(&worker, changing);
+                    assert_eq!(id_of(&second), changing);
+                    match second {
+                        Event::FolderChanged { result, .. }
+                        | Event::FolderChangeUndone { result, .. } => {
+                            assert_eq!(result.as_ref().unwrap(), to)
+                        }
+                        other => panic!("expected folder event, got {other:?}"),
+                    }
+                    assert!(!from.exists());
+                    assert!(to.join(name).is_file());
+                    let logged = std::fs::read_to_string(to.join(log_name)).unwrap();
+                    assert!(
+                        logged.contains(&*from.join(name).to_string_lossy()),
+                        "{logged}"
+                    );
+                }
+            }
         }
 
         #[test]
