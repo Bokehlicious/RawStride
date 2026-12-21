@@ -842,4 +842,6 @@ Items a user cannot notice. Read when a task in the area is written.
   once in T637's first ordinary run (2026-12-21) and passed in the unchanged rerun; T637 does not
   touch the watcher. The test takes `wait_until_applied(STOP_WAIT + 1 s)` returning in time as
   given (`crates/rawstride/src/watcher.rs:2112`), which `docs/TESTING.md` §4.8 does not allow.
+  Corrected the next time the watcher's tests are changed; a task of its own if it fails again
+  (owner, 2026-12-21, at the sort after FO4a1).
 
