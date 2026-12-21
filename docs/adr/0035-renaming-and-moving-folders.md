@@ -133,6 +133,9 @@
 - **A folder that holds a catalog folder, or lies inside one, on a disk whose catalog check is
   running** waits until the check is done (FO-Q9); so does any other catalog work on that disk
   (indexing, reads after a write), which opens its files (decided, owner, 2026-12-20, FO-Q24).
+  While it waits, the window stays open with the line that it waits and a Cancel button; nothing
+  is locked meanwhile: the folder's images are refused for writes, X, P, Delete and Ctrl+Z only
+  from when the change itself starts until it is done (decided, owner, 2026-12-21, FO-Q30).
 
 ### 2.6 Doing it
 
@@ -255,6 +258,7 @@
 | FO-Q27 | A folder undo that Windows refuses | **Decided (owner, 2026-12-20, FO4a's chain review):** shown, and the step removed from the list, as for images (§2.7) |
 | FO-Q28 | A tab on the moved folder | **Decided (owner, 2026-12-21, writing FO4a's task 2):** opened again on the new path; marking, current image and filter follow by file name; ratings, metadata and thumbnails read again (§2.6). Proposed by the reviewer because making every per-path cache follow (in about ten shell modules) would not fit one task; the cost is a reload like F5 after a rename |
 | FO-Q29 | The import's backup folder | **Decided (owner, 2026-12-21, FO4a's task 2 cold read):** as the destination: refused while an import runs (itself, a folder inside it, a folder holding it), and its path follows afterwards (§2.5, §2.6). The import writes into it as into the destination, so a rename during an import would split the backup between two folders |
+| FO-Q30 | A change waiting for catalog work | **Decided (owner, 2026-12-21, FO4a's task 4 cold read):** the window stays open with the waiting line and Cancel; nothing is locked while it waits; the folder's images are refused for writes, X, P, Delete and Ctrl+Z only while the change itself runs (§2.5). The cost: the window stays open during the wait |
 
 ## 5. Steps
 
