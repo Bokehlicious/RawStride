@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T644](T644-dragging-folders-in-the-trees.md) | Dragging folders in the folder and catalog trees | Open |
 
 ## Writing a task (owner and reviewer)
 

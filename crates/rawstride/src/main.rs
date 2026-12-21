@@ -3443,6 +3443,7 @@ struct Loupe {
     message: Option<String>,
     catalog_unavailable_shown: Option<String>,
     folder_run: Option<FolderRun>,
+    folder_drag: Option<LibraryDrag>,
     folder_choice: Option<FolderChoice>,
     chosen_folder: Option<PathBuf>,
     move_source: Option<PathBuf>,
@@ -16273,16 +16274,10 @@ impl Loupe {
     }
 
     #[cfg(windows)]
-    fn open_move_folder(&mut self, source: PathBuf) -> bool {
+    fn move_folder_source(source: &Path) -> Result<PathBuf, String> {
         use rawstride_metadata::folder::{Change, check};
-        if self.dialog_open() || self.folder_blocked().is_some() {
-            return false;
-        }
-        self.chosen_folder = None;
-        let Some(source) = rawstride::folder_spelling(&source) else {
-            self.folder_error(rawstride::refusal_text(&source, &Refusal::Missing));
-            return false;
-        };
+        let source = rawstride::folder_spelling(source)
+            .ok_or_else(|| rawstride::refusal_text(source, &Refusal::Missing))?;
         // A move to itself or its parent returns before the card check. Previewing a
         // rename to the existing name checks the source volume even with empty lists.
         let name = source
@@ -16292,18 +16287,37 @@ impl Loupe {
         if let Err(error) = check(&source, Change::Rename(name))
             && error != Refusal::Taken
         {
-            self.folder_error(rawstride::refusal_text(&source, &error));
+            return Err(rawstride::refusal_text(&source, &error));
+        }
+        Ok(source)
+    }
+
+    #[cfg(windows)]
+    fn move_target_reason(source: &Path, target: &Path) -> Option<String> {
+        use rawstride_metadata::folder::{Change, check};
+        check_target_path(target)
+            .and_then(|()| check(source, Change::MoveTo(target)))
+            .err()
+            .map(|error| rawstride::folder_target_reason(&error).to_owned())
+    }
+
+    #[cfg(windows)]
+    fn open_move_folder(&mut self, source: PathBuf) -> bool {
+        if self.dialog_open() || self.folder_blocked().is_some() {
             return false;
         }
+        self.chosen_folder = None;
+        let source = match Self::move_folder_source(&source) {
+            Ok(source) => source,
+            Err(reason) => {
+                self.folder_error(reason);
+                return false;
+            }
+        };
         let text = rawstride::move_folder_text(&source);
         let start = source.parent().map(Path::to_owned);
         self.move_source = Some(source.clone());
-        let reason = move |target: &Path| {
-            check_target_path(target)
-                .and_then(|()| check(&source, Change::MoveTo(target)))
-                .err()
-                .map(|error| rawstride::folder_target_reason(&error).to_owned())
-        };
+        let reason = move |target: &Path| Self::move_target_reason(&source, target);
         let favourites = self.library.favourites.entries();
         let targets = rawstride::folder_targets(
             favourites,
@@ -16391,7 +16405,6 @@ impl Loupe {
 
     #[cfg(windows)]
     fn start_chosen_move(&mut self, ctx: &egui::Context) {
-        use rawstride_metadata::folder::{Change, check};
         if self.folder_choice.is_some() {
             return;
         }
@@ -16401,6 +16414,16 @@ impl Loupe {
         let Some(target) = self.chosen_folder.take() else {
             return;
         };
+        self.start_folder_move(ctx, old, target);
+    }
+
+    #[cfg(windows)]
+    fn start_folder_move(&mut self, ctx: &egui::Context, old: PathBuf, target: PathBuf) {
+        use rawstride_metadata::folder::{Change, check};
+        if let Some(reason) = self.folder_blocked() {
+            self.message = Some(folder_text(reason));
+            return;
+        }
         let Some(target) = rawstride::folder_spelling(&target) else {
             self.folder_error(folder_text(FolderText::TargetRefused(
                 &old,
@@ -20771,6 +20794,7 @@ impl Loupe {
             ColumnState::Open => {
                 // The library (U4, T135): what was clicked is done after the column is drawn.
                 let mut library_actions = Vec::new();
+                let mut pointer = self.library_pointer();
                 let mut task_actions = Vec::new();
                 let active = self.tabs.active();
                 let active_folder = active.and_then(|tab| tab.folder.as_deref()).map(folder_key);
@@ -20807,7 +20831,7 @@ impl Loupe {
                             &shell,
                             catalog,
                             &refresh_hover,
-                            &mut library_actions,
+                            (&mut library_actions, &mut pointer),
                             &mut self.library_has_focus,
                         );
                         ui.add_space(PANEL_ROW_SPACING * 2.0);
@@ -20862,6 +20886,7 @@ impl Loupe {
                 if shown.inner {
                     self.settings.shell.left_column = ColumnState::Collapsed;
                 }
+                self.finish_library_pointer(&ctx, pointer, &mut library_actions);
                 for action in library_actions {
                     self.library_action(action);
                 }
@@ -21409,6 +21434,10 @@ impl Loupe {
             let keyboard_taken = search_took_key
                 || ctx.egui_wants_keyboard_input()
                 || (self.library_has_focus && matches!(key, egui::Key::Enter | egui::Key::Space));
+            if key == egui::Key::Escape && self.folder_drag.take().is_some() {
+                ctx.request_repaint();
+                continue;
+            }
             // Escape ends placing on the map and does nothing else (ADR 0028 L5-Q5, T595): after
             // the dialogs and questions above, before the key map, not while a text field has
             // the keyboard.
@@ -21497,6 +21526,15 @@ impl Loupe {
         self.check_placing();
         // A drag from the map strip is cancelled likewise (T596).
         self.check_map_drag();
+        if self.folder_drag.is_some()
+            && (self.dialog_open()
+                || self.folder_blocked().is_some()
+                || self.in_preview()
+                || self.settings.shell.columns_hidden
+                || self.settings.shell.left_column == ColumnState::Collapsed)
+        {
+            self.folder_drag = None;
+        }
         // The compare closes by itself when its preview, tab or held image is gone (T153); checked
         // here every frame, before anything of it is drawn.
         self.follow_compare();
@@ -26538,6 +26576,377 @@ fn draw_library_band(
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum FolderKey {
+    Path(PathBuf),
+    Catalog(CatalogRowId),
+}
+
+#[cfg(windows)]
+impl FolderKey {
+    fn resolve(&self) -> Option<PathBuf> {
+        match self {
+            Self::Path(path) => Some(path.clone()),
+            Self::Catalog(id) => id.connected_folder(),
+        }
+    }
+
+    fn source(&self) -> Result<PathBuf, String> {
+        let path = self.resolve().ok_or_else(|| {
+            let path = match self {
+                Self::Catalog(CatalogRowId::Folder { path, .. }) => Path::new(path),
+                _ => Path::new(""),
+            };
+            rawstride::refusal_text(path, &Refusal::Missing)
+        })?;
+        Loupe::move_folder_source(&path)
+    }
+
+    fn target(&self, source: &Path) -> Result<PathBuf, String> {
+        let path = self
+            .resolve()
+            .ok_or_else(|| rawstride::folder_target_reason(&Refusal::Missing).to_owned())?;
+        match Loupe::move_target_reason(source, &path) {
+            Some(reason) => Err(reason),
+            None => Ok(path),
+        }
+    }
+}
+
+struct LibraryDrag {
+    drag: rawstride::FolderDrag<FolderKey>,
+    click: LibraryAction,
+    scroll: Option<(LibrarySection, f32)>,
+}
+
+struct TreeContents {
+    row: egui::Response,
+    triangle: Option<(egui::Response, bool)>,
+    icon: Option<(LibraryIcon, egui::Rect)>,
+    name: egui::Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+impl TreeContents {
+    fn paint(self, ui: &mut egui::Ui, selected: bool, colours: &Palette) {
+        if let Some((icon, square)) = self.icon {
+            ui.painter().extend(icon_shapes(
+                icon,
+                square,
+                icon_colour(icon, false, selected, colours),
+            ));
+        }
+        let text = if selected {
+            colours.selection_text
+        } else {
+            colours.text
+        };
+        ui.painter().galley(self.name, self.galley, text);
+        library_focus_outline(ui, &self.row, colours, selected);
+        if let Some((triangle, expanded)) = self.triangle {
+            paint_tree_triangle(ui, &triangle, expanded, selected, colours);
+            library_focus_outline(ui, &triangle, colours, selected);
+        }
+    }
+}
+
+struct FolderHit {
+    key: FolderKey,
+    name: String,
+    collapsed: bool,
+    rect: egui::Rect,
+    painter: egui::Painter,
+    background: egui::layers::ShapeIdx,
+}
+
+/// Collect just the row and scroll area under the pointer. The background slot
+/// lets the check run after layout and still paint behind the icon and text.
+struct LibraryPointer {
+    enabled: bool,
+    active: Option<LibraryDrag>,
+    hit: Option<FolderHit>,
+    selected: Option<Box<(egui::Ui, TreeContents)>>,
+    area: Option<(LibrarySection, egui::Rect, f32)>,
+}
+
+impl LibraryPointer {
+    fn sense(&self) -> egui::Sense {
+        if self.enabled {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::click()
+        }
+    }
+
+    fn clicked(
+        &mut self,
+        response: &egui::Response,
+        triangle: Option<&egui::Response>,
+        source: impl FnOnce() -> (FolderKey, LibraryAction),
+    ) -> bool {
+        let pointer_click = response.clicked_by(egui::PointerButton::Primary);
+        let claimed = response.id.with("folder-drag-press");
+        // egui can give the triangle the click and its parent row the drag.
+        if !triangle.is_some_and(egui::Response::is_pointer_button_down_on)
+            && (response.is_pointer_button_down_on() || pointer_click)
+            && let Some(pos) = response.ctx.input(|i| {
+                i.pointer
+                    .primary_pressed()
+                    .then(|| i.pointer.press_origin().or(i.pointer.interact_pos()))
+                    .flatten()
+            })
+        {
+            // Ownership lasts through release even if a command becomes blocked
+            // or unblocked, or Escape cancels the gesture in between.
+            response
+                .ctx
+                .data_mut(|d| d.insert_temp(claimed, self.enabled));
+            if !self.enabled {
+                return response.clicked();
+            }
+            let (key, click) = source();
+            let mut drag = rawstride::FolderDrag::default();
+            drag.press(key, (pos.x, pos.y));
+            self.active = Some(LibraryDrag {
+                drag,
+                click,
+                scroll: None,
+            });
+        }
+        // Keyboard and accessibility activation still belong to egui.
+        response.clicked()
+            && (!pointer_click
+                || !response
+                    .ctx
+                    .data(|d| d.get_temp::<bool>(claimed).unwrap_or_default()))
+    }
+
+    fn tree_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        contents: TreeContents,
+        selected: bool,
+        colours: &Palette,
+    ) -> bool {
+        let focused = contents.row.has_focus()
+            || contents
+                .triangle
+                .as_ref()
+                .is_some_and(|(t, _)| t.has_focus());
+        // Only a selected target needs the result of the check before we can
+        // choose its foreground colours. Keep its scroll area's clip and style.
+        if selected
+            && self
+                .hit
+                .as_ref()
+                .is_some_and(|h| h.rect == contents.row.rect)
+        {
+            let child = ui.new_child(egui::UiBuilder::new().max_rect(contents.row.rect));
+            self.selected = Some(Box::new((child, contents)));
+        } else {
+            contents.paint(ui, selected, colours);
+        }
+        focused
+    }
+
+    fn target(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        key: impl FnOnce() -> FolderKey,
+        name: &str,
+        collapsed: bool,
+    ) {
+        if self.active.is_some() && ui.rect_contains_pointer(response.rect) {
+            self.hit = Some(FolderHit {
+                key: key(),
+                name: name.to_owned(),
+                collapsed,
+                rect: response.rect,
+                painter: ui.painter().clone(),
+                background: ui.painter().add(egui::Shape::Noop),
+            });
+        }
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        section: LibrarySection,
+        mut area: egui::ScrollArea,
+        rows: impl FnOnce(&mut egui::Ui, &mut Self) -> bool,
+    ) -> bool {
+        if let Some((which, offset)) = self.active.as_ref().and_then(|d| d.scroll)
+            && which == section
+        {
+            area = area.vertical_scroll_offset(offset);
+        }
+        let previous_hit = self.hit.take();
+        let output = area.show(ui, |ui| rows(ui, self));
+        let visible = output.inner_rect.intersect(ui.clip_rect());
+        if ui.rect_contains_pointer(visible) {
+            self.area = Some((section, visible, output.state.clamped_offset().y));
+        } else {
+            self.hit = previous_hit;
+        }
+        output.inner
+    }
+}
+
+impl Loupe {
+    fn library_pointer(&mut self) -> LibraryPointer {
+        let enabled = cfg!(windows) && !self.dialog_open() && self.folder_blocked().is_none();
+        let active = self.folder_drag.take().filter(|_| enabled);
+        LibraryPointer {
+            enabled,
+            active,
+            selected: None,
+            hit: None,
+            area: None,
+        }
+    }
+
+    fn finish_library_pointer(
+        &mut self,
+        ctx: &egui::Context,
+        mut pointer: LibraryPointer,
+        actions: &mut Vec<LibraryAction>,
+    ) {
+        let hover = self.handle_library_pointer(ctx, &mut pointer, actions);
+        let colours = palette(self.settings.shell.theme);
+        let marked = pointer.hit.filter(|_| hover);
+        if let Some(hit) = &marked {
+            hit.painter.set(
+                hit.background,
+                egui::Shape::rect_filled(hit.rect, 0.0, colours.hovered),
+            );
+        }
+        if let Some(deferred) = pointer.selected {
+            let (mut ui, contents) = *deferred;
+            let selected = marked.is_none_or(|hit| hit.rect != contents.row.rect);
+            contents.paint(&mut ui, selected, &colours);
+        }
+    }
+
+    /// Returns whether the row under the pointer should use its hover colours.
+    fn handle_library_pointer(
+        &mut self,
+        ctx: &egui::Context,
+        pointer: &mut LibraryPointer,
+        actions: &mut Vec<LibraryAction>,
+    ) -> bool {
+        use rawstride::{DragButton, DragFrame, DragRow, FolderDragEvent};
+        let Some(mut active) = pointer.active.take() else {
+            return false;
+        };
+        if self.dialog_open() || self.folder_blocked().is_some() {
+            return false;
+        }
+        // The key loop runs after the column. Give Escape priority even on release.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.folder_drag = Some(active);
+            return false;
+        }
+        let (position, button, seconds, dt) = ctx.input(|i| {
+            let button = if !i.focused {
+                DragButton::Lost
+            } else if i.pointer.primary_released() {
+                DragButton::Released
+            } else if i.pointer.primary_down() {
+                DragButton::Held
+            } else {
+                DragButton::Lost
+            };
+            (i.pointer.interact_pos(), button, i.time, i.stable_dt)
+        });
+        let Some(pos) = position else { return false };
+        let frame = DragFrame {
+            position: (pos.x, pos.y),
+            seconds,
+            button,
+            row: pointer.hit.as_ref().map(|hit| DragRow {
+                key: hit.key.clone(),
+                name: &hit.name,
+                collapsed: hit.collapsed,
+            }),
+            area: pointer.area.map(|(_, rect, _)| (rect.top(), rect.bottom())),
+        };
+        #[cfg(windows)]
+        let event = active
+            .drag
+            .frame(frame, FolderKey::source, |source, key| key.target(source));
+        #[cfg(not(windows))]
+        let event = active
+            .drag
+            .frame(frame, |_| Err(String::new()), |_, _| Err(String::new()));
+        let hover = match &event {
+            FolderDragEvent::Pressed | FolderDragEvent::Click(_) => pointer.selected.is_none(),
+            FolderDragEvent::Dragging { allowed, .. } => *allowed,
+            _ => false,
+        };
+        match event {
+            FolderDragEvent::Idle | FolderDragEvent::Cancelled(None) => {}
+            FolderDragEvent::Cancelled(Some(reason)) => self.message = Some(reason),
+            FolderDragEvent::Click(_) => actions.push(active.click),
+            FolderDragEvent::Pressed => self.folder_drag = Some(active),
+            FolderDragEvent::Dragging {
+                target,
+                allowed,
+                line,
+                open,
+                points_per_second,
+            } => {
+                let colours = palette(self.settings.shell.theme);
+
+                ctx.set_cursor_icon(if target.is_some() && !allowed {
+                    egui::CursorIcon::NotAllowed
+                } else {
+                    egui::CursorIcon::Grabbing
+                });
+                if let Some(line) = line {
+                    let painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::unique("folder-drag"),
+                    ));
+                    let screen = ctx.content_rect();
+                    let galley = painter.layout(
+                        line,
+                        egui::TextStyle::Body.resolve(&ctx.global_style()),
+                        colours.text,
+                        (screen.width() - 12.0).max(1.0),
+                    );
+                    let rect = egui::Rect::from_min_size(
+                        pos + egui::Vec2::splat(MAP_DRAG_PILE_OFFSET),
+                        galley.size(),
+                    );
+                    let rect = egui::Rect::from_min_size(
+                        rect.min.min(screen.max - rect.size()).max(screen.min),
+                        rect.size(),
+                    );
+                    painter.rect_filled(rect.expand(4.0), 2.0, colours.panel);
+                    painter.galley(rect.min, galley, colours.text);
+                }
+                if let Some(key) = open {
+                    actions.push(match key {
+                        FolderKey::Path(path) => LibraryAction::Toggle(path),
+                        FolderKey::Catalog(id) => LibraryAction::ToggleCatalogRow(id),
+                    });
+                }
+                active.scroll = pointer.area.filter(|_| points_per_second != 0.0).map(
+                    |(section, _, offset)| (section, (offset + points_per_second * dt).max(0.0)),
+                );
+                self.folder_drag = Some(active);
+                ctx.request_repaint();
+            }
+            #[cfg(windows)]
+            FolderDragEvent::Drop { source, target } => self.start_folder_move(ctx, source, target),
+            #[cfg(not(windows))]
+            FolderDragEvent::Drop { .. } => {}
+        }
+        hover
+    }
+}
+
 struct CatalogLibraryView<'a> {
     rename_blocked: Option<FolderText<'static>>,
     state: &'a CatalogState,
@@ -26560,7 +26969,7 @@ fn draw_library(
     shell: &ShellSettings,
     catalog: CatalogLibraryView<'_>,
     refresh_hover: &str,
-    actions: &mut Vec<LibraryAction>,
+    (actions, pointer): (&mut Vec<LibraryAction>, &mut LibraryPointer),
     has_focus: &mut bool,
 ) {
     let height = ui.available_height().max(0.0);
@@ -26624,31 +27033,34 @@ fn draw_library(
             continue;
         }
         *has_focus |= match section {
-            LibrarySection::Catalog => {
+            LibrarySection::Catalog => pointer.show(
+                ui,
+                section,
                 egui::ScrollArea::both()
                     .id_salt("library-catalog")
                     .max_height(height * TREE_HEIGHT_SHARE)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| draw_catalog_rows(ui, &catalog, &colours, actions))
-                    .inner
-            }
-            LibrarySection::Folders => {
+                    .auto_shrink([false, true]),
+                |ui, pointer| draw_catalog_rows(ui, &catalog, &colours, actions, pointer),
+            ),
+            LibrarySection::Folders => pointer.show(
+                ui,
+                section,
                 egui::ScrollArea::both()
                     .id_salt("library-tree")
                     .max_height(height * TREE_HEIGHT_SHARE)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        draw_tree(
-                            ui,
-                            library,
-                            catalog.active_folder,
-                            &colours,
-                            catalog.rename_blocked,
-                            actions,
-                        )
-                    })
-                    .inner
-            }
+                    .auto_shrink([false, true]),
+                |ui, pointer| {
+                    draw_tree(
+                        ui,
+                        library,
+                        catalog.active_folder,
+                        &colours,
+                        catalog.rename_blocked,
+                        actions,
+                        pointer,
+                    )
+                },
+            ),
             LibrarySection::Favourites | LibrarySection::Recent => {
                 let list = if section == LibrarySection::Favourites {
                     &library.favourites
@@ -26662,7 +27074,7 @@ fn draw_library(
                     section,
                     height * LIST_HEIGHT_SHARE,
                     &colours,
-                    actions,
+                    (actions, pointer),
                 )
             }
         };
@@ -26713,6 +27125,7 @@ fn draw_catalog_rows(
     catalog: &CatalogLibraryView<'_>,
     colours: &Palette,
     actions: &mut Vec<LibraryAction>,
+    pointer: &mut LibraryPointer,
 ) -> bool {
     if catalog.state != &CatalogState::Open {
         if let Some(text) = catalog_state_text(catalog.state) {
@@ -26756,7 +27169,16 @@ fn draw_catalog_rows(
     for (row, triangle_x, name_x, galley) in rows {
         let (_, rect) = ui.allocate_space(egui::vec2(width, height));
         let id = ui.make_persistent_id(("library-catalog", &row.id));
-        let response = ui.interact(rect, id, egui::Sense::click());
+        let folder = matches!(row.id, CatalogRowId::Folder { .. });
+        let response = ui.interact(
+            rect,
+            id,
+            if folder {
+                pointer.sense()
+            } else {
+                egui::Sense::click()
+            },
+        );
         let selected = row.selected(catalog.active_kind, catalog.active_folder);
         if catalog.scroll_to == Some(&row.id) {
             if selected {
@@ -26774,7 +27196,34 @@ fn draw_catalog_rows(
             || response.clone(),
             |triangle| response.union(triangle.clone()),
         );
-        paint_folder_row(ui, rect, selected, whole_row.hovered(), colours);
+        let action = || match &row.action {
+            Some(CatalogRowAction::Catalog(kind)) => LibraryAction::OpenCatalog(kind.clone()),
+            Some(CatalogRowAction::Open(path)) => LibraryAction::OpenFromOutside(path.clone()),
+            None => LibraryAction::ToggleCatalogRow(row.id.clone()),
+        };
+        let clicked = if folder {
+            pointer.clicked(&response, triangle.as_ref(), || {
+                (FolderKey::Catalog(row.id.clone()), action())
+            })
+        } else {
+            response.clicked()
+        };
+        paint_folder_row(
+            ui,
+            rect,
+            selected,
+            pointer.active.is_none() && whole_row.hovered(),
+            colours,
+        );
+        if folder {
+            pointer.target(
+                ui,
+                &whole_row,
+                || FolderKey::Catalog(row.id.clone()),
+                &row.text,
+                row.expandable() && !catalog.expansion.is_open(&row.id),
+            );
+        }
 
         let (icon_square, text_x) = icon_and_name_x(rect.left() + name_x, rect);
         let icon = match &row.id {
@@ -26782,34 +27231,24 @@ fn draw_catalog_rows(
             CatalogRowId::Disk(_) => Some(row.drive.map_or(LibraryIcon::FixedDrive, icon_of_drive)),
             _ => None,
         };
-        if let Some(icon) = icon {
-            let colour = icon_colour(icon, false, selected, colours);
-            ui.painter().extend(icon_shapes(icon, icon_square, colour));
-        }
         let text_y = rect.center().y - galley.size().y / 2.0;
-        let text_colour = if selected {
-            colours.selection_text
-        } else {
-            colours.text
-        };
-        ui.painter()
-            .galley(egui::pos2(text_x, text_y), galley, text_colour);
-
-        has_focus |= library_focus_outline(ui, &response, colours, selected);
-        if let Some(triangle) = triangle {
-            let expanded = catalog.expansion.is_open(&row.id);
-            paint_tree_triangle(ui, &triangle, expanded, selected, colours);
-            has_focus |= library_focus_outline(ui, &triangle, colours, selected);
-            if triangle.clicked() {
-                actions.push(LibraryAction::ToggleCatalogRow(row.id.clone()));
-            }
+        if triangle.as_ref().is_some_and(egui::Response::clicked) {
+            actions.push(LibraryAction::ToggleCatalogRow(row.id.clone()));
         }
-        if response.clicked() {
-            actions.push(match &row.action {
-                Some(CatalogRowAction::Catalog(kind)) => LibraryAction::OpenCatalog(kind.clone()),
-                Some(CatalogRowAction::Open(path)) => LibraryAction::OpenFromOutside(path.clone()),
-                None => LibraryAction::ToggleCatalogRow(row.id.clone()),
-            });
+        has_focus |= pointer.tree_contents(
+            ui,
+            TreeContents {
+                row: response,
+                triangle: triangle.map(|t| (t, catalog.expansion.is_open(&row.id))),
+                icon: icon.map(|icon| (icon, icon_square)),
+                name: egui::pos2(text_x, text_y),
+                galley,
+            },
+            selected,
+            colours,
+        );
+        if clicked {
+            actions.push(action());
         }
         if let CatalogRowId::Folder { volume_key, path } = &row.id
             && (whole_row.secondary_clicked() || whole_row.context_menu_opened())
@@ -27110,6 +27549,7 @@ fn draw_tree(
     colours: &Palette,
     rename_blocked: Option<FolderText<'static>>,
     actions: &mut Vec<LibraryAction>,
+    pointer: &mut LibraryPointer,
 ) -> bool {
     ui.spacing_mut().item_spacing.y = 0.0;
     let height = ui.spacing().interact_size.y;
@@ -27160,7 +27600,9 @@ fn draw_tree(
 
         // Salted as the lists' rows are, so the same folder in a list is another row.
         let id = ui.make_persistent_id(("library-tree", &node.path));
-        let sense = if node.expandable {
+        let sense = if node.expandable && node.drive.is_none() {
+            pointer.sense()
+        } else if node.expandable {
             egui::Sense::click()
         } else {
             egui::Sense::hover()
@@ -27175,8 +27617,15 @@ fn draw_tree(
                 &node.text,
             )
         });
-        let icon_colour = icon_colour(icon, !node.expandable, selected, colours);
         if !node.expandable {
+            let icon_colour = icon_colour(icon, true, selected, colours);
+            pointer.target(
+                ui,
+                &row,
+                || FolderKey::Path(node.path.clone()),
+                &node.text,
+                false,
+            );
             ui.painter()
                 .extend(icon_shapes(icon, icon_square, icon_colour));
             ui.painter().galley(name_pos, galley, colours.weak_text);
@@ -27185,24 +27634,46 @@ fn draw_tree(
 
         let triangle = tree_triangle(ui, rect, id, triangle_x, triangle_width);
         let whole_row = row.union(triangle.clone());
-        paint_folder_row(ui, rect, selected, whole_row.hovered(), colours);
-        ui.painter()
-            .extend(icon_shapes(icon, icon_square, icon_colour));
-        let text_colour = if selected {
-            colours.selection_text
+        let clicked = if node.drive.is_none() {
+            pointer.clicked(&row, Some(&triangle), || {
+                (
+                    FolderKey::Path(node.path.clone()),
+                    LibraryAction::Open(node.path.clone()),
+                )
+            })
         } else {
-            colours.text
+            row.clicked()
         };
-        ui.painter().galley(name_pos, galley, text_colour);
-
-        paint_tree_triangle(ui, &triangle, node.expanded, selected, colours);
-        has_focus |= library_focus_outline(ui, &row, colours, selected);
-        has_focus |= library_focus_outline(ui, &triangle, colours, selected);
-
+        paint_folder_row(
+            ui,
+            rect,
+            selected,
+            pointer.active.is_none() && whole_row.hovered(),
+            colours,
+        );
+        pointer.target(
+            ui,
+            &whole_row,
+            || FolderKey::Path(node.path.clone()),
+            &node.text,
+            !node.expanded,
+        );
         if triangle.clicked() {
             actions.push(LibraryAction::Toggle(node.path.clone()));
         }
-        if row.clicked() {
+        has_focus |= pointer.tree_contents(
+            ui,
+            TreeContents {
+                row,
+                triangle: Some((triangle, node.expanded)),
+                icon: Some((icon, icon_square)),
+                name: name_pos,
+                galley,
+            },
+            selected,
+            colours,
+        );
+        if clicked {
             actions.push(LibraryAction::Open(node.path.clone()));
         }
         whole_row.context_menu(|ui| {
@@ -27301,7 +27772,7 @@ fn draw_folder_list(
     section: LibrarySection,
     max_height: f32,
     colours: &Palette,
-    actions: &mut Vec<LibraryAction>,
+    (actions, pointer): (&mut Vec<LibraryAction>, &mut LibraryPointer),
 ) -> bool {
     let favourites = section == LibrarySection::Favourites;
     if list.is_empty() {
@@ -27318,11 +27789,14 @@ fn draw_folder_list(
     } else {
         "library-recent-list"
     };
-    egui::ScrollArea::vertical()
-        .id_salt(salt)
-        .max_height(max_height)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
+    pointer.show(
+        ui,
+        section,
+        egui::ScrollArea::vertical()
+            .id_salt(salt)
+            .max_height(max_height)
+            .auto_shrink([false, true]),
+        |ui, pointer| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
             let mut has_focus = false;
@@ -27346,7 +27820,20 @@ fn draw_folder_list(
                         &entry.name,
                     )
                 });
-                paint_folder_row(ui, rect, false, entry.exists && item.hovered(), colours);
+                pointer.target(
+                    ui,
+                    &item,
+                    || FolderKey::Path(entry.path.clone()),
+                    &entry.name,
+                    false,
+                );
+                paint_folder_row(
+                    ui,
+                    rect,
+                    false,
+                    pointer.active.is_none() && entry.exists && item.hovered(),
+                    colours,
+                );
                 let (icon_square, name_x) = icon_and_name_x(rect.left() + 4.0, rect);
                 let icon_colour = icon_colour(LibraryIcon::Folder, !entry.exists, false, colours);
                 ui.painter()
@@ -27416,8 +27903,8 @@ fn draw_folder_list(
                 });
             }
             has_focus
-        })
-        .inner
+        },
+    )
 }
 
 /// The inspector's contents (ADR 0017 §2.1, T110): the file name of the current image (wrapped,
@@ -29300,6 +29787,7 @@ fn prepare_loupe(
             message: None,
             catalog_unavailable_shown: None,
             folder_run: None,
+            folder_drag: None,
             folder_choice: None,
             chosen_folder: None,
             move_source: None,
@@ -43050,9 +43538,19 @@ mod tests {
 
                 /// The library's frame and what was clicked in it, which is not done.
                 fn library_frame_actions(
-                    &self,
+                    &mut self,
                     events: Vec<egui::Event>,
                 ) -> (Vec<egui::epaint::ClippedShape>, Vec<LibraryAction>) {
+                    let (output, actions) = self.library_output(events, None);
+                    (output.shapes, actions)
+                }
+
+                fn library_output(
+                    &mut self,
+                    events: Vec<egui::Event>,
+                    time: Option<f64>,
+                ) -> (egui::FullOutput, Vec<LibraryAction>) {
+                    self.loupe.library_has_focus = false;
                     let mut actions = Vec::new();
                     let active = self.loupe.tabs.active();
                     let active_folder =
@@ -43064,10 +43562,12 @@ mod tests {
                                 egui::Pos2::ZERO,
                                 egui::vec2(350.0, 900.0),
                             )),
+                            time,
                             events,
                             ..Default::default()
                         },
                         |ui| {
+                            let mut pointer = self.loupe.library_pointer();
                             draw_library(
                                 ui,
                                 &self.loupe.library,
@@ -43085,13 +43585,15 @@ mod tests {
                                     active_folder: active_folder.as_deref(),
                                 },
                                 "",
-                                &mut actions,
-                                &mut false,
-                            )
+                                (&mut actions, &mut pointer),
+                                &mut self.loupe.library_has_focus,
+                            );
+                            self.loupe
+                                .finish_library_pointer(ui.ctx(), pointer, &mut actions);
                         },
                     );
                     output.textures_delta.clear();
-                    (output.shapes, actions)
+                    (output, actions)
                 }
 
                 fn click_library_row(&mut self, text: &str) {
@@ -43166,6 +43668,332 @@ mod tests {
                     output.textures_delta.clear();
                     output.shapes
                 }
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_moves_to_tree_favorite_and_recent_and_undo_follows() {
+                use super::rename_folder::{ctrl_z, wait};
+                for row in ["tree", "favorite", "recent"] {
+                    let mut w = drag_window(row);
+                    let old = w.dir.0.join("Source");
+                    let target = w.dir.0.join("Target");
+                    let new = target.join("Source");
+                    w.loupe
+                        .tabs
+                        .open_in_active(old.clone(), vec![old.join("a.jpg")], 0)
+                        .unwrap();
+                    w.loupe.load_active_tab();
+                    let pos = drag_to(&mut w, "Target");
+                    w.library_frame(pointer_event(pos, false));
+                    wait(&w.ctx, &mut w.loupe, "drag move", |l| {
+                        l.folder_run.is_none()
+                    });
+                    assert!(
+                        new.join("a.jpg").is_file() && !old.exists(),
+                        "{row}: {:?}",
+                        w.loupe.message
+                    );
+                    assert_eq!(w.loupe.tabs.active().unwrap().folder.as_ref(), Some(&new));
+                    assert_eq!(
+                        w.loupe.message,
+                        Some(crate::folder_text(crate::FolderText::Moved(&old, &new)))
+                    );
+                    ctrl_z(&w.ctx, &mut w.loupe);
+                    wait(&w.ctx, &mut w.loupe, "undo drag", |l| {
+                        l.folder_run.is_none()
+                    });
+                    assert!(old.join("a.jpg").is_file() && !new.exists());
+                    assert_eq!(w.loupe.tabs.active().unwrap().folder.as_ref(), Some(&old));
+                }
+            }
+
+            #[cfg(windows)]
+            fn drag_window(row: &str) -> Window {
+                let mut w = Window::with_journal(&format!("drag-{row}"), true);
+                let old = w.dir.0.join("Source");
+                let target = w.dir.0.join("Target");
+                std::fs::create_dir_all(old.join("Inside")).unwrap();
+                std::fs::copy(w.dir.0.join("a.jpg"), old.join("a.jpg")).unwrap();
+                std::fs::create_dir_all(target.join("Child")).unwrap();
+                let drive = Drive::new(
+                    rawstride::catalog_place(&old).unwrap().letter,
+                    DriveKind::Fixed,
+                    None,
+                );
+                let root = drive.root();
+                let l = &mut w.loupe;
+                l.folder_timeout = Duration::from_secs(120);
+                l.settings.shell.library_folders = ColumnState::Open;
+                l.settings.shell.library_recent = ColumnState::Open;
+                l.settings.shell.library_favourites = ColumnState::Open;
+                l.library.tree = FolderTree::from_drives(&[drive]);
+                let mut paths = vec![old];
+                match row {
+                    "favorite" => {
+                        l.library.favourites.add(target);
+                    }
+                    "recent" => l.library.recent.record(target),
+                    _ => paths.push(target),
+                }
+                l.library.tree.toggle(&root, &|_| Ok(paths.clone()));
+                w
+            }
+
+            #[cfg(windows)]
+            fn marked_row(
+                w: &Window,
+                shapes: &[egui::epaint::ClippedShape],
+                pos: egui::Pos2,
+            ) -> bool {
+                let hover = palette(w.loupe.settings.shell.theme).hovered;
+                shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == hover && r.rect.contains(pos)))
+            }
+
+            #[cfg(windows)]
+            fn drag_to(w: &mut Window, name: &str) -> egui::Pos2 {
+                let shapes = w.library_frame(vec![]);
+                let from = visible_menu_label(&shapes, "Source").unwrap();
+                let to = visible_menu_label(&shapes, name).unwrap();
+                w.library_frame(pointer_event(from, true));
+                let shapes = w.library_frame(vec![egui::Event::PointerMoved(to)]);
+                assert!(marked_row(w, &shapes, to));
+                assert!(!marked_row(w, &shapes, from));
+                assert!(visible_menu_label(&shapes, &format!("Move to {name}")).is_some());
+                to
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_click_enter_space_and_favorite_open_without_moving() {
+                let mut w = drag_window("favorite");
+                w.click_library_row("Source");
+                let id = w.ctx.interaction_snapshot(|i| i.clicked).unwrap();
+                let old = w.dir.0.join("Source");
+                assert_eq!(w.loupe.tabs.active().unwrap().folder.as_ref(), Some(&old));
+                for key in [egui::Key::Enter, egui::Key::Space] {
+                    w.click_library_row("Target");
+                    assert_eq!(
+                        w.loupe.tabs.active().unwrap().folder.as_ref(),
+                        Some(&w.dir.0.join("Target"))
+                    );
+                    w.ctx.memory_mut(|m| m.request_focus(id));
+                    w.library_frame(vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }]);
+                    assert!(w.loupe.library_has_focus);
+                    assert_eq!(w.loupe.tabs.active().unwrap().folder.as_ref(), Some(&old));
+                }
+                assert!(old.is_dir() && w.loupe.folder_run.is_none());
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_refused_rows_and_release_outside_never_move() {
+                use crate::Refusal;
+                let mut w = drag_window("refused");
+                std::fs::create_dir(w.dir.0.join("Target").join("Source")).unwrap();
+                let old = w.dir.0.join("Source");
+                w.loupe.library.toggle(&old);
+                for (name, reason) in [
+                    ("Source", Refusal::Itself),
+                    ("Inside", Refusal::Inside),
+                    ("Target", Refusal::Taken),
+                ] {
+                    let shapes = w.library_frame(vec![]);
+                    let from = visible_menu_label(&shapes, "Source").unwrap();
+                    let to = visible_menu_label(&shapes, name).unwrap() + egui::vec2(12., 0.);
+                    w.library_frame(pointer_event(from, true));
+                    let (output, actions) =
+                        w.library_output(vec![egui::Event::PointerMoved(to)], None);
+                    assert!(actions.is_empty());
+                    assert_eq!(
+                        output.platform_output.cursor_icon,
+                        egui::CursorIcon::NotAllowed
+                    );
+                    assert!(!marked_row(&w, &output.shapes, to));
+                    let line = rawstride::folder_target_reason(&reason);
+                    assert!(visible_menu_label(&output.shapes, line).is_some(), "{line}");
+                    w.library_frame(pointer_event(to, false));
+                    assert_eq!(w.loupe.message.as_deref(), Some(line));
+                    assert!(w.loupe.folder_run.is_none() && old.is_dir());
+                }
+                let from = visible_menu_label(&w.library_frame(vec![]), "Source").unwrap();
+                w.library_frame(pointer_event(from, true));
+                w.library_frame(vec![egui::Event::PointerMoved(egui::pos2(150., 800.))]);
+                w.library_frame(pointer_event(egui::pos2(150., 800.), false));
+                assert_eq!(
+                    w.loupe.message.as_deref(),
+                    Some("No destination folder is under the pointer.")
+                );
+                assert!(w.loupe.folder_run.is_none() && old.is_dir());
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_press_keeps_the_hover_until_the_drag_starts() {
+                let mut w = drag_window("hover");
+                let from = visible_menu_label(&w.library_frame(vec![]), "Source").unwrap();
+                let hover = w.library_frame(vec![egui::Event::PointerMoved(from)]);
+                assert!(marked_row(&w, &hover, from));
+                let pressed = w.library_frame(pointer_event(from, true));
+                assert!(marked_row(&w, &pressed, from));
+                let held =
+                    w.library_frame(vec![egui::Event::PointerMoved(from + egui::vec2(2., 0.))]);
+                assert!(marked_row(&w, &held, from));
+                let (released, actions) = w.library_frame_actions(pointer_event(from, false));
+                assert!(marked_row(&w, &released, from));
+                assert_eq!(actions, [LibraryAction::Open(w.dir.0.join("Source"))]);
+                w.library_frame(pointer_event(from, true));
+                let dragging =
+                    w.library_frame(vec![egui::Event::PointerMoved(from + egui::vec2(12., 0.))]);
+                assert!(!marked_row(&w, &dragging, from));
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_click_survives_an_image_move_ending_before_release() {
+                let mut w = drag_window("unblocked");
+                w.loupe.moves.running = Some(crate::MoveRun::Undo(vec![]));
+                let from = visible_menu_label(&w.library_frame(vec![]), "Source").unwrap();
+                w.library_frame(pointer_event(from, true));
+                assert!(w.loupe.folder_drag.is_none());
+                w.loupe.moves.running = None;
+                let (_, actions) = w.library_frame_actions(pointer_event(from, false));
+                let old = w.dir.0.join("Source");
+                assert_eq!(actions, [LibraryAction::Open(old.clone())]);
+                for action in actions {
+                    w.loupe.library_action(action);
+                }
+                assert_eq!(w.loupe.tabs.active().unwrap().folder.as_ref(), Some(&old));
+                assert!(w.loupe.folder_run.is_none());
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_triangle_only_expands_the_tree() {
+                let mut w = drag_window("triangle");
+                let shapes = w.library_frame(vec![]);
+                let text = library_row_text(&shapes, "Source");
+                let spacing = w.ctx.global_style().spacing.clone();
+                let x = text.pos.x
+                    - crate::ICON_GAP
+                    - (spacing.interact_size.y - 4.0)
+                    - spacing.icon_width / 2.0;
+                let pos = egui::pos2(x, text.visual_bounding_rect().center().y);
+                w.library_frame(pointer_event(pos, true));
+                assert!(w.loupe.folder_drag.is_none());
+                let (_, actions) = w.library_frame_actions(pointer_event(pos, false));
+                assert_eq!(actions, [LibraryAction::Toggle(w.dir.0.join("Source"))]);
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_scrolls_the_favorites_at_the_bottom_edge() {
+                let mut w = drag_window("scroll");
+                for n in 0..30 {
+                    let path = w.dir.0.join(format!("Place{n}"));
+                    std::fs::create_dir(&path).unwrap();
+                    w.loupe.library.favourites.add(path);
+                }
+                let shapes = w.library_frame(vec![]);
+                let from = visible_menu_label(&shapes, "Source").unwrap();
+                let first = visible_menu_label(&shapes, "Place0").unwrap();
+                let clip = shapes
+                    .iter()
+                    .find(
+                        |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Place0"),
+                    )
+                    .unwrap()
+                    .clip_rect;
+                let edge = egui::pos2(first.x, clip.bottom() - 9.);
+                w.library_frame(pointer_event(from, true));
+                w.library_frame(vec![egui::Event::PointerMoved(edge)]);
+                let after = w.library_frame(vec![]);
+                assert!(
+                    library_row_text(&after, "Place0").pos.y
+                        < library_row_text(&shapes, "Place0").pos.y
+                );
+                assert_eq!(visible_menu_label(&after, "Source"), Some(from));
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_dialog_cancels_and_move_start_keeps_an_existing_run() {
+                let mut w = drag_window("dialog");
+                let to = drag_to(&mut w, "Target");
+                let old = w.dir.0.join("Source");
+                let target = w.dir.0.join("Target");
+                assert!(w.loupe.open_move_folder(old.clone()));
+                w.library_frame(vec![]);
+                assert!(w.loupe.folder_drag.is_none());
+                super::rename_folder::button(&w.ctx, &mut w.loupe, "Cancel");
+                w.library_frame(pointer_event(to, false));
+                assert!(w.loupe.folder_run.is_none() && old.is_dir());
+                w.loupe.open_rename(target.clone());
+                w.loupe
+                    .start_folder_move(&w.ctx, old.clone(), target.clone());
+                assert_eq!(w.loupe.folder_run.as_ref().unwrap().old, target);
+                assert_eq!(
+                    w.loupe.message,
+                    Some(crate::folder_text(crate::FolderText::Busy))
+                );
+                assert!(old.is_dir());
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_opens_a_closed_target_after_one_second() {
+                let mut w = drag_window("hold");
+                drag_to(&mut w, "Target");
+                let start = w.ctx.input(|i| i.time);
+                assert!(w.library_output(vec![], Some(start + 0.9)).1.is_empty());
+                let (_, actions) = w.library_output(vec![], Some(start + 1.01));
+                assert_eq!(actions, [LibraryAction::Toggle(w.dir.0.join("Target"))]);
+                for action in actions {
+                    w.loupe.library_action(action);
+                }
+                assert!(visible_menu_label(&w.library_frame(vec![]), "Child").is_some());
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_escape_keeps_marking_and_cancels_release() {
+                let mut w = drag_window("escape");
+                w.loupe.tabs.active_mut().unwrap().selection.all(&[1]);
+                let to = drag_to(&mut w, "Target");
+                super::press(
+                    &w.ctx,
+                    &mut w.loupe,
+                    egui::Key::Escape,
+                    egui::Modifiers::NONE,
+                );
+                assert!(w.loupe.folder_drag.is_none());
+                assert!(w.loupe.tabs.active().unwrap().selection.is_marked(1));
+                w.library_frame(pointer_event(to, false));
+                assert!(w.loupe.folder_run.is_none() && w.dir.0.join("Source").is_dir());
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_cancelled_and_blocked_by_image_move() {
+                let mut w = drag_window("busy");
+                let to = drag_to(&mut w, "Target");
+                w.loupe.moves.running = Some(crate::MoveRun::Undo(vec![]));
+                w.library_frame(vec![]);
+                assert!(w.loupe.folder_drag.is_none());
+                w.library_frame(pointer_event(to, false));
+                let from = visible_menu_label(&w.library_frame(vec![]), "Source").unwrap();
+                w.library_frame(pointer_event(from, true));
+                w.library_frame(vec![egui::Event::PointerMoved(to)]);
+                assert!(w.loupe.folder_drag.is_none());
+                w.loupe.moves.running = None;
+                w.library_frame(pointer_event(to, false));
+                assert!(w.loupe.folder_run.is_none() && w.dir.0.join("Source").is_dir());
             }
 
             #[cfg(windows)]
@@ -45241,6 +46069,102 @@ mod tests {
                         assert!(self.loupe.catalog_index.running());
                         until(|| self.reads.calls.load(Relaxed) == 1);
                     }
+                }
+
+                #[cfg(windows)]
+                fn catalog_drag_window(name: &str) -> Window {
+                    use super::{CatalogRowId, LibrarySummary, catalog_rows};
+                    let mut w = super::drag_window(name);
+                    let old = w.dir.0.join("Source");
+                    let target = w.dir.0.join("Target");
+                    let source = catalog_place(&old).unwrap();
+                    w.open();
+                    w.store(&source);
+                    w.click_library_row("Catalog");
+                    w.loupe.settings.shell.library_catalog = rawstride::ColumnState::Open;
+                    let disk = CatalogRowId::Disk(source.volume_key.clone());
+                    let roots = [source, catalog_place(&target).unwrap()]
+                        .into_iter()
+                        .map(|p| rawstride_catalog::RootRow {
+                            volume_key: p.volume_key,
+                            label: p.label,
+                            last_letter: Some(p.letter),
+                            last_seen: None,
+                            path: p.path,
+                        })
+                        .collect();
+                    w.loupe.library_catalog_rows = Some(Ok(catalog_rows(
+                        LibrarySummary {
+                            folders: vec![],
+                            months: vec![],
+                            undated: false,
+                            missing: 0,
+                            unreadable: 0,
+                        },
+                        roots,
+                        &read_drives(),
+                        std::path::Path::is_dir,
+                    )));
+                    w.loupe.library_catalog.toggle(disk);
+                    w
+                }
+
+                #[cfg(windows)]
+                #[test]
+                fn folder_drag_selected_target_uses_hover_text_in_both_light_trees() {
+                    use super::{library_row_text, marked_row, pointer_event, visible_menu_label};
+                    for mut w in [
+                        super::drag_window("light-tree"),
+                        catalog_drag_window("light-catalog"),
+                    ] {
+                        w.loupe.settings.shell.theme = crate::Theme::Light;
+                        let colours = crate::palette(crate::Theme::Light);
+                        w.click_library_row("Target");
+                        let shapes = w.library_frame(vec![]);
+                        assert_eq!(
+                            library_row_text(&shapes, "Target").fallback_color,
+                            colours.selection_text
+                        );
+                        let from = visible_menu_label(&shapes, "Source").unwrap();
+                        let to = visible_menu_label(&shapes, "Target").unwrap();
+                        w.library_frame(pointer_event(from, true));
+                        let shapes = w.library_frame(vec![egui::Event::PointerMoved(to)]);
+                        assert!(marked_row(&w, &shapes, to));
+                        assert_eq!(
+                            library_row_text(&shapes, "Target").fallback_color,
+                            colours.text
+                        );
+                        let away = w.library_frame(vec![egui::Event::PointerMoved(from)]);
+                        assert_eq!(
+                            library_row_text(&away, "Target").fallback_color,
+                            colours.selection_text
+                        );
+                    }
+                }
+
+                #[cfg(windows)]
+                #[test]
+                fn folder_drag_between_connected_catalog_rows_follows_the_stored_root() {
+                    use super::super::rename_folder::wait;
+                    use super::{drag_to, pointer_event};
+                    let mut w = catalog_drag_window("catalog");
+                    let old = w.dir.0.join("Source");
+                    let target = w.dir.0.join("Target");
+                    let to = drag_to(&mut w, "Target");
+                    w.library_frame(pointer_event(to, false));
+                    wait(&w.ctx, &mut w.loupe, "catalog drag move", |l| {
+                        l.folder_run.is_none()
+                    });
+                    let new = target.join("Source");
+                    assert!(
+                        new.join("a.jpg").is_file() && !old.exists(),
+                        "{:?}",
+                        w.loupe.message
+                    );
+                    w.finish();
+                    let roots = w.loupe.catalog.roots().unwrap();
+                    assert_eq!(roots.len(), 1);
+                    assert_eq!(roots[0].path, catalog_place(&new).unwrap().path);
                 }
 
                 #[cfg(windows)]
@@ -51903,7 +52827,7 @@ mod tests {
                             let tabs = &search.window.loupe.tabs;
                             tabs.titles()[tabs.active_index()].clone()
                         };
-                        let highlighted = |window: &Window, label| {
+                        let highlighted = |window: &mut Window, label| {
                             let (shapes, _) = window.library_frame_actions(Vec::new());
                             let text = super::super::library_row_text(&shapes, label);
                             let selection = palette(window.loupe.settings.shell.theme).selection;
@@ -51915,8 +52839,8 @@ mod tests {
                         };
                         assert_eq!(title(&search), "March 2024");
                         assert_eq!(search.tab().files.to_vec(), [search.paths[0].clone()]);
-                        assert!(highlighted(&search.window, "March"));
-                        assert!(!highlighted(&search.window, "All Photos"));
+                        assert!(highlighted(&mut search.window, "March"));
+                        assert!(!highlighted(&mut search.window, "All Photos"));
 
                         search.window.loupe.apply_filter_menu_choice(
                             &search.window.ctx,
@@ -51924,8 +52848,8 @@ mod tests {
                         );
                         assert_eq!(title(&search), "All Photos");
                         assert_eq!(search.search().kind, month);
-                        assert!(!highlighted(&search.window, "March"));
-                        assert!(highlighted(&search.window, "All Photos"));
+                        assert!(!highlighted(&mut search.window, "March"));
+                        assert!(highlighted(&mut search.window, "All Photos"));
                         search.draw_frame(Vec::new());
                         search.wait_for_reply();
                         assert_eq!(search.tab().files.len(), search.paths.len());

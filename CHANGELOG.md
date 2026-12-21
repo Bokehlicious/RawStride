@@ -25,6 +25,11 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   holding one of that name, a folder reached through a link, another drive, which comes in a later
   version). The folder moves within the drive as a rename does: tabs, favorites, recent folders,
   the import's folders and the catalog follow, and Ctrl+Z moves it back.
+- Folders can be moved by dragging in the library, within a drive: onto another folder in the
+  tree, a favorite or a recent folder, or from one catalog folder to another. A line beside the
+  pointer says where the folder goes or why it cannot go there. A closed folder opens when you
+  hold over it for about a second, and the list scrolls near its edges. The move happens when
+  you release, without a question; Esc cancels the drag, and Ctrl+Z moves the folder back.
 - An "×" at the right end of the preview's top line closes the preview with the mouse, as G does;
   its tooltip names the key.
 
