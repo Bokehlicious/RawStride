@@ -92,7 +92,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | Task | Title | Status |
 |---|---|---|
 | [T660](T660-right-click-on-a-pin-keeps-the-marking.md) | A right-click on a pin keeps the marking | Ready for review |
-| [T661](T661-only-images-in-the-map-area.md) | The filmstrip can show only the images in the map area | Open |
+| [T661](T661-only-images-in-the-map-area.md) | The filmstrip can show only the images in the map area | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

@@ -204,12 +204,12 @@ use rawstride::{
     template_variables_text,
 };
 use rawstride::{
-    KeptView, MapClusters, MapSwitch, PinAfterWrite, cluster_files, has_other_position,
-    is_at_place, map_images, map_switch_text, mark_images_here_text, no_positions_text,
-    only_without_text, others_have_position_text, position_counts_text, position_mark,
-    reading_positions_text, replace_button_text, replace_position_question, same_place,
-    set_position_button_text, set_position_for_marked_text, set_position_question, strip_list,
-    write_running_text,
+    KeptView, MapClusters, MapSwitch, PinAfterWrite, TabMap, cluster_files, has_other_position,
+    in_map_area, is_at_place, map_images, map_switch_text, mark_images_here_text,
+    no_images_in_area_text, no_positions_text, only_in_area_text, only_without_text,
+    others_have_position_text, position_counts_text, position_mark, reading_positions_text,
+    replace_button_text, replace_position_question, same_place, set_position_button_text,
+    set_position_for_marked_text, set_position_question, strip_list, write_running_text,
 };
 use rawstride::{
     KeyPress, KeyRefusal, KeySlot, SETTINGS_WINDOW_MIN, add_profile_suffixes,
@@ -12091,16 +12091,29 @@ impl Loupe {
             self.map_drag = None;
         }
         self.paint_map_drag(ui.ctx());
+        let mut ticked = false;
         if let Some(tab) = self.tabs.active_mut() {
-            let response = strip
-                .add_enabled_ui(!blocked, |ui| {
-                    map_strip_checkbox(ui, &mut tab.map.only_without)
-                })
+            let [without, in_area] = strip
+                .add_enabled_ui(!blocked, |ui| map_strip_checkboxes(ui, &mut tab.map))
                 .inner;
-            if response.changed() {
-                response.surrender_focus();
-                ui.ctx().request_repaint();
+            // They exclude each other: the one ticked or unticked leaves the other unticked.
+            if without.changed() {
+                tab.map.only_in_area = false;
             }
+            if in_area.changed() {
+                tab.map.only_without = false;
+            }
+            for response in [without, in_area] {
+                if response.changed() {
+                    response.surrender_focus();
+                    ui.ctx().request_repaint();
+                    ticked = true;
+                }
+            }
+        }
+        if ticked {
+            // The new list is scrolled to the current image, whichever box was ticked.
+            self.clear_map_strip_follow();
         }
     }
 
@@ -12167,13 +12180,10 @@ impl Loupe {
                     .pins
                     .binary_search_by_key(&tab.current, |pin| pin.file)
                 && let Some(pin) = images.pins.get(index)
+                && !in_map_area(&view, pin.point)
+                && let Some(moved) = rawstride::view_showing(view, pin.point)
             {
-                let [x, y] = view.to_screen(pin.point);
-                if (!(0.0..=width).contains(&x) || !(0.0..=height).contains(&y))
-                    && let Some(moved) = rawstride::view_showing(view, pin.point)
-                {
-                    changed = moved;
-                }
+                changed = moved;
             }
         }
         let response = map_pointer(ui, rect, enabled, &self.map_covers, &mut changed);
@@ -12356,6 +12366,8 @@ impl Loupe {
         }
         self.map_images = Some(images);
         self.map_clusters = worker;
+        // The buttons below change the next frame's view.
+        let drawn = changed;
         let (show_all, column) = map_controls(ui, rect, enabled, &mut changed);
         let mut covers = vec![column];
         if let Some(placing) = self.placing_image() {
@@ -12395,6 +12407,7 @@ impl Loupe {
         // answer before the next frame's fit (K-Q156).
         self.map_drawn_view = (!show_all).then_some((tab_index, changed));
         if let Some(tab) = self.tabs.active_mut() {
+            tab.map.area = Some(drawn);
             tab.map.followed = tab
                 .visible
                 .binary_search(&tab.current)
@@ -15804,6 +15817,7 @@ impl Loupe {
             if map { tab.visible.len() } else { list.len() },
             map && tab.map.only_without,
         );
+        let only_in_area = map && tab.map.only_in_area;
         let show_edit_marks = self.settings.shell.edit_marks;
         let count = list.len();
         let cwd = std::env::current_dir().ok();
@@ -15940,6 +15954,16 @@ impl Loupe {
             let image = image_area_from(lab.as_ref());
             let marked_width = lab.unwrap_or_default().marked_width;
             painter.rect_filled(rect, 0.0, image.background);
+            if only_in_area && list.is_empty() {
+                let galley = painter.layout(
+                    no_images_in_area_text().to_owned(),
+                    egui::FontId::proportional(18.0),
+                    image_area::TEXT,
+                    width,
+                );
+                let place = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+                painter.galley(place.min, galley, image_area::TEXT);
+            }
             let shown = filmstrip_range(count, offset, width, 0);
             for (position, &index) in shown.clone().zip(list.get(shown).unwrap_or(&[])) {
                 let Some((_, path, marked, mark)) = cell_of(index) else {
@@ -25068,8 +25092,33 @@ fn search_waiting(
 
 const FILMSTRIP_HEIGHT: f32 = FILMSTRIP_IMAGE_HEIGHT + FILMSTRIP_LABEL_HEIGHT;
 
-fn map_strip_checkbox(ui: &mut egui::Ui, only_without: &mut bool) -> egui::Response {
-    with_field_border(ui, |ui| ui.checkbox(only_without, only_without_text()))
+/// The two check boxes under the map's filmstrip, `only_without`'s and `only_in_area`'s: side by
+/// side when they fit in the width, otherwise one below the other, where a long text wraps.
+fn map_strip_checkboxes(ui: &mut egui::Ui, map: &mut TabMap) -> [egui::Response; 2] {
+    let draw = |ui: &mut egui::Ui, map: &mut TabMap| {
+        with_field_border(ui, |ui| {
+            [
+                ui.checkbox(&mut map.only_without, only_without_text()),
+                ui.checkbox(&mut map.only_in_area, only_in_area_text()),
+            ]
+        })
+    };
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("map-strip-row")
+            .layout(egui::Layout::left_to_right(egui::Align::Min))
+            .sizing_pass()
+            .invisible(),
+    );
+    draw(&mut row, &mut TabMap::default());
+    // `Align::Min` both here and above: the measured height is the drawn one.
+    let layout = if row.min_rect().width() <= ui.available_width() {
+        egui::Layout::left_to_right(egui::Align::Min)
+    } else {
+        egui::Layout::top_down(egui::Align::Min)
+    };
+    ui.scope_builder(egui::UiBuilder::new().layout(layout), |ui| draw(ui, map))
+        .inner
 }
 
 fn map_strip_top(ui: &mut egui::Ui, rect: egui::Rect) -> Option<f32> {
@@ -25077,7 +25126,7 @@ fn map_strip_top(ui: &mut egui::Ui, rect: egui::Rect) -> Option<f32> {
     if rect.height() < MIN_MAP_HEIGHT + FILMSTRIP_HEIGHT {
         return None;
     }
-    // Measure the actual checkbox, including a label that needs to wrap in a narrow window.
+    // Measure the actual check boxes, as a narrow window lays them out and wraps their labels.
     let mut measure = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("map-strip-measure")
@@ -25086,8 +25135,10 @@ fn map_strip_top(ui: &mut egui::Ui, rect: egui::Rect) -> Option<f32> {
             .sizing_pass()
             .invisible(),
     );
-    let checkbox = measure.add_enabled_ui(true, |ui| map_strip_checkbox(ui, &mut false));
-    let height = FILMSTRIP_HEIGHT + ui.spacing().item_spacing.y + checkbox.response.rect.height();
+    let boxes = measure.add_enabled_ui(true, |ui| {
+        map_strip_checkboxes(ui, &mut TabMap::default());
+    });
+    let height = FILMSTRIP_HEIGHT + ui.spacing().item_spacing.y + boxes.response.rect.height();
     let top = rect.bottom() - height;
     (top - rect.top() >= MIN_MAP_HEIGHT).then_some(top)
 }
@@ -37794,6 +37845,7 @@ mod tests {
                 dir: PathBuf,
                 paths: [PathBuf; 2],
                 time: f64,
+                width: f32,
                 height: f32,
                 draw_location: bool,
                 output_commands: Vec<egui::OutputCommand>,
@@ -37998,6 +38050,7 @@ mod tests {
                         dir,
                         paths,
                         time: 0.0,
+                        width: 1000.0,
                         height: 700.0,
                         draw_location: false,
                         output_commands: Vec::new(),
@@ -38022,6 +38075,7 @@ mod tests {
                         loupe,
                         ctx,
                         time,
+                        width,
                         height,
                         draw_location,
                         output_commands,
@@ -38034,7 +38088,7 @@ mod tests {
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
-                                egui::vec2(1000.0, *height),
+                                egui::vec2(*width, *height),
                             )),
                             time: Some(*time),
                             events,
@@ -41414,6 +41468,317 @@ mod tests {
                 assert!(!rawstride::strip_list(window.tab()).contains(&0));
                 assert_eq!(window.tab().current, 1);
                 assert_eq!(marked(&window), [0]);
+            }
+
+            // --- Show only images in the map area (ADR 0028 L3-Q19, T661) ---
+
+            /// The indexes of `photos`' images whose names are painted in the filmstrip.
+            fn strip_names(shapes: &[egui::epaint::ClippedShape]) -> Vec<usize> {
+                (0..12)
+                    .filter(|index| {
+                        visible_menu_label(shapes, &format!("frame-{index}.jpg")).is_some()
+                    })
+                    .collect()
+            }
+
+            /// Drags the map 800 points to the left and returns the shapes of the frame in which
+            /// it moved. In `map_with_marked`'s view that is 70.3° of longitude, from 10° E to
+            /// about 80° E, with about 43° shown on each side.
+            fn drag_map_west(window: &mut MapWindow) -> Vec<egui::epaint::ClippedShape> {
+                let rect = map_rect(&window.frame(vec![]));
+                let start = rect.center() + egui::vec2(400.0, 60.0);
+                let end = start - egui::vec2(800.0, 0.0);
+                window.frame(vec![egui::Event::PointerMoved(start)]);
+                window.frame(vec![pointer_button(start, true)]);
+                let shapes = window.frame(vec![egui::Event::PointerMoved(end)]);
+                window.frame(vec![pointer_button(end, false)]);
+                shapes
+            }
+
+            #[test]
+            fn the_map_area_box_filters_only_the_strip_and_follows_a_drag_and_a_zoom() {
+                let mut window = MapWindow::new("map-area-strip");
+                let files = window.photos(6);
+                window.fill_positions(&[
+                    Some((0.0, 10.0)),
+                    Some((0.0, 30.0)),
+                    Some((0.0, 100.0)),
+                    None,
+                ]);
+                let tab = window.loupe.tabs.active_mut().unwrap();
+                tab.filter_values.mark_in_flight(&files[4..5].to_vec());
+                tab.filter_values.mark_unreadable(&files[5..]);
+                map_with_marked(&mut window, &[]);
+                window.wait_for_build();
+                let shapes = window.frame(vec![]);
+                assert_eq!(strip_names(&shapes), [0, 1, 2, 3, 4, 5]);
+                let pins = pin_centres(&shapes);
+                assert!(!pins.is_empty());
+                let line = window.loupe.next_status.line.clone();
+                assert!(line.contains(&rawstride::reading_positions_text(5, 6)));
+                let work = window.loupe.map_work;
+                assert!(!window.tab().map.only_in_area);
+
+                window.click_text(rawstride::only_in_area_text());
+                assert!(window.tab().map.only_in_area);
+                let shapes = window.frame(vec![]);
+                assert_eq!(strip_names(&shapes), [0, 1]);
+                assert_eq!(pin_centres(&shapes), pins);
+                assert_eq!(window.loupe.next_status.line, line);
+
+                // The strip follows in the frame that moves the map.
+                assert_eq!(strip_names(&drag_map_west(&mut window)), [2]);
+                window.click_text("−");
+                assert_eq!(strip_names(&window.frame(vec![])), [0, 1, 2]);
+                window.click_text("+");
+                assert_eq!(strip_names(&window.frame(vec![])), [2]);
+                assert_eq!(window.loupe.next_status.line, line);
+                assert_eq!(window.tab().visible, [0, 1, 2, 3, 4, 5]);
+                assert_eq!(window.tab().preview_list(false), window.tab().visible);
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(window.loupe.map_work, work, "the pins are not built again");
+            }
+
+            #[test]
+            fn the_current_and_marked_images_that_leave_the_map_area_are_kept_and_the_map_stays() {
+                let mut window = MapWindow::new("map-area-current");
+                window.photos(4);
+                window.fill_positions(&[
+                    Some((0.0, 10.0)),
+                    Some((0.0, 12.0)),
+                    Some((0.0, 60.0)),
+                    Some((0.0, 100.0)),
+                ]);
+                map_with_marked(&mut window, &[0, 1]);
+                window.click_text(rawstride::only_in_area_text());
+                assert_eq!(strip_names(&window.frame(vec![])), [0, 1]);
+                drag_map_west(&mut window);
+                let view = window.tab().map.view;
+                assert!(view.is_some());
+                for _ in 0..3 {
+                    assert_eq!(strip_names(&window.frame(vec![])), [2, 3]);
+                    assert_eq!(window.tab().current, 0);
+                    assert_eq!(marked(&window), [0, 1]);
+                    assert_eq!(window.tab().map.view, view);
+                }
+
+                for current in [2, 3] {
+                    window.key(egui::Key::ArrowRight, false);
+                    window.frame(vec![]);
+                    assert_eq!(window.tab().current, current);
+                    assert_eq!(window.tab().map.view, view);
+                }
+            }
+
+            #[test]
+            fn select_all_home_and_end_use_the_images_in_the_map_area_and_the_map_stays() {
+                let mut window = MapWindow::new("map-area-keys");
+                window.photos(3);
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 100.0)), Some((0.0, 20.0))]);
+                window.loupe.tabs.active_mut().unwrap().current = 1;
+                map_with_marked(&mut window, &[]);
+                window.click_text(rawstride::only_in_area_text());
+                window.frame(vec![]);
+                let view = window.tab().map.view;
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                assert_eq!(marked(&window), [0, 2]);
+                assert_eq!(window.tab().current, 0);
+                window.key(egui::Key::End, false);
+                assert_eq!(window.tab().current, 2);
+                window.key(egui::Key::Home, false);
+                assert_eq!(window.tab().current, 0);
+                window.frame(vec![]);
+                assert_eq!(window.tab().map.view, view);
+            }
+
+            #[test]
+            fn the_two_boxes_under_the_map_exclude_each_other_and_can_both_be_unticked() {
+                let mut window = MapWindow::new("map-area-boxes");
+                window.photos(2);
+                window.fill_positions(&[Some((0.0, 10.0)), None]);
+                map_with_marked(&mut window, &[]);
+                let ticked = |window: &MapWindow| {
+                    let map = &window.tab().map;
+                    (map.only_without, map.only_in_area)
+                };
+                assert_eq!(ticked(&window), (false, false));
+                let without = rawstride::only_without_text();
+                let in_area = rawstride::only_in_area_text();
+                for (text, expected, names) in [
+                    (without, (true, false), vec![1]),
+                    (in_area, (false, true), vec![0]),
+                    (without, (true, false), vec![1]),
+                    (without, (false, false), vec![0, 1]),
+                    (in_area, (false, true), vec![0]),
+                    (in_area, (false, false), vec![0, 1]),
+                ] {
+                    window.click_text(text);
+                    assert_eq!(ticked(&window), expected);
+                    assert_eq!(strip_names(&window.frame(vec![])), names);
+                }
+            }
+
+            #[test]
+            fn both_boxes_are_drawn_whole_and_clickable_below_the_strip_in_a_narrow_window() {
+                let texts = [
+                    rawstride::only_without_text(),
+                    rawstride::only_in_area_text(),
+                ];
+                for width in [1000.0, 400.0, 240.0] {
+                    let mut window = MapWindow::new(&format!("map-area-width-{width}"));
+                    window.photos(1);
+                    window.fill_positions(&[Some((0.0, 10.0))]);
+                    window.width = width;
+                    window.height = 1000.0;
+                    map_with_marked(&mut window, &[]);
+                    // The panels above the map take their heights in the first frames.
+                    for _ in 0..4 {
+                        window.frame(vec![]);
+                    }
+                    let shapes = window.frame(vec![]);
+                    let strip = strip_rect(&shapes);
+                    let screen =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1000.0));
+                    let [without, in_area] = texts.map(|label| {
+                        let (text, clip) = shapes
+                            .iter()
+                            .find_map(|shape| match &shape.shape {
+                                egui::Shape::Text(text) if text.galley.text() == label => {
+                                    Some((text.visual_bounding_rect(), shape.clip_rect))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| panic!("{label} at {width}"));
+                        assert!(clip.expand(0.5).contains_rect(text), "{label} at {width}");
+                        assert!(screen.contains_rect(text), "{label} at {width}");
+                        assert!(text.top() >= strip.bottom(), "{label} at {width}");
+                        text
+                    });
+                    if width == 1000.0 {
+                        assert!(in_area.left() > without.right());
+                        assert!((in_area.center().y - without.center().y).abs() < 3.0);
+                    } else {
+                        assert!(in_area.top() > without.bottom(), "stacked at {width}");
+                    }
+
+                    window.click(without.center());
+                    assert!(window.tab().map.only_without, "at {width}");
+                    window.click(in_area.center());
+                    assert!(window.tab().map.only_in_area, "at {width}");
+                    assert!(!window.tab().map.only_without, "at {width}");
+                }
+            }
+
+            #[test]
+            fn with_no_image_in_the_map_area_the_strip_says_so_and_the_keys_change_nothing() {
+                let mut window = MapWindow::new("map-area-empty");
+                window.photos(2);
+                window.fill_positions(&[Some((0.0, 100.0)), Some((0.0, 110.0))]);
+                map_with_marked(&mut window, &[1]);
+                let text = rawstride::no_images_in_area_text();
+                let shapes = window.frame(vec![]);
+                let strip = strip_rect(&shapes);
+                assert!(visible_menu_label(&shapes, text).is_none());
+
+                window.click_text(rawstride::only_in_area_text());
+                let shapes = window.frame(vec![]);
+                assert!(strip.contains(visible_menu_label(&shapes, text).unwrap()));
+                assert_eq!(strip_rect(&shapes), strip);
+                assert!(strip_names(&shapes).is_empty());
+                let view = window.tab().map.view;
+                for key in [
+                    egui::Key::ArrowRight,
+                    egui::Key::ArrowDown,
+                    egui::Key::Home,
+                    egui::Key::End,
+                ] {
+                    window.key(key, false);
+                }
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                window.frame(vec![]);
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(marked(&window), [1]);
+                assert_eq!(window.tab().map.view, view);
+
+                window.click_text(rawstride::show_all_places_text());
+                let shapes = window.frame(vec![]);
+                assert_eq!(strip_names(&shapes), [0, 1]);
+                assert!(visible_menu_label(&shapes, text).is_none());
+            }
+
+            #[test]
+            fn an_image_written_to_a_place_in_the_map_area_comes_into_the_strip() {
+                let mut window = MapWindow::with_journal("map-area-written");
+                window.photos(3);
+                window.fill_positions(&[None, None, Some((0.0, 100.0))]);
+                let rect = map_with_marked(&mut window, &[1]);
+                window.click_text(rawstride::only_in_area_text());
+                assert!(strip_names(&window.frame(vec![])).is_empty());
+                set_position_at(&mut window, rect.center() + egui::vec2(60.0, -40.0));
+                until_written(&mut window);
+                frames_until(
+                    &mut window,
+                    "the written image in the filmstrip",
+                    |_, shapes| strip_names(shapes) == [1],
+                );
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(marked(&window), [1]);
+            }
+
+            #[test]
+            fn the_map_area_box_is_kept_by_a_reload_and_per_tab_and_the_area_is_the_folders_own() {
+                let mut window = MapWindow::new("map-area-tabs");
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 100.0))]);
+                map_with_marked(&mut window, &[]);
+                window.click_text(rawstride::only_in_area_text());
+                assert_eq!(rawstride::strip_list(window.tab()), [0]);
+                window.key(egui::Key::F5, false);
+                assert!(window.tab().map.only_in_area);
+                // The files hold no position: after the reload no image is in the area.
+                window.wait_for_text(rawstride::no_images_in_area_text());
+                assert!(window.tab().map.only_in_area);
+
+                let other = window.dir.join("Other");
+                window
+                    .loupe
+                    .tabs
+                    .open_new(other.clone(), window.paths.to_vec(), 0)
+                    .unwrap();
+                window.loupe.load_active_tab();
+                assert!(!window.tab().map.only_in_area);
+                assert_eq!(window.tab().map.area, None);
+                window.loupe.tab_action(crate::TabAction::Previous);
+                assert!(window.tab().map.only_in_area);
+                assert!(window.tab().map.area.is_some());
+
+                // Another folder in the same tab: nothing is hidden before its map is drawn.
+                window
+                    .loupe
+                    .tabs
+                    .open_in_active(other, window.paths.to_vec(), 0)
+                    .unwrap();
+                assert!(!window.tab().map.only_in_area);
+                assert_eq!(window.tab().map.area, None);
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 100.0))]);
+                window.loupe.tabs.active_mut().unwrap().map.only_in_area = true;
+                assert_eq!(rawstride::strip_list(window.tab()), [0, 1]);
+            }
+
+            #[test]
+            fn ticking_the_map_area_box_scrolls_the_strip_to_the_current_image() {
+                let mut window = MapWindow::new("map-area-scroll");
+                window.photos(12);
+                window.fill_positions(&[Some((0.0, 10.0)); 12]);
+                let rect = map_with_marked(&mut window, &[]);
+                window.scroll_at(rect.left_bottom() + egui::vec2(364.0, 60.0), -850.0);
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                assert!(window.loupe.filmstrip_offset > 0.0);
+                window.click_text(rawstride::only_in_area_text());
+                window.frame(vec![]);
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(window.loupe.filmstrip_offset, 0.0);
             }
 
             // --- Remove Position (ADR 0028 L5, T594) ---

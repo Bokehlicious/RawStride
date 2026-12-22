@@ -1,4 +1,4 @@
-# T661. The filmstrip can show only the images in the map area — Open
+# T661. The filmstrip can show only the images in the map area — Ready for review
 
 - **Why:** ADR 0028 L3-Q19 (owner, 2026-12-22), as Lightroom Classic's filter on what is visible on
   the map: the owner moves the map to a place and sees the images taken there.
@@ -67,3 +67,5 @@
 |---|---|---|
 | 2026-12-22 | Blocked | Added after the owner's wish and approval of the proposal; waits for its cold read. Number after T660, as T645–T659 are left free for ADR 0035 FO5 |
 | 2026-12-22 | Open | Cold read (fresh agent): nothing stops the task, no existing test has to fail. Added from it: a written position leaves the current image current, the scrolling, the narrow window's test and the view in the first test. A window too low for the filmstrip shows neither box and the keys use all the shown images, as today |
+| 2026-12-22 | Ready for review | Points 1–8 done, 16 new tests (9 through the window, 7 on the plain rules); no existing test changed, the test window got a width field. Run on Linux: a clippy type-check of the Windows code with its tests (no warnings but the missing rc.exe), `cargo fmt --all --check` and `git diff --check`, all OK. NOT run: `check.ps1`, and no test, old or new; the new tests are traced by hand only and the program has not been seen running |
+| 2026-12-22 | Ready for review | The reviewer read the diff: it follows the task, only the named files, no existing test changed. The type-check and fmt run again: OK. Waits for `check.ps1` in CI |

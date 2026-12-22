@@ -45,6 +45,17 @@ pub fn only_without_text() -> &'static str {
     "Show only images without a position"
 }
 
+/// The check box that leaves only the images seen on the map in its filmstrip (ADR 0028 L3-Q19,
+/// T661).
+pub fn only_in_area_text() -> &'static str {
+    "Show only images in the map area"
+}
+
+/// In the filmstrip's place while that box is ticked and no image is seen on the map (L3-Q19).
+pub fn no_images_in_area_text() -> &'static str {
+    "No images in the map area"
+}
+
 pub fn position_counts_text(with: usize, without: usize) -> String {
     format!("{with} with a position · {without} without")
 }
@@ -141,6 +152,12 @@ mod tests {
         assert_eq!(zoom_in_hover(), "Zoom in");
         assert_eq!(zoom_out_hover(), "Zoom out");
         assert_eq!(only_without_text(), "Show only images without a position");
+    }
+
+    #[test]
+    fn the_map_areas_check_box_and_empty_filmstrip_have_their_english_texts() {
+        assert_eq!(only_in_area_text(), "Show only images in the map area");
+        assert_eq!(no_images_in_area_text(), "No images in the map area");
     }
 
     #[test]

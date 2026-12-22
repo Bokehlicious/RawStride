@@ -22,6 +22,11 @@ pub struct TabMap {
     pub view: Option<KeptView>,
     /// "Show only images without a position" (§4.6 point 2).
     pub only_without: bool,
+    /// "Show only images in the map area" (L3-Q19, T661); never together with `only_without`.
+    pub only_in_area: bool,
+    /// The view this tab's map was drawn with last, whose rectangle is the map area; `None` until
+    /// the map has been drawn for the tab's folder.
+    pub area: Option<MapView>,
     /// The current image when this tab's map was last drawn.
     pub followed: Option<PathBuf>,
     /// An image with a known position chosen by navigation since the last map frame.
@@ -263,9 +268,27 @@ pub fn images_without_position(tab: &Tab) -> Vec<usize> {
         .collect()
 }
 
+/// Whether `point` is seen on the map drawn with `view` (ADR 0028 L3-Q5, L3-Q19): within its
+/// rectangle, the edges included.
+pub fn in_map_area(view: &MapView, point: WorldPoint) -> bool {
+    let [x, y] = view.to_screen(point);
+    (0.0..=view.width).contains(&x) && (0.0..=view.height).contains(&y)
+}
+
+/// The images of the map's filmstrip, in the shown order: all the tab's shown images, or those
+/// that its ticked check box leaves. Until the map has been drawn no image is outside its area.
 pub fn strip_list(tab: &Tab) -> Vec<usize> {
     if tab.map.only_without {
         images_without_position(tab)
+    } else if tab.map.only_in_area
+        && let Some(area) = tab.map.area
+    {
+        visible_positions(tab)
+            .filter_map(|(index, position)| {
+                matches!(position, Position::Pin(point) if in_map_area(&area, point))
+                    .then_some(index)
+            })
+            .collect()
     } else {
         tab.visible.clone()
     }
@@ -628,6 +651,77 @@ mod tests {
         assert_eq!(indexes.len(), images.without);
         assert_eq!(strip_list(tab), indexes);
         tab.map.only_without = false;
+        assert_eq!(strip_list(tab), tab.visible);
+    }
+
+    #[test]
+    fn a_point_on_the_edge_is_in_the_map_area_and_one_just_outside_is_not() {
+        // 1024 points of world at zoom 2: the area is 0.375–0.625 by 0.4375–0.5625.
+        let mut view = MapView::new(256.0, 128.0, SOURCE_A_MAX_ZOOM).unwrap();
+        view.zoom = 2.0;
+        let step = 1.0 / 1024.0;
+        for (x, y) in [
+            (0.5, 0.5),
+            (0.375, 0.5),
+            (0.625, 0.5),
+            (0.5, 0.4375),
+            (0.5, 0.5625),
+            (0.375, 0.4375),
+            (0.625, 0.5625),
+        ] {
+            assert!(in_map_area(&view, point(x, y)), "{x}, {y}");
+        }
+        for (x, y) in [
+            (0.375 - step, 0.5),
+            (0.625 + step, 0.5),
+            (0.5, 0.4375 - step),
+            (0.5, 0.5625 + step),
+        ] {
+            assert!(!in_map_area(&view, point(x, y)), "{x}, {y}");
+        }
+    }
+
+    #[test]
+    fn the_strip_lists_only_the_images_in_the_last_drawn_map_area() {
+        let files: Vec<PathBuf> = (0..7).map(|index| format!("{index}.jpg").into()).collect();
+        let mut tabs = Tabs::default();
+        tabs.open_in_active("photos".into(), files.clone(), 0)
+            .unwrap();
+        let tab = tabs.active_mut().unwrap();
+        let at = |longitude| ImagePosition::At {
+            latitude: 0.0,
+            longitude,
+        };
+        let positions = [
+            at(-45.0),
+            at(45.0),
+            at(-46.0),
+            at(46.0),
+            ImagePosition::None,
+            ImagePosition::Unreadable,
+            ImagePosition::Unknown,
+        ];
+        for (path, position) in files.iter().zip(positions) {
+            let values = ImageValues::new(&path.display().to_string());
+            tab.filter_values.record_known(path, values);
+            tab.filter_values.set_known_position(path, position);
+        }
+        tab.map.only_in_area = true;
+        assert_eq!(strip_list(tab), tab.visible, "the map is not drawn yet");
+
+        let mut view = MapView::new(256.0, 128.0, SOURCE_A_MAX_ZOOM).unwrap();
+        view.zoom = 2.0;
+        let change = tab.change_value();
+        tab.map.area = Some(view);
+        assert_eq!(strip_list(tab), [0, 1]);
+        assert_eq!(tab.change_value(), change, "the pins are not built again");
+        // An image that gets a position in the area comes in, and one that loses it leaves.
+        tab.filter_values.set_known_position(&files[6], at(10.0));
+        tab.filter_values
+            .set_known_position(&files[0], ImagePosition::None);
+        assert_eq!(strip_list(tab), [1, 6]);
+
+        tab.map.only_in_area = false;
         assert_eq!(strip_list(tab), tab.visible);
     }
 

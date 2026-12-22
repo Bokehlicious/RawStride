@@ -708,7 +708,8 @@ impl Tab {
         ratings_ready: bool,
         rating_of: &dyn Fn(&Path) -> Option<Rating>,
     ) -> usize {
-        if strip && self.map.only_without && strip_list(self).is_empty() {
+        if strip && (self.map.only_without || self.map.only_in_area) && strip_list(self).is_empty()
+        {
             return self.current;
         }
         // Refilter produces an increasing subset of the file indexes. At full
@@ -839,7 +840,8 @@ impl Tab {
 
     /// The map strip's list while it shows only images without a position, before a written
     /// position may take an image out of it (ADR 0028 L5-Q12, T593); `None` while the map or that
-    /// choice is not shown, when nothing moves.
+    /// choice is not shown, when nothing moves. Not for the images in the map area: a current
+    /// image that leaves it stays current (L3-Q19, T661).
     pub fn strip_before_write(&self) -> Option<Vec<usize>> {
         (self.mode == crate::tabs::ViewMode::Grid && self.map.shown && self.map.only_without)
             .then(|| strip_list(self))
@@ -1192,6 +1194,89 @@ mod tests {
         t.strip_move(Navigation::Right, false, 2, true, &of(&ratings));
         assert_eq!(t.current, 9);
         assert_eq!(strip_list(t), [9]);
+    }
+
+    /// Shows only the images in the map area: `indexes` are in it, the tab's others are not.
+    fn in_area(tab: &mut Tab, indexes: &[usize]) {
+        // Zoom 4 at 0° N 0° E: about 11° each way in longitude.
+        let mut view =
+            rawstride_map::MapView::new(256.0, 128.0, rawstride_map::SOURCE_A_MAX_ZOOM).unwrap();
+        view.zoom = 4.0;
+        tab.map.only_in_area = true;
+        tab.map.area = Some(view);
+        for index in 0..tab.files.len() {
+            let path = tab.files.path(index).unwrap();
+            let longitude = if indexes.contains(&index) { 0.0 } else { 90.0 };
+            tab.filter_values.mark_in_flight(&vec![path.clone()]);
+            tab.filter_values.record_iptc(
+                &path,
+                Ok(&rawstride_metadata::FilterValues {
+                    position: Some((0.0, longitude)),
+                    ..Default::default()
+                }),
+            );
+        }
+        assert_eq!(strip_list(tab), indexes);
+    }
+
+    #[test]
+    fn map_strip_steps_clicks_and_select_all_use_only_the_images_in_the_map_area() {
+        let (mut tabs, ratings) = setup();
+        let t = tab(&mut tabs);
+        in_area(t, &[1, 3, 5]);
+        let rating = of(&ratings);
+        assert_eq!(t.strip_move(Navigation::Left, false, 2, true, &rating), 0);
+        assert_eq!(t.strip_move(Navigation::Right, false, 2, true, &rating), 1);
+        assert_eq!(t.strip_move(Navigation::End, true, 2, true, &rating), 5);
+        assert_eq!(t.selection.marked_in(&t.visible), [1, 3, 5]);
+        assert_eq!(t.strip_move(Navigation::Home, false, 2, true, &rating), 1);
+        assert_eq!(t.selection.count(), 0);
+        t.current = 8;
+        assert_eq!(t.strip_move(Navigation::Right, false, 2, true, &rating), 8);
+        // The current image outside the area is not marked with the clicked one.
+        t.strip_click(3, true, false, true, &rating);
+        assert_eq!(t.selection.marked_in(&t.visible), [3]);
+        t.current = 8;
+        t.strip_select_all();
+        assert_eq!(t.current, 1);
+        assert_eq!(t.selection.marked_in(&t.visible), [1, 3, 5]);
+    }
+
+    #[test]
+    fn with_no_image_in_the_map_area_the_keys_keep_current_and_marking() {
+        let (mut tabs, ratings) = setup();
+        let t = tab(&mut tabs);
+        t.click(2, true, false, true, &of(&ratings));
+        in_area(t, &[]);
+        let selection = t.selection.clone();
+        for nav in [Navigation::Right, Navigation::Home, Navigation::End] {
+            t.strip_move(nav, false, 2, true, &of(&ratings));
+        }
+        t.strip_select_all();
+        assert_eq!(t.current, 2);
+        assert_eq!(t.selection, selection);
+    }
+
+    #[test]
+    fn a_written_position_outside_the_map_area_keeps_the_current_image() {
+        let (mut tabs, _) = setup();
+        let t = tab(&mut tabs);
+        in_area(t, &[1, 3, 5]);
+        t.map.shown = true;
+        t.current = 3;
+        t.selection.all(&[3]);
+        tabs.set_written_position(
+            None,
+            &name(3),
+            crate::filter_values::ImagePosition::At {
+                latitude: 0.0,
+                longitude: 90.0,
+            },
+        );
+        let t = tab(&mut tabs);
+        assert_eq!(strip_list(t), [1, 5]);
+        assert_eq!(t.current, 3);
+        assert_eq!(t.selection.marked_in(&t.visible), [3]);
     }
 
     fn of(ratings: &HashMap<PathBuf, Rating>) -> impl Fn(&Path) -> Option<Rating> + '_ {
