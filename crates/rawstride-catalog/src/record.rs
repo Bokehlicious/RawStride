@@ -168,6 +168,11 @@ pub enum Change {
         volume_key: String,
         path: String,
     },
+    /// Forgets a folder deleted on disk, including any catalog roots in it.
+    RemoveFolder {
+        volume_key: String,
+        path: String,
+    },
     /// Moves catalog rows between paths relative to the same volume's root.
     MoveFolder {
         volume_key: String,

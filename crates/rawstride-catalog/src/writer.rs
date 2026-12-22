@@ -404,6 +404,15 @@ fn apply_batch(
                         &mut removed_ids,
                     )?;
                 }
+                Change::RemoveFolder { volume_key, path } => {
+                    remove_folder(
+                        &transaction,
+                        &volume_key,
+                        &path,
+                        &mut report,
+                        &mut removed_ids,
+                    )?;
+                }
                 Change::SeeVolume {
                     volume_key,
                     label,
@@ -605,6 +614,17 @@ fn add_root(
     Ok(())
 }
 
+fn find_volume_id(connection: &Connection, volume_key: &str) -> Result<Option<i64>, CatalogError> {
+    connection
+        .query_row(
+            "SELECT id FROM volumes WHERE volume_key = ?1",
+            [volume_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(from_sqlite)
+}
+
 fn remove_root(
     connection: &Connection,
     volume_key: &str,
@@ -613,15 +633,7 @@ fn remove_root(
     removed_ids: &mut HashSet<i64>,
 ) -> Result<(), CatalogError> {
     validate_volume_key(volume_key)?;
-    let volume_id: Option<i64> = connection
-        .query_row(
-            "SELECT id FROM volumes WHERE volume_key = ?1",
-            [volume_key],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(from_sqlite)?;
-    let Some(volume_id) = volume_id else {
+    let Some(volume_id) = find_volume_id(connection, volume_key)? else {
         return Ok(());
     };
     report.roots_removed += connection
@@ -651,6 +663,52 @@ fn remove_root(
             [volume_id],
         )
         .map_err(from_sqlite)?;
+    Ok(())
+}
+
+fn remove_folder(
+    connection: &Connection,
+    volume_key: &str,
+    path: &str,
+    report: &mut WriteReport,
+    removed_ids: &mut HashSet<i64>,
+) -> Result<(), CatalogError> {
+    validate_volume_key(volume_key)?;
+    validate_folder_path(path, "path", false)?;
+    let Some(volume_id) = find_volume_id(connection, volume_key)? else {
+        return Ok(());
+    };
+    let under_folder = path_under_root("?2");
+    let removed = connection
+        .execute(
+            &format!("DELETE FROM roots AS f WHERE f.volume_id = ?1 AND {under_folder}"),
+            params![volume_id, path],
+        )
+        .map_err(from_sqlite)?;
+    report.roots_removed += removed;
+
+    // Include uncovered images in search and thumbnail cleanup only when
+    // this deletion took the last root on the volume.
+    let drop_volume = removed > 0
+        && connection
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM roots WHERE volume_id = ?1)",
+                [volume_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(from_sqlite)?;
+    remove_folders(
+        connection,
+        &format!("SELECT f.id FROM folders AS f WHERE f.volume_id = ?1 AND (?3 OR {under_folder})"),
+        params![volume_id, path, drop_volume],
+        report,
+        removed_ids,
+    )?;
+    if drop_volume {
+        connection
+            .execute("DELETE FROM volumes WHERE id = ?1", [volume_id])
+            .map_err(from_sqlite)?;
+    }
     Ok(())
 }
 

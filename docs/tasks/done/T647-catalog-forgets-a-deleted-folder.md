@@ -1,4 +1,4 @@
-# T647. The catalog forgets a deleted folder — Open
+# T647. The catalog forgets a deleted folder — Done
 
 - **Why:** ADR 0035 step FO5 (§2.10), the third task of `docs/tasks/plans/fo5-chain.md`. When a
   folder has gone to the Recycle Bin, its images leave the catalog as a deleted image does
@@ -59,3 +59,5 @@
 |---|---|---|
 | 2026-12-22 | Blocked | Added (ADR 0035 FO5, chain task 3). Waits for its cold read |
 | 2026-12-22 | Open | Cold read (a fresh agent): nothing stops the task, nothing needs the owner. Written in: what goes with the volume (rows under no catalog folder), which contradicted "What must never happen"; the shared keyword words stay. For the chain: the sender uses the catalog's own spelling of the folder |
+| 2026-12-22 | Ready for review | Added `Change::RemoveFolder` and five writer tests. `check.ps1` all OK, 5064 passed, 169 ignored, 0 failed.<br>Mode: ordinary<br>PW_TESTDATA: set<br>Tested state at start:<br>Tested state: HEAD a041cd7bc1e79eafc9615003e6c1baa8283cc321<br>Tested state: files 1e391cafc2c5edee52f899eb5cd9610d666ce6fec30bf48fb46625fa2742ff86<br>Tested state at end:<br>Tested state: HEAD a041cd7bc1e79eafc9615003e6c1baa8283cc321<br>Tested state: files 1e391cafc2c5edee52f899eb5cd9610d666ce6fec30bf48fb46625fa2742ff86<br>Tested state: unchanged during the run |
+| 2026-12-22 | Done | Review: approved, nothing sent back. The change was read against every point and test of the task: `remove_folders`, `path_under_root` and `validate_folder_path` are used, not written again, and a drive's root is refused. The reviewer's `check.ps1` all OK (5064 passed, 0 failed, 169 ignored), same `Tested state` as the row above, no code warnings. Only the named files changed. No new decision. Left: nothing. CHANGELOG: none (the user notices nothing yet) |

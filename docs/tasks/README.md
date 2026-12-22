@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T647](T647-catalog-forgets-a-deleted-folder.md) | The catalog forgets a deleted folder (ADR 0035 FO5) | Open |
 
 ## Writing a task (owner and reviewer)
 

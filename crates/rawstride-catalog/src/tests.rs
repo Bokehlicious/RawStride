@@ -3291,6 +3291,13 @@ fn remove_root(volume_key: &str, path: &str) -> Change {
     }
 }
 
+fn remove_folder(volume_key: &str, path: &str) -> Change {
+    Change::RemoveFolder {
+        volume_key: volume_key.into(),
+        path: path.into(),
+    }
+}
+
 fn move_folder(volume_key: &str, from: &str, to: &str) -> Change {
     Change::MoveFolder {
         volume_key: volume_key.into(),
@@ -3713,6 +3720,277 @@ fn root_paths(reader: &Reader, volume: &str) -> Vec<String> {
         .filter(|root| root.volume_key == volume)
         .map(|root| root.path)
         .collect()
+}
+
+fn table_count(db: &Connection, table: &str) -> i64 {
+    db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
+#[test]
+fn deleting_a_subfolder_clears_its_data_and_a_restore_starts_fresh() {
+    let directory = TestDir::new("delete-subfolder");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let folder = r"Photos\Sommar";
+    let empty = image_in(r"Photos\Sommar\Empty", "empty.jpg");
+    let removed = [
+        ImageRecord {
+            keywords: vec!["peregrine".into()],
+            creators: vec!["Lee".into()],
+            ..image_in(folder, "first.jpg")
+        },
+        image_in(r"Photos\Sommar\Trip", "missing.jpg"),
+        ImageRecord {
+            unreadable: true,
+            ..image_in(r"Photos\Sommar\Trip\Day", "bad.jpg")
+        },
+    ];
+    let kept = [
+        image_in("Photos", "parent.jpg"),
+        image_in(r"Photos\Sommar 2", "next.jpg"),
+        image_in(r"Photos\sommar", "case.jpg"),
+        ImageRecord {
+            volume_key: "other".into(),
+            ..image_in(folder, "other.jpg")
+        },
+    ];
+    let mut changes = vec![
+        add_root(ROOT_VOLUME, "Photos"),
+        add_root("other", folder),
+        Change::BeginImport { number: 1 },
+        Change::Upsert(empty.clone()),
+        remove_image(&empty),
+    ];
+    for image in removed.iter().chain(&kept) {
+        changes.extend([
+            Change::Upsert(image.clone()),
+            add_to_last_import(1, image),
+            set_thumbnail(image, Some(b"jpeg")),
+        ]);
+    }
+    changes.extend([
+        set_links(&removed[0], vec![export_link()]),
+        mark_missing(&removed[1]),
+    ]);
+    write_batch(&writer, changes).unwrap();
+    let roots = reader.roots().unwrap();
+    let folders = folder_rows(&path);
+    let ids = kept
+        .each_ref()
+        .map(|image| search_image_id(&path, &image.file_name));
+    let cache = Connection::open(thumbnails_path(&path)).unwrap();
+    let db = &reader.connection;
+    let dependent = ["image_keywords", "image_texts", "editor_links"];
+    let kept_values = kept
+        .each_ref()
+        .map(|image| image_values(db, &image.file_name));
+    assert_eq!(table_count(db, "image_values"), 9);
+    assert_eq!(folders.len(), 8);
+    assert_eq!(last_import_ids(&path).len(), 7);
+    assert_eq!(table_count(&cache, "thumbnails"), 7);
+    assert_eq!(reader.search("peregrine").unwrap().len(), 1);
+    for table in dependent {
+        assert!(table_count(db, table) > 0, "{table}");
+    }
+
+    let report = write_batch(&writer, vec![remove_folder(ROOT_VOLUME, folder)]).unwrap();
+    assert_eq!((report.removed, report.roots_removed), (3, 0));
+    assert_eq!(reader.roots().unwrap(), roots);
+    assert_eq!(folder_rows(&path), folders[4..]);
+    assert_eq!(last_import_ids(&path), ids);
+    assert_eq!(table_count(&cache, "thumbnails"), 4);
+    assert_eq!(table_count(db, "search"), 4);
+    assert!(reader.search("peregrine").unwrap().is_empty());
+    assert_eq!(table_count(db, "keywords"), 1);
+    for table in dependent {
+        assert_eq!(table_count(db, table), 0, "{table}");
+    }
+    assert_eq!(table_count(db, "image_values"), 4);
+    for (image, values) in kept.iter().zip(kept_values) {
+        assert_eq!(image_values(db, &image.file_name), values);
+        assert_eq!(read_record(&reader, image), Some(image.clone()));
+        assert_eq!(read_thumbnail(&reader, image), Some(b"jpeg".to_vec()));
+        assert_eq!(reader.search(&image.file_name).unwrap().len(), 1);
+    }
+    for image in &removed {
+        assert_eq!(read_record(&reader, image), None);
+        let fresh = image_in(&image.folder, &image.file_name);
+        write_batch(&writer, vec![Change::Upsert(fresh.clone())]).unwrap();
+        assert_eq!(read_record(&reader, &fresh), Some(fresh.clone()));
+        assert!(search_image_id(&path, &fresh.file_name) > ids[3]);
+        assert_eq!(read_thumbnail(&reader, &fresh), None);
+    }
+    assert_eq!(last_import_ids(&path), ids);
+}
+
+#[test]
+fn deleting_a_parent_then_the_last_root_sweeps_uncovered_images_only_with_the_volume() {
+    let directory = TestDir::new("delete-roots");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let outside = image_in("Outside", "stray.jpg");
+    let mut changes = vec![
+        add_root(ROOT_VOLUME, r"Photos\A"),
+        add_root(ROOT_VOLUME, r"Photos\B"),
+        add_root(ROOT_VOLUME, "Photos 2"),
+    ];
+    for image in [
+        image_in(r"Photos\A", "a.jpg"),
+        image_in("Photos 2", "b.jpg"),
+        outside.clone(),
+    ] {
+        changes.extend([
+            Change::Upsert(image.clone()),
+            set_thumbnail(&image, Some(b"jpeg")),
+        ]);
+    }
+    write_batch(&writer, changes).unwrap();
+    let volumes = volume_rows(&path);
+    let cache = Connection::open(thumbnails_path(&path)).unwrap();
+    let stray = search_image_id(&path, "stray.jpg");
+    let report = write_batch(&writer, vec![remove_folder(ROOT_VOLUME, "Photos")]).unwrap();
+    assert_eq!((report.removed, report.roots_removed), (1, 2));
+    assert_eq!(root_paths(&reader, ROOT_VOLUME), ["Photos 2"]);
+    assert_eq!(volume_rows(&path), volumes);
+    assert_eq!(read_record(&reader, &outside), Some(outside.clone()));
+    assert_eq!(reader.search("stray").unwrap(), [stray]);
+    assert_eq!(read_thumbnail(&reader, &outside), Some(b"jpeg".to_vec()));
+    assert_eq!(table_count(&cache, "thumbnails"), 2);
+
+    let report = write_batch(&writer, vec![remove_folder(ROOT_VOLUME, "Photos 2")]).unwrap();
+    assert_eq!((report.removed, report.roots_removed), (2, 1));
+    assert!(volume_rows(&path).is_empty());
+    assert!(reader.roots().unwrap().is_empty());
+    assert!(folder_rows(&path).is_empty());
+    assert_eq!(reader.image_count().unwrap(), 0);
+    assert_eq!(table_count(&reader.connection, "search"), 0);
+    assert_eq!(table_count(&cache, "thumbnails"), 0);
+}
+
+#[test]
+fn deleting_on_a_volume_without_roots_keeps_the_volume_and_other_folders() {
+    let directory = TestDir::new("delete-no-roots");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let kept = image_in("B", "kept.jpg");
+    write_batch(
+        &writer,
+        vec![
+            Change::Upsert(image_in("A", "gone.jpg")),
+            Change::Upsert(kept.clone()),
+            set_thumbnail(&kept, Some(b"jpeg")),
+        ],
+    )
+    .unwrap();
+    let volumes = volume_rows(&path);
+    let report = write_batch(&writer, vec![remove_folder(ROOT_VOLUME, "A")]).unwrap();
+    assert_eq!((report.removed, report.roots_removed), (1, 0));
+    assert_eq!(volume_rows(&path), volumes);
+    assert_eq!(read_record(&reader, &kept), Some(kept.clone()));
+    assert_eq!(read_thumbnail(&reader, &kept), Some(b"jpeg".to_vec()));
+}
+
+#[test]
+fn unknown_and_invalid_folder_deletions_leave_the_catalog_unchanged() {
+    let directory = TestDir::new("delete-invalid");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let image = image_in("Photos", "existing.jpg");
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, "Photos"),
+            Change::Upsert(image.clone()),
+            set_thumbnail(&image, Some(b"jpeg")),
+            Change::Upsert(image_in("Outside", "stray.jpg")),
+        ],
+    )
+    .unwrap();
+    let roots = reader.roots().unwrap();
+    let folders = folder_rows(&path);
+    let volumes = volume_rows(&path);
+    let unchanged = || {
+        assert_eq!(reader.roots().unwrap(), roots);
+        assert_eq!(folder_rows(&path), folders);
+        assert_eq!(volume_rows(&path), volumes);
+        assert_eq!(reader.image_count().unwrap(), 2);
+        assert_eq!(table_count(&reader.connection, "search"), 2);
+        assert_eq!(read_record(&reader, &image), Some(image.clone()));
+        assert_eq!(read_thumbnail(&reader, &image), Some(b"jpeg".to_vec()));
+    };
+    for change in [
+        remove_folder("unknown", "Photos"),
+        remove_folder(ROOT_VOLUME, "unknown"),
+    ] {
+        assert_eq!(
+            write_batch(&writer, vec![change]),
+            write_batch(&writer, vec![])
+        );
+        unchanged();
+    }
+    for key in ["", " "] {
+        assert_eq!(
+            write_batch(&writer, vec![remove_folder(key, "Photos")]),
+            Err(CatalogError::InvalidRecord("volume_key".into()))
+        );
+        unchanged();
+    }
+    for folder in ["", r"\Photos", "Photos\\", "Photos/Trip", r"C:\Photos"] {
+        assert_eq!(
+            write_batch(&writer, vec![remove_folder(ROOT_VOLUME, folder)]),
+            Err(CatalogError::InvalidRecord("path".into()))
+        );
+        unchanged();
+    }
+}
+
+#[test]
+fn a_later_error_rolls_back_folder_deletion_including_search_and_thumbnails() {
+    let directory = TestDir::new("delete-rollback");
+    let path = directory.catalog();
+    let writer = Writer::start(&path).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let image = ImageRecord {
+        keywords: vec!["peregrine".into()],
+        creators: vec!["Lee".into()],
+        ..image_in("Photos", "rollback.jpg")
+    };
+    write_batch(
+        &writer,
+        vec![
+            add_root(ROOT_VOLUME, "Photos"),
+            Change::Upsert(image.clone()),
+            set_links(&image, vec![export_link()]),
+            Change::BeginImport { number: 1 },
+            add_to_last_import(1, &image),
+            set_thumbnail(&image, Some(b"jpeg")),
+            mark_missing(&image),
+        ],
+    )
+    .unwrap();
+    let id = search_image_id(&path, &image.file_name);
+    let values = table_count(&reader.connection, "image_values");
+    assert_move_error(
+        &path,
+        &writer,
+        vec![
+            remove_folder(ROOT_VOLUME, "Photos"),
+            add_root("", "Invalid"),
+        ],
+        CatalogError::InvalidRecord("volume_key".into()),
+    );
+    assert_eq!(reader.search("peregrine").unwrap(), [id]);
+    assert_eq!(last_import_ids(&path), [id]);
+    assert_eq!(editor_link_count(&reader), 1);
+    assert_eq!(table_count(&reader.connection, "image_values"), values);
+    assert_eq!(read_thumbnail(&reader, &image), Some(b"jpeg".to_vec()));
 }
 
 fn assert_image_moved(reader: &Reader, original: &ImageRecord, to: &str) -> ImageRecord {
