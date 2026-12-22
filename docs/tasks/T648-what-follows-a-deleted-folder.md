@@ -30,7 +30,8 @@
      step left empty is dropped. A folder step is dropped when the folder it moved is in the deleted
      one now, or would go back into it or to its name. Other steps keep their order.
   6. **The texts** (`README.md` rule 13). The menu item is "Delete Folder…"; the question names the
-     folder by its name, as §2.10 does; every other sentence names it by its path as the shell has it:
+     folder by its name, as §2.10 does, with the full path on a line of its own under it (FO-Q52);
+     every other sentence names it by its path as the shell has it:
      - the menu item, the window's title and the line while it counts;
      - the question of §2.10 with the numbers of images, other files and subfolders and the total
        size, singular and plural, and an empty folder; a sentence of its own with the number of links
@@ -78,3 +79,4 @@
 |---|---|---|
 | 2026-12-22 | Blocked | Added (ADR 0035 FO5, chain task 4). Waits for its cold read |
 | 2026-12-22 | Open | Cold read (a fresh agent): nothing stops the task. Written in: images shown as not connected leave too, without today's disk-reading function; the menu item names no folder; a partial delete never says the rest is in the Recycle Bin; a folder still there but empty; a wording for every `DeleteRefusal`; which texts wait for the last task. The question names the folder by its name, as the owner approved in §2.10 |
+| 2026-12-22 | Open | The owner decided: the folder's full path on a line of its own under the question (FO-Q52, ADR 0035 §2.10). Written into point 6 |

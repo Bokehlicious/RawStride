@@ -1,6 +1,6 @@
 # ADR 0035 FO5: the chain
 
-Deleting a folder to the Recycle Bin (ADR 0035 §2.10, FO-Q39–FO-Q51; the owner, 2026-12-22). One
+Deleting a folder to the Recycle Bin (ADR 0035 §2.10, FO-Q39–FO-Q52; the owner, 2026-12-22). One
 step with one hand check: the user notices one thing, Delete Folder…. Written by the reviewer,
 2026-12-22.
 
@@ -120,8 +120,8 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
    touched, compared as Windows compares them.
 5. **Delete Folder… in the menus, the window and the run** (`main.rs`, `shell.rs`,
    `shell_text.rs`). The user notices: "Delete Folder…" in every place Rename Folder… is, without
-   a key (FO-Q39); a window that counts first, with Delete greyed meanwhile, then asks, Cancel the
-   default; the folder gone from everything in §2.10; the result in the status line, a failure also
+   a key (FO-Q39); a window that counts first, with Delete greyed meanwhile, then asks, with the
+   folder's full path under the question (FO-Q52), Cancel the default; the folder gone from everything in §2.10; the result in the status line, a failure also
    in the Tasks error list. A folder that cannot be deleted opens no question; the reason is said.
    Looks like: the window of today's image delete.
 
