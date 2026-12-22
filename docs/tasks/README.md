@@ -91,10 +91,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
+| [T645](T645-folder-to-recycle-bin-trial.md) | How Windows sends a whole folder to the Recycle Bin: a trial (ADR 0035 FO5) | Open |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T645 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T646 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

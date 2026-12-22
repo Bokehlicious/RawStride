@@ -19,12 +19,12 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
 
 ## The tasks
 
-1. **How Windows treats a whole folder: a trial** (`rawstride-metadata`, ignored tests on temporary
+1. **T645. How Windows treats a whole folder: a trial** (`rawstride-metadata`, ignored tests on own
    folders; no production code). The user notices nothing. It comes first because its result is not
    known and task 2 is written after it (FO-Q45). One call on a folder, with the flags `recycle`
    uses, answers:
    - whether the folder goes whole or in part when a file deep inside it is open in another
-     program, or may not be deleted;
+     program (a file the user may not delete is not tried: it would change permissions);
    - Chain review: the same when no file is open but a subfolder is held, as a watch holds it (list
      access, all sharing) and as a program's working folder; which check finds this beforehand;
    - Chain review: whether `FOF_WANTNUKEWARNING` makes the call fail instead of deleting
@@ -35,8 +35,8 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
      comes back whole with "Restore" (the owner, by hand).
 
    Chain review: every trial shows that the contents are **in the Recycle Bin**, not only that the
-   path is gone (`SHQueryRecycleBinW` before and after, or a restore by hand). A folder too large
-   for the bin and a path too long are not tried: FO-Q42 refuses both before the call.
+   path is gone. A path too long is tried only to see what `FOF_WANTNUKEWARNING` does; a folder too
+   large for the bin is not tried. FO-Q42 refuses both before the call.
 
    The tests use the real Recycle Bin, so they are `#[ignore]` (ADR 0018 B-Q15) and run by hand.
    Protects the files: only folders the test made itself, never a path from the user. A result that
