@@ -90,6 +90,30 @@ pub fn has_other_position(known: ImagePosition, latitude: f64, longitude: f64) -
     }
 }
 
+/// Whether an image whose position the map knows as `known` is already at `latitude`,
+/// `longitude` (ADR 0028 L5-Q4, T660): a known position that is not another one
+/// (`has_other_position`).
+pub fn is_at_place(known: ImagePosition, latitude: f64, longitude: f64) -> bool {
+    matches!(known, ImagePosition::At { .. }) && !has_other_position(known, latitude, longitude)
+}
+
+/// The latitude and longitude of the first of `positions`, those of a pin's or a cluster's images
+/// in display order, when every one of them is at that place (`is_at_place`); `None` otherwise,
+/// also with a position not known or no image (ADR 0028 L5-Q4, T660).
+pub fn same_place(positions: impl IntoIterator<Item = ImagePosition>) -> Option<(f64, f64)> {
+    let mut positions = positions.into_iter();
+    let ImagePosition::At {
+        latitude,
+        longitude,
+    } = positions.next()?
+    else {
+        return None;
+    };
+    positions
+        .all(|known| is_at_place(known, latitude, longitude))
+        .then_some((latitude, longitude))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapPin {
     pub file: usize,
@@ -149,7 +173,8 @@ impl Tab {
         position
     }
 
-    fn image_position_at(&self, index: usize, path: &Path) -> ImagePosition {
+    /// `image_position` of the file `index`, whose path is `path`, without a search for its index.
+    pub fn image_position_at(&self, index: usize, path: &Path) -> ImagePosition {
         let position = self.filter_values.position(path);
         if position == ImagePosition::Unknown {
             self.files
@@ -469,6 +494,40 @@ mod tests {
         assert_eq!(point.position(), Some(at(20.0, 40.0)));
         assert_eq!(PinAfterWrite::None.position(), Some(ImagePosition::None));
         assert_eq!(PinAfterWrite::Keep.position(), None);
+    }
+
+    #[test]
+    fn a_pins_images_share_the_first_ones_place_within_the_tolerance_only() {
+        let at = |latitude, longitude| ImagePosition::At {
+            latitude,
+            longitude,
+        };
+        let first = at(20.0, 40.0);
+        assert_eq!(same_place([]), None);
+        assert_eq!(same_place([first]), Some((20.0, 40.0)));
+        // The first image's own position, not a mean.
+        let near = [first, at(20.00009, 40.0), at(20.0, 39.99991)];
+        assert_eq!(same_place(near), Some((20.0, 40.0)));
+        // Outside in latitude only, and in longitude only.
+        assert_eq!(same_place([first, first, at(20.0002, 40.0)]), None);
+        assert_eq!(same_place([first, first, at(20.0, 39.9998)]), None);
+        // Measured from the first: the outer two are too far apart when one of them is first.
+        let (low, high) = (at(19.99992, 40.0), at(20.00008, 40.0));
+        assert_eq!(same_place([first, low, high]), Some((20.0, 40.0)));
+        assert_eq!(same_place([low, first, high]), None);
+        for not_known in [
+            ImagePosition::None,
+            ImagePosition::Unknown,
+            ImagePosition::Unreadable,
+        ] {
+            assert_eq!(same_place([not_known]), None);
+            assert_eq!(same_place([not_known, first]), None);
+            assert_eq!(same_place([first, not_known]), None);
+            assert!(!is_at_place(not_known, 20.0, 40.0));
+        }
+        assert!(is_at_place(at(20.00009, 39.99991), 20.0, 40.0));
+        assert!(!is_at_place(at(20.0002, 40.0), 20.0, 40.0));
+        assert!(!is_at_place(at(20.0, 39.9998), 20.0, 40.0));
     }
 
     #[test]

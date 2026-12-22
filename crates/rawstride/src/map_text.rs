@@ -81,6 +81,12 @@ pub fn set_position_for_marked_text() -> &'static str {
     "Set Position for Marked"
 }
 
+/// The item of the map's short right-click menu that marks the images of the right-clicked pin
+/// or cluster (ADR 0028 L5-Q4, T660).
+pub fn mark_images_here_text() -> &'static str {
+    "Mark Images Here"
+}
+
 /// The question before the position of `n` images is set (L5-Q3).
 pub fn set_position_question(n: usize) -> String {
     if n == 1 {
@@ -155,6 +161,7 @@ mod tests {
     #[test]
     fn set_position_for_marked_has_its_english_menu_item_questions_and_buttons() {
         assert_eq!(set_position_for_marked_text(), "Set Position for Marked");
+        assert_eq!(mark_images_here_text(), "Mark Images Here");
         assert_eq!(set_position_question(1), "Set the position of 1 image?");
         assert_eq!(set_position_question(3), "Set the position of 3 images?");
         assert_eq!(

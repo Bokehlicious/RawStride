@@ -1,4 +1,4 @@
-# T660. A right-click on a pin keeps the marking — Open
+# T660. A right-click on a pin keeps the marking — Ready for review
 
 - **Why:** ADR 0028 L5-Q4 as amended by the owner, 2026-12-22. Today a right-click on a pin or a
   cluster marks its images, so the images the user had marked cannot be given a place where
@@ -70,3 +70,4 @@
 |---|---|---|
 | 2026-12-22 | Blocked | Added after the owner's wish and approval of the proposal. Number: T645–T659 are left free for ADR 0035 FO5, which is worked on at the same time. Branch `map/right-click-on-pin` from `f6cad93`, not `feature/gui-workspace`, for the same reason (owner). Cold read (fresh agent; the reviewer checked the cited code): waits for the owner on marked images already at the pin's place, which would lose their altitude without a word |
 | 2026-12-22 | Open | The owner: marked images already at the pin's place are left as they are (point 2, two tests). From the cold read also: the branch exception and the glossary's new entry. The cold read found no existing test that should fail |
+| 2026-12-22 | Ready for review | Points 1–5 done. `main.rs`: `map_menu` opens the short menu (`MapShortMenu`: the pin's images and the place they share) when a marked image shown is not in the pin; the images already at that place are left out before `ask_set_position`, which is unchanged. `map_state.rs`: `same_place` and `is_at_place`, and `image_position_at` made public. `map_text.rs`: Mark Images Here. The glossary: a new row and its two rows. Seven new tests: six in `main.rs`, one in `map_state.rs`. **`check.ps1` and the tests were not run** (Linux, where the program cannot be built): only a clippy type-check of the Windows code with its tests, no warning in the code, and `cargo fmt --all --check`, OK. The count in `test-inventory.md` is the old one plus seven, not from a run |
