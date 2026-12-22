@@ -745,6 +745,12 @@ under the headings below; not asked about again unless seen in use.
   before the update ends, has its images in the catalog again only after the next update, and no
   longer in Last Import. *Details:* the folder is removed at once, without waiting for the update
   (T666). Accepted for good, 2026-12-22 (owner, ADR 0030 K-Q178).
+- **Many folders on a slow disk.** *You notice:* with thousands of catalog folders on a slow or
+  sleeping disk, the Catalog section, and a value list or a search asked for just then, may come
+  later than before. *Details:* RawStride looks once at the disk for each folder, to mark those
+  that are gone, on the thread that also answers searches: 0.18 s for 5,000 folders on an SSD
+  with a warm cache; not measured on a hard disk (T663). Accepted for good, 2026-12-22 (owner,
+  after the hand check of T663 and T666).
 
 ### Settings ▸ Catalog
 
