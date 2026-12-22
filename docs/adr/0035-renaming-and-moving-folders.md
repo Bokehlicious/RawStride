@@ -22,7 +22,7 @@
   to another drive is refused with a line saying it comes later. **FO1, FO3a and FO4a done**
   (T632, T634–T640, T642–T644), hand-checked by the owner 2026-12-22.
 - **Amended by the owner, 2026-12-22:** deleting a folder to the Recycle Bin (§2.10,
-  FO-Q39–FO-Q54, step FO5).
+  FO-Q39–FO-Q54, step FO5). **FO5 done** (T645–T649), hand-checked by the owner 2026-12-22.
 - Date: 2026-12-11
 - Related:
   - ADR 0021 (renaming, copying and moving **images**): this ADR does the same for a **folder**,

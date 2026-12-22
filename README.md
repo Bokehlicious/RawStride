@@ -46,9 +46,10 @@ The project was called PhotoWorkflow until 2026-11-09 ([ADR 0012](docs/adr/0012-
   folders you choose, by year and month, by folder or by a search, also on drives that are not
   connected. It is an index only: your metadata stays in the image files and sidecars. A switch
   at the top of the library shows either your folders or the catalog, each with its own tabs.
-- **Renaming and moving folders:** rename a folder or move it within a drive, from the menus or by
-  dragging it in the library; the open tabs, favorites, recent folders and the catalog follow, and
-  Ctrl+Z undoes it.
+- **Renaming, moving and deleting folders:** rename a folder or move it within a drive, from the
+  menus or by dragging it in the library; the open tabs, favorites, recent folders and the catalog
+  follow, and Ctrl+Z undoes it. Delete a folder to the Recycle Bin, after a question that says what
+  it holds.
 - **Positions and a map:** see a folder's or the catalog's images as pins on a built-in world
   map, or on OpenStreetMap's street map if you turn it on, and give images a position by dragging
   them from the filmstrip onto the map, by a right-click on the map or with Set on Map…; edit or
@@ -89,7 +90,6 @@ failed and the backup is kept. RawStride does not list these files in its own vi
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
-- **Delete folders** to the Recycle Bin.
 - **Smart collections:** saved searches over the whole catalog.
 - **Match a GPX track** to capture times.
 - **The camera's focus point for more cameras:** Panasonic, Fujifilm, Olympus/OM System, Canon
