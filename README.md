@@ -89,6 +89,7 @@ failed and the backup is kept. RawStride does not list these files in its own vi
 Not in RawStride yet, roughly in the order they are planned. The order can change, and there
 are no dates.
 
+- **Delete folders** to the Recycle Bin.
 - **Smart collections:** saved searches over the whole catalog.
 - **Match a GPX track** to capture times.
 - **The camera's focus point for more cameras:** Panasonic, Fujifilm, Olympus/OM System, Canon

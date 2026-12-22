@@ -22,7 +22,7 @@
   to another drive is refused with a line saying it comes later. **FO1, FO3a and FO4a done**
   (T632, T634–T640, T642–T644), hand-checked by the owner 2026-12-22.
 - **Amended by the owner, 2026-12-22:** deleting a folder to the Recycle Bin (§2.10,
-  FO-Q39–FO-Q45, step FO5).
+  FO-Q39–FO-Q51, step FO5).
 - Date: 2026-12-11
 - Related:
   - ADR 0021 (renaming, copying and moving **images**): this ADR does the same for a **folder**,
@@ -236,7 +236,7 @@
   since it works from the folders on disk, it showed the new name and place by itself, as File
   Explorer does. Nothing in RawStride has to follow for it.
 
-### 2.10 Deleting a folder (FO5; decided, owner, 2026-12-22, FO-Q39–FO-Q45)
+### 2.10 Deleting a folder (FO5; decided, owner, 2026-12-22, FO-Q39–FO-Q51)
 
 **Walkthrough (the step's goal):** the user right-clicks a folder and chooses "Delete Folder…". A
 window says what goes along: "Move the folder Sommar to the Recycle Bin? It holds 412 images, 38
@@ -312,6 +312,12 @@ FO-Q30).
 | FO-Q43 | Protected folders | **Decided (owner, 2026-12-22):** a delete is refused for Windows, the program folders, the user's own profile folder, RawStride's data folder, and Pictures, Documents and Desktop themselves; folders inside those three can be deleted |
 | FO-Q44 | Deleting a folder that is or holds a catalog folder | **Decided (owner, 2026-12-22):** the catalog folder also leaves the list in Settings; after a restore it is added again there. An ordinary subfolder that is restored is found at the next change check |
 | FO-Q45 | A delete that fails halfway | **Decided (owner, 2026-12-22):** everything is checked first; if Windows still fails, the message says what is left. How Windows treats a whole folder is tried on test folders in the first task |
+| FO-Q46 | A folder that changes while the question is shown | **Decided (owner, 2026-12-22, FO5's chain):** contents that differ from what the question showed delete nothing; the new numbers are shown and the question is asked again |
+| FO-Q47 | How far the protection of FO-Q43 reaches | **Decided (owner, 2026-12-22, FO5's chain):** also a folder that holds a protected one, and everything inside Windows, the program folders and RawStride's data folder |
+| FO-Q48 | The import's kept paths after a delete | **Decided (owner, 2026-12-22, FO5's chain):** the destination, backup folder and metadata template file keep their paths, so they work again after a restore |
+| FO-Q49 | Files that are only in the cloud (OneDrive) | **Decided (owner, 2026-12-22, FO5's chain review):** a folder holding one is refused with its own sentence, since it may not reach the computer's Recycle Bin. The cost: the files are downloaded first, or the folder is deleted in File Explorer |
+| FO-Q50 | A folder a running import reads from | **Decided (owner, 2026-12-22, FO5's chain review):** the delete is refused, as for the import's destination (§2.5), and an import from the folder cannot start while it is being deleted. Rename and move are unchanged |
+| FO-Q51 | Closing RawStride during the delete | **Decided (owner, 2026-12-22, FO5's chain review):** once the delete has begun, closing waits until it is done and says why. The cost: a large folder can take a while |
 
 ## 5. Steps
 
@@ -325,7 +331,7 @@ Each step ends with `.\tools\check.ps1`. The check of FO-Q14 comes before FO1.
 | **FO3b** | The catalog after a move to another drive: K-Q46 (the old rows removed, the new place read) |
 | **FO4a** | The shell within one drive: the menu items and the windows; Move Folder To…'s folder choice; dragging in the folder and catalog trees (§2.4); the request to the metadata worker; the watches ended and started again; tabs, favourites, recent folders and the catalog following; Ctrl+Z; the status line and Tasks errors; a move to another drive refused until FO4b; texts and glossary; independent code review; the owner's hand check |
 | **FO4b** | The shell for another drive: the question (FO-Q19, FO-Q21), progress and Stop in Tasks, the move journal's recovery shown; the owner's hand check |
-| **FO5** | Deleting a folder to the Recycle Bin, as images are (ADR 0018) (the owner's wish, 2026-12-21; placed after FO4a and before ADR 0030 K10 by the owner, 2026-12-22). The walkthrough and the answers are in §2.10 and FO-Q39–FO-Q45; the owner's hand check. FO4a's holds, watches and following of tabs, favourites, the catalog and the undo list can be reused |
+| **FO5** | Deleting a folder to the Recycle Bin, as images are (ADR 0018) (the owner's wish, 2026-12-21; placed after FO4a and before ADR 0030 K10 by the owner, 2026-12-22). The walkthrough and the answers are in §2.10 and FO-Q39–FO-Q51; the owner's hand check. FO4a's holds, watches and following of tabs, favourites, the catalog and the undo list can be reused |
 
 ## 6. Not included
 
