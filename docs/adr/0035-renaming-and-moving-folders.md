@@ -304,11 +304,12 @@ Each step ends with `.\tools\check.ps1`. The check of FO-Q14 comes before FO1.
 | **FO3b** | The catalog after a move to another drive: K-Q46 (the old rows removed, the new place read) |
 | **FO4a** | The shell within one drive: the menu items and the windows; Move Folder To…'s folder choice; dragging in the folder and catalog trees (§2.4); the request to the metadata worker; the watches ended and started again; tabs, favourites, recent folders and the catalog following; Ctrl+Z; the status line and Tasks errors; a move to another drive refused until FO4b; texts and glossary; independent code review; the owner's hand check |
 | **FO4b** | The shell for another drive: the question (FO-Q19, FO-Q21), progress and Stop in Tasks, the move journal's recovery shown; the owner's hand check |
+| **FO5** | Deleting a folder to the Recycle Bin, as images are (ADR 0018) (the owner's wish, 2026-12-21; placed after FO4a and before ADR 0030 K10 by the owner, 2026-12-22). A walkthrough and questions first, as an amendment to this ADR: the question before the delete; a folder holding files other than images; whether Ctrl+Z restores it from the Recycle Bin; a memory card or a drive without a Recycle Bin. FO4a's holds, watches and following of tabs, favourites, the catalog and the undo list can be reused |
 
 ## 6. Not included
 
 - Copying a folder, by a command or by dragging (FO-Q20; copies are made outside RawStride).
-- Deleting a folder (it would go through ADR 0018's Recycle Bin, as a wish of its own).
+- Deleting a folder: not in FO1–FO4b; a step of its own, FO5 (owner, 2026-12-22, §5).
 - "New Folder…" (FO-Q15).
 - Dragging to or from other programs (File Explorer into RawStride, or out of it).
 - Merging two folders.
