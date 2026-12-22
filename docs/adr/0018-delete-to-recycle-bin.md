@@ -231,7 +231,8 @@ B1 starts after T174 is done.
 - Deleting one file of a RAW+JPEG pair alone; a setting to skip the confirmation.
 - Videos and audio notes (ADR 0005 choice 5; they are not in the tabs' lists).
 - Folders: only image files and their companions are deleted, never a folder (an emptied
-  `_rejected` stays).
+  `_rejected` stays). Deleting a folder is a command of its own, ADR 0035 §2.10 (owner,
+  2026-12-22).
 
 ## 6. Consequences
 
