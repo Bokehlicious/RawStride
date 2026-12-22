@@ -2707,6 +2707,18 @@ struct MapShortMenu {
     place: Option<(f64, f64)>,
 }
 
+/// The images Set Position for Marked acts on, as file indexes of `tab` in display order (ADR 0028
+/// L5-Q4, T660): the marked images shown in the tab or, when none of them is, the current image if
+/// it is shown.
+fn images_to_place(tab: &Tab) -> Vec<usize> {
+    let marked = tab.selection.marked_in(&tab.visible);
+    if marked.is_empty() && tab.position().is_some() {
+        vec![tab.current]
+    } else {
+        marked
+    }
+}
+
 /// The question of Set Position for Marked (ADR 0028 L5-Q3, T593), kept while it is asked. It is
 /// dropped when another tab becomes active (`tab_catalog_id` and `tab_folder` name the tab it was
 /// asked in, as the delete's confirmation names its own).
@@ -12408,13 +12420,15 @@ impl Loupe {
     }
 
     /// The short menu of a right-click on the pin or cluster of the images `files` (ADR 0028
-    /// L5-Q4, T660), when an image marked and shown in the tab is not one of them; `None` when the
-    /// map strip cells' menu opens.
+    /// L5-Q4, T660), when one of `images_to_place` is not one of them; `None` when the map strip
+    /// cells' menu opens.
     fn short_menu_for(&self, files: &[usize]) -> Option<MapShortMenu> {
         let tab = self.tabs.active()?;
         let here: HashSet<usize> = files.iter().copied().collect();
-        let marked = tab.selection.marked_in(&tab.visible);
-        if marked.iter().all(|index| here.contains(index)) {
+        if images_to_place(tab)
+            .iter()
+            .all(|index| here.contains(index))
+        {
             return None;
         }
         // A file without a path counts as one whose position is not known.
@@ -12431,38 +12445,36 @@ impl Loupe {
         })
     }
 
-    /// The marked images shown in the tab, in the tab's own form, that Set Position for Marked in
-    /// the map's open menu acts on: not those already at the short menu's place (T660).
-    fn marked_to_place(&self) -> impl Iterator<Item = PathBuf> {
+    /// The paths, in the tab's own form, of `images_to_place` without the images already at the
+    /// short menu's place (T660): what Set Position for Marked in the map's open menu writes.
+    fn paths_to_place(&self) -> impl Iterator<Item = PathBuf> {
         let place = self.map_short_menu.as_ref().and_then(|menu| menu.place);
         self.tabs.active().into_iter().flat_map(move |tab| {
-            tab.selection
-                .marked_in(&tab.visible)
-                .into_iter()
-                .filter_map(move |index| {
-                    let path = tab.files.path(index)?;
-                    let there = place.is_some_and(|(latitude, longitude)| {
-                        is_at_place(tab.image_position_at(index, &path), latitude, longitude)
-                    });
-                    (!there).then_some(path)
-                })
+            images_to_place(tab).into_iter().filter_map(move |index| {
+                let path = tab.files.path(index)?;
+                let there = place.is_some_and(|(latitude, longitude)| {
+                    is_at_place(tab.image_position_at(index, &path), latitude, longitude)
+                });
+                (!there).then_some(path)
+            })
         })
     }
 
     /// The map's right-click menu (ADR 0028 L5-Q4, T593, T594, T660). At the frame of a secondary
     /// click, `hit_pin` decides which menu opens, and the choice is kept while it is open. On a pin
-    /// with no image marked outside it, its images are marked as a primary click marks them
-    /// (`click_group` without Ctrl) and the map strip cells' menu opens, with Remove Position,
-    /// whose chosen items go into `commands`; a right-click before a cluster build exists counts
-    /// as off a pin. On a pin with an image marked outside it, the marking is kept and the short
-    /// menu opens: Set Position for Marked, for the pin's place when its images share one
-    /// (`same_place`) and else for the point, and Mark Images Here, which marks the pin's images
-    /// as a primary click does. Off a pin, the menu keeps the point under the pointer in `view`,
-    /// the view drawn this frame, while it is open; its one item is Set Position for Marked. The
-    /// items are plain buttons (a `Command` cannot carry the point); Set Position for Marked is
-    /// greyed with no image to place or a point outside the world. Nothing opens while a dialog is
-    /// open or while an image is placed (T595). Returns the place's latitude and longitude and the
-    /// images to place, in the tab's own form, when Set Position for Marked is chosen.
+    /// that holds all of `images_to_place` (the marked images, else the current one), its images
+    /// are marked as a primary click marks them (`click_group` without Ctrl) and the map strip
+    /// cells' menu opens, with Remove Position, whose chosen items go into `commands`; a
+    /// right-click before a cluster build exists counts as off a pin. On any other pin the marking
+    /// and the current image are kept and the short menu opens: Set Position for Marked, for the
+    /// pin's place when its images share one (`same_place`) and else for the point, and Mark Images
+    /// Here, which marks the pin's images as a primary click does. Off a pin, the menu keeps the
+    /// point under the pointer in `view`, the view drawn this frame, while it is open; its one item
+    /// is Set Position for Marked. The items are plain buttons (a `Command` cannot carry the
+    /// point); Set Position for Marked is greyed with no image to place or a point outside the
+    /// world. Nothing opens while a dialog is open or while an image is placed (T595). Returns the
+    /// place's latitude and longitude and the images to place, in the tab's own form, when Set
+    /// Position for Marked is chosen.
     fn map_menu(
         &mut self,
         response: &egui::Response,
@@ -12538,9 +12550,9 @@ impl Loupe {
                     return;
                 }
                 // Looked at only while the menu is shown, not every frame the map is drawn.
-                let any_marked = this.marked_to_place().next().is_some();
+                let any_image = this.paths_to_place().next().is_some();
                 let item = ui.add_enabled(
-                    any_marked && place.is_some(),
+                    any_image && place.is_some(),
                     egui::Button::new(set_position_for_marked_text()),
                 );
                 if item.clicked() {
@@ -12557,7 +12569,7 @@ impl Loupe {
         }
         let placed = place
             .filter(|_| chosen)
-            .map(|(latitude, longitude)| (latitude, longitude, self.marked_to_place().collect()));
+            .map(|(latitude, longitude)| (latitude, longitude, self.paths_to_place().collect()));
         if shown.is_none() || chosen || mark_here {
             self.map_menu_point = None;
             let short = self.map_short_menu.take();
@@ -40436,7 +40448,14 @@ mod tests {
                 let rect = map_with_marked(&mut window, &[]);
                 let pos = rect.center() + egui::vec2(60.0, -40.0);
 
-                // Greyed with none marked: choosing it does nothing.
+                // Greyed with no image shown, so none marked and no current one (T660): choosing
+                // it does nothing.
+                window.loupe.set_filter(Filter {
+                    stars: StarFilter::Stars(3),
+                    ..Filter::default()
+                });
+                assert!(window.tab().visible.is_empty());
+                window.frame(vec![]);
                 window.wait_for_build();
                 right_click(&mut window, pos);
                 let shapes = window.wait_for_text(SET_POSITION);
@@ -40444,6 +40463,8 @@ mod tests {
                 window.click(item);
                 no_question_or_write(&mut window);
                 egui::Popup::close_all(&window.ctx);
+                window.loupe.set_filter(Filter::default());
+                assert_eq!(window.tab().visible, [0, 1, 2]);
 
                 mark_only(&mut window, &[0, 1]);
                 let place = place_at(&window, rect, pos);
@@ -41129,7 +41150,7 @@ mod tests {
                 assert!(window.loupe.map_menu_point.is_none());
             }
 
-            // --- A right-click on a pin with another image marked (ADR 0028 L5-Q4, T660) ---
+            // --- A right-click on a pin keeps the marking (ADR 0028 L5-Q4, T660) ---
 
             const MARK_HERE: &str = "Mark Images Here";
             const DELETE: &str = "Delete to Recycle Bin";
@@ -41220,15 +41241,19 @@ mod tests {
                 window.set_view(10.0, 19.0);
                 // The left pin is the second image's.
                 let pin = until_pins(&mut window, 2)[0];
-                open_short_menu(&mut window, pin);
-
-                // Greyed: choosing it does nothing.
-                window.click_text(SET_POSITION);
-                until_written(&mut window);
-                no_question_or_write(&mut window);
-                assert_eq!(std::fs::read(&files[0]).unwrap(), there);
-                egui::Popup::close_all(&window.ctx);
-                window.frame(vec![]);
+                // The first image marked, then only current.
+                for marks in [&[0][..], &[]] {
+                    mark_only(&mut window, marks);
+                    assert_eq!(window.tab().current, 0);
+                    open_short_menu(&mut window, pin);
+                    // Greyed: choosing it does nothing.
+                    window.click_text(SET_POSITION);
+                    until_written(&mut window);
+                    no_question_or_write(&mut window);
+                    assert_eq!(std::fs::read(&files[0]).unwrap(), there);
+                    egui::Popup::close_all(&window.ctx);
+                    window.frame(vec![]);
+                }
 
                 // With an image elsewhere marked too, that one is one image: written at once.
                 mark_only(&mut window, &[0, 2]);
@@ -41305,6 +41330,73 @@ mod tests {
                 assert!(window.loupe.map_short_menu.is_none());
                 assert_eq!(marked(&window), [1, 2]);
                 assert_eq!(window.tab().current, 1);
+            }
+
+            #[test]
+            fn with_no_image_marked_the_current_image_gets_the_pins_place_and_is_not_marked() {
+                let mut window = MapWindow::with_journal("short-menu-current");
+                let files = window.photos(2);
+                add_position(&files[1], 5.0, 15.0, false);
+                let pins_file = std::fs::read(&files[1]).unwrap();
+                window.fill_positions(&[None, Some((5.0, 15.0))]);
+                map_with_marked(&mut window, &[]);
+                assert_eq!(window.tab().current, 0);
+                let pin = until_pins(&mut window, 1)[0];
+                open_short_menu(&mut window, pin + BESIDE);
+
+                window.click_text(SET_POSITION);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[0], (5.0, 15.0));
+                assert_eq!(std::fs::read(&files[1]).unwrap(), pins_file);
+                assert!(marked(&window).is_empty());
+                assert_eq!(window.tab().current, 0);
+            }
+
+            #[test]
+            fn with_no_image_marked_the_current_images_own_pin_opens_the_strips_menu() {
+                let mut window = MapWindow::new("short-menu-current-own");
+                window.fill_positions(&[Some((0.0, 10.0)), None]);
+                map_with_marked(&mut window, &[]);
+                assert_eq!(window.tab().current, 0);
+                let pin = until_pins(&mut window, 1)[0];
+                right_click(&mut window, pin);
+                let shapes = window.wait_for_text(DELETE);
+                assert!(visible_menu_label(&shapes, "Remove Position").is_some());
+                assert!(visible_menu_label(&shapes, MARK_HERE).is_none());
+                assert!(visible_menu_label(&shapes, SET_POSITION).is_none());
+                assert!(window.loupe.map_short_menu.is_none());
+                assert_eq!(window.tab().current, 0);
+            }
+
+            #[test]
+            fn off_a_pin_the_current_image_is_placed_only_when_no_image_is_marked() {
+                let mut window = MapWindow::with_journal("set-position-current");
+                let files = window.photos(3);
+                window.fill_positions(&[None, None, None]);
+                let rect = map_with_marked(&mut window, &[]);
+                assert_eq!(window.tab().current, 0);
+                let first = rect.center() + egui::vec2(60.0, -40.0);
+                let place = place_at(&window, rect, first);
+                set_position_at(&mut window, first);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+                assert!(marked(&window).is_empty());
+                let current_file = std::fs::read(&files[0]).unwrap();
+
+                // An image marked that is not the current one: only the marked one is written.
+                mark_only(&mut window, &[1]);
+                assert_eq!(window.tab().current, 0);
+                let second = first + egui::vec2(-120.0, 60.0);
+                let other = place_at(&window, rect, second);
+                set_position_at(&mut window, second);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[1], other);
+                assert_eq!(std::fs::read(&files[0]).unwrap(), current_file);
+                assert_eq!(xmp_gps(&files[2]), (None, None, false));
+                assert_eq!(marked(&window), [1]);
             }
 
             #[test]

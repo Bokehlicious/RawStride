@@ -75,8 +75,8 @@ pub fn map_tiles_failed_text() -> &'static str {
     "Map tiles could not be fetched"
 }
 
-/// The item of the map's right-click menu that gives the right-clicked place to the marked
-/// images (ADR 0028 L5-Q4).
+/// The item of the map's right-click menus that gives the right-clicked place to the marked
+/// images, or to the current one when none is marked (ADR 0028 L5-Q4, T660).
 pub fn set_position_for_marked_text() -> &'static str {
     "Set Position for Marked"
 }
