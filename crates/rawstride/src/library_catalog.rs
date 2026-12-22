@@ -1,6 +1,7 @@
 //! Rows and actions for the catalog section of the library.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use rawstride_catalog::{LibrarySummary, RootRow};
@@ -35,9 +36,16 @@ pub enum CatalogRowAction {
 pub struct CatalogRow {
     pub id: CatalogRowId,
     pub text: String,
+    /// The text without "(not found)", for a tab's name.
+    pub name: String,
     pub action: Option<CatalogRowAction>,
     pub drive: Option<DriveKind>,
     pub not_found_root: bool,
+    /// A folder under a found catalog folder that is no longer on its connected disk (ADR 0030
+    /// K-Q177).
+    pub not_found_folder: bool,
+    /// The path of the catalog folder above, for a folder under one.
+    catalog_folder: Option<String>,
     pub not_connected_disk: bool,
     children: Vec<CatalogRow>,
 }
@@ -48,14 +56,68 @@ impl CatalogRowId {
         let Self::Folder { volume_key, path } = self else {
             return None;
         };
-        let drives = crate::library::read_drives();
-        let RootState::Connected(letter) = root_state(volume_key, path, &drives, Path::is_dir)
-        else {
+        found_letter(volume_key, path).map(|letter| folder_on_letter(letter, path))
+    }
+}
+
+/// The letter of the connected disk `volume_key` when the folder `path` is found on it now.
+fn found_letter(volume_key: &str, path: &str) -> Option<char> {
+    let drives = crate::library::read_drives();
+    let RootState::Connected(letter) = root_state(volume_key, path, &drives, Path::is_dir) else {
+        return None;
+    };
+    let place = crate::catalog_volumes::catalog_place(&folder_on_letter(letter, path)).ok()?;
+    (place.volume_key == volume_key).then_some(letter)
+}
+
+/// A stored path in the form Windows does not rewrite: a name that ends in a dot or a space is
+/// not read as its neighbour without it.
+fn verbatim(letter: char, path: &str) -> PathBuf {
+    PathBuf::from(format!(r"\\?\{letter}:\{path}"))
+}
+
+/// Whether the disk answers that nothing is at `path`; a link is not followed, and any other
+/// error says nothing about the folder.
+pub(crate) fn not_on_disk(letter: char, path: &str) -> bool {
+    std::fs::symlink_metadata(verbatim(letter, path))
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+/// The full path of the catalog's folder `path` when it is known to be gone from its disk (ADR
+/// 0030 K-Q177): it lies under a catalog folder of `roots` that is found on its connected disk, no
+/// catalog folder is the folder or lies in it, and the first parent that exists, no higher than
+/// that catalog folder, can be read and does not hold the next folder of the path.
+pub fn known_missing_folder(roots: &[RootRow], volume_key: &str, path: &str) -> Option<PathBuf> {
+    let folder_key = path.to_lowercase();
+    let mut above: Option<&str> = None;
+    for root in roots.iter().filter(|root| root.volume_key == volume_key) {
+        if lies_under(&root.path.to_lowercase(), &folder_key) {
             return None;
-        };
-        let folder = folder_on_letter(letter, path);
-        let place = crate::catalog_volumes::catalog_place(&folder).ok()?;
-        (place.volume_key == *volume_key).then_some(folder)
+        }
+        if lies_under(path, &root.path) && above.is_none_or(|path| path.len() < root.path.len()) {
+            above = Some(&root.path);
+        }
+    }
+    let above = above?;
+    let letter = found_letter(volume_key, above)?;
+    let mut child = path;
+    loop {
+        let (parent, name) = child.rsplit_once('\\').unwrap_or(("", child));
+        match std::fs::read_dir(verbatim(letter, parent)) {
+            Ok(entries) => {
+                let name = name.to_lowercase();
+                for entry in entries {
+                    if entry.ok()?.file_name().to_string_lossy().to_lowercase() == name {
+                        return None;
+                    }
+                }
+                return Some(folder_on_letter(letter, path));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound && parent != above => {
+                child = parent;
+            }
+            Err(_) => return None,
+        }
     }
 }
 
@@ -84,12 +146,44 @@ impl CatalogRow {
     fn new(id: CatalogRowId, text: String, kind: Option<CatalogKind>) -> Self {
         Self {
             id,
+            name: text.clone(),
             text,
             action: kind.map(CatalogRowAction::Catalog),
             drive: None,
             not_found_root: false,
+            not_found_folder: false,
+            catalog_folder: None,
             not_connected_disk: false,
             children: Vec::new(),
+        }
+    }
+
+    /// Whether this folder under a catalog folder is gone from its disk now, by the rule of
+    /// `mark_missing_folders`: the row can be older than the folder's removal.
+    pub fn gone_from_disk(&self) -> bool {
+        let (CatalogRowId::Folder { volume_key, path }, Some(root)) =
+            (&self.id, &self.catalog_folder)
+        else {
+            return false;
+        };
+        found_letter(volume_key, root).is_some_and(|letter| not_on_disk(letter, path))
+    }
+
+    fn mark_missing(
+        &mut self,
+        letter: char,
+        parent_missing: bool,
+        gone: &impl Fn(char, &str) -> bool,
+    ) {
+        let CatalogRowId::Folder { path, .. } = &self.id else {
+            return;
+        };
+        self.not_found_folder = parent_missing || gone(letter, path);
+        if self.not_found_folder {
+            self.text = catalog_folder_row_text(&self.name, "", true);
+        }
+        for child in &mut self.children {
+            child.mark_missing(letter, self.not_found_folder, gone);
         }
     }
 
@@ -320,7 +414,7 @@ pub fn catalog_rows(
                     }
                 }
             }
-            let children = children.into_rows(&root.volume_key, &root.path, &state);
+            let children = children.into_rows(&root.volume_key, &root.path, &root.path, &state);
             let mut row = folder_row(&root.volume_key, root.path, &state, &name, true);
             row.children = children;
             disk.children.push(row);
@@ -335,6 +429,29 @@ pub fn catalog_rows(
         });
     }
     rows
+}
+
+/// Marks the folders under the found catalog folders of connected disks that are `gone` (ADR 0030
+/// K-Q177). It looks at the disk once for each folder whose parent is there, so it runs on the
+/// catalog's query thread.
+pub(crate) fn mark_missing_folders(
+    rows: &mut [CatalogRow],
+    drives: &[Drive],
+    gone: impl Fn(char, &str) -> bool,
+) {
+    for disk in rows {
+        let CatalogRowId::Disk(volume_key) = &disk.id else {
+            continue;
+        };
+        let RootState::Connected(letter) = root_state(volume_key, "", drives, |_| true) else {
+            continue;
+        };
+        for root in disk.children.iter_mut().filter(|row| !row.not_found_root) {
+            for folder in &mut root.children {
+                folder.mark_missing(letter, false, &gone);
+            }
+        }
+    }
 }
 
 pub(crate) fn disk_name(root: &RootRow, state: &RootState, drives: &[Drive]) -> (String, bool) {
@@ -356,7 +473,13 @@ pub(crate) fn disk_name(root: &RootRow, state: &RootState, drives: &[Drive]) -> 
 struct FolderChildren<'a>(BTreeMap<&'a str, FolderChildren<'a>>);
 
 impl FolderChildren<'_> {
-    fn into_rows(self, volume_key: &str, parent: &str, state: &RootState) -> Vec<CatalogRow> {
+    fn into_rows(
+        self,
+        volume_key: &str,
+        root: &str,
+        parent: &str,
+        state: &RootState,
+    ) -> Vec<CatalogRow> {
         let mut rows: Vec<_> = self
             .0
             .into_iter()
@@ -366,8 +489,9 @@ impl FolderChildren<'_> {
                 } else {
                     format!("{parent}\\{name}")
                 };
-                let children = children.into_rows(volume_key, &path, state);
+                let children = children.into_rows(volume_key, root, &path, state);
                 let mut row = folder_row(volume_key, path, state, name, false);
+                row.catalog_folder = Some(root.to_owned());
                 row.children = children;
                 (name, row)
             })
@@ -386,13 +510,14 @@ fn folder_row(
 ) -> CatalogRow {
     let not_found_root = is_root && matches!(state, RootState::NotFound(_));
     let text = catalog_folder_row_text(&path, disk_name, not_found_root);
+    let name = catalog_folder_row_text(&path, disk_name, false);
     let action = match state {
         RootState::NotFound(letter) => CatalogRowAction::Open(folder_on_letter(*letter, &path)),
         RootState::Connected(_) | RootState::NotConnected | RootState::Conflict(_) => {
             CatalogRowAction::Catalog(CatalogKind::Folder {
                 volume_key: volume_key.to_owned(),
                 folder: path.clone(),
-                name: text.clone(),
+                name: name.clone(),
             })
         }
     };
@@ -402,9 +527,12 @@ fn folder_row(
             path,
         },
         text,
+        name,
         action: Some(action),
         drive: None,
         not_found_root,
+        not_found_folder: false,
+        catalog_folder: None,
         not_connected_disk: false,
         children: Vec::new(),
     }
@@ -893,5 +1021,183 @@ mod tests {
                 assert_eq!(row.action, Some(expected));
             }
         }
+    }
+
+    #[test]
+    fn missing_folders_are_marked_only_under_a_found_catalog_folder_of_a_connected_disk() {
+        let summary = LibrarySummary {
+            folders: [
+                r"Photos\Sommar",
+                r"Photos\Sommar\Dag\Kväll",
+                r"Photos\Sommar 2",
+                r"Gone\Below",
+            ]
+            .into_iter()
+            .map(|path| ("disk".into(), path.into()))
+            .collect(),
+            months: Vec::new(),
+            undated: false,
+            missing: 0,
+            unreadable: 0,
+        };
+        let roots = vec![
+            root("disk", None, 'D', "Photos"),
+            root("disk", None, 'D', "Gone"),
+        ];
+        for (drives, connected) in [
+            (vec![drive("disk", 'D')], true),
+            (vec![], false),
+            (vec![drive("disk", 'D'), drive("disk", 'F')], false),
+        ] {
+            let mut rows = catalog_rows(summary.clone(), roots.clone(), &drives, |path| {
+                path.ends_with("Photos")
+            });
+            let asked = std::cell::RefCell::new(Vec::new());
+            mark_missing_folders(&mut rows, &drives, |letter, path| {
+                assert_eq!(letter, 'D');
+                asked.borrow_mut().push(path.to_owned());
+                path == r"Photos\Sommar"
+            });
+            // Nothing is asked under a missing folder, nor under a catalog folder not found.
+            let expected: &[&str] = if connected {
+                &[r"Photos\Sommar", r"Photos\Sommar 2"]
+            } else {
+                &[]
+            };
+            assert_eq!(asked.into_inner(), expected);
+
+            let [photos, gone] = &rows[4].children[..] else {
+                panic!("expected both catalog folders");
+            };
+            let sommar = &photos.children[0];
+            let dag = &sommar.children[0];
+            let evening = &dag.children[0];
+            for (row, name) in [(sommar, "Sommar"), (dag, "Dag"), (evening, "Kväll")] {
+                assert_eq!(row.not_found_folder, connected, "{name}");
+                assert!(!row.not_found_root);
+                assert_eq!(row.name, name);
+                let text = if connected {
+                    format!("{name} (not found)")
+                } else {
+                    name.to_owned()
+                };
+                assert_eq!(row.text, text);
+                assert!(matches!(
+                    &row.action,
+                    Some(CatalogRowAction::Catalog(CatalogKind::Folder { name: tab, .. })) if tab == name
+                ));
+            }
+            assert_eq!(photos.children[1].text, "Sommar 2");
+            assert_eq!(gone.name, "Gone");
+            assert_eq!(gone.children[0].text, "Below");
+            assert!(!gone.children[0].not_found_folder);
+        }
+    }
+
+    /// Runs `check` with a new folder, its place and a catalog folder there, and deletes it.
+    #[cfg(windows)]
+    fn with_catalog_folder(name: &str, check: impl FnOnce(&Path, &RootRow)) {
+        let folder = std::env::temp_dir().join(format!("rawstride-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        match crate::catalog_volumes::catalog_place(&folder) {
+            Ok(place) => check(
+                &folder,
+                &root(&place.volume_key, None, place.letter, &place.path),
+            ),
+            Err(error) => {
+                eprintln!("Skipped: the temporary folder is on no catalog disk: {error:?}")
+            }
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_is_known_missing_only_below_a_found_catalog_folder_that_does_not_hold_it() {
+        with_catalog_folder("known-missing", |folder, root| {
+            let key = root.volume_key.as_str();
+            let at = |path: &str| format!(r"{}\{path}", root.path);
+            let known = |roots: &[RootRow], path: &str| known_missing_folder(roots, key, path);
+            let roots = [root.clone()];
+            std::fs::create_dir_all(folder.join(r"Here\Day")).unwrap();
+            std::fs::write(folder.join("File"), b"").unwrap();
+
+            for path in ["Gone", r"Gone\Day", r"Gone\Day\Late", r"Here\Night"] {
+                let letter = root.last_letter.unwrap();
+                assert_eq!(
+                    known(&roots, &at(path)),
+                    Some(folder_on_letter(letter, &at(path))),
+                    "{path}"
+                );
+            }
+            // There, also in another letter case, the catalog folder itself, one outside it, and
+            // one under a file, which gives another error than "not found".
+            for path in ["Here", "HERE", r"Here\Day", "File", r"File\Day"] {
+                assert_eq!(known(&roots, &at(path)), None, "{path}");
+            }
+            assert_eq!(known(&roots, &root.path), None);
+            assert_eq!(known(&roots, &format!("{} 2", root.path)), None);
+            assert_eq!(known(&[], &at("Gone")), None);
+
+            // Another disk, and a catalog folder that is, or lies in, the folder.
+            assert_eq!(
+                known_missing_folder(&roots, "no such disk", &at("Gone")),
+                None
+            );
+            let other = |path: &str| RootRow {
+                path: at(path),
+                ..root.clone()
+            };
+            for inside in ["Gone", r"gone\Day"] {
+                assert_eq!(known(&[root.clone(), other(inside)], &at("Gone")), None);
+            }
+            // The nearest catalog folder is not found itself.
+            let nearer = [root.clone(), other("Gone")];
+            assert_eq!(known(&nearer, &at(r"Gone\Day")), None);
+            // A catalog folder that is not found says nothing about its folders.
+            assert_eq!(known(&[other("Gone")], &at(r"Gone\Day")), None);
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_that_ends_in_a_dot_is_not_taken_for_its_neighbour() {
+        with_catalog_folder("missing-dot", |folder, root| {
+            let letter = root.last_letter.unwrap();
+            let dotted = format!(r"{}\Summer.", root.path);
+            std::fs::create_dir(folder.join("Summer")).unwrap();
+            assert!(not_on_disk(letter, &dotted));
+            std::fs::create_dir_all(verbatim(letter, &format!(r"{dotted}\Day"))).unwrap();
+            assert!(!not_on_disk(letter, &dotted));
+            let roots = [root.clone()];
+            let known = |path: &str| known_missing_folder(&roots, &root.volume_key, path);
+            // `Summer` does not hold `Day`.
+            assert_eq!(known(&format!(r"{dotted}\Day")), None);
+            assert!(known(&format!(r"{}\Summer\Day", root.path)).is_some());
+            std::fs::remove_dir_all(verbatim(letter, &dotted)).unwrap();
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_to_a_folder_that_is_gone_is_neither_marked_nor_known_missing() {
+        with_catalog_folder("missing-link", |folder, root| {
+            let target = folder.join("Target");
+            std::fs::create_dir(&target).unwrap();
+            let output = std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/j"])
+                .arg(folder.join("Link"))
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            std::fs::remove_dir(&target).unwrap();
+            let link = format!(r"{}\Link", root.path);
+            assert!(!not_on_disk(root.last_letter.unwrap(), &link));
+            let roots = [root.clone()];
+            for path in [link.clone(), format!(r"{link}\Day")] {
+                assert_eq!(known_missing_folder(&roots, &root.volume_key, &path), None);
+            }
+        });
     }
 }

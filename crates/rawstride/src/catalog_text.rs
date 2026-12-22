@@ -77,6 +77,26 @@ impl CatalogText {
     pub fn image_not_in_catalog(file_name: &str) -> String {
         format!("{file_name} is not in the catalog yet.")
     }
+
+    /// The question of Remove from Catalog… on a folder that is gone from its disk (ADR 0030
+    /// K-Q177). The folder's full path stands on a line of its own under it.
+    pub fn remove_folder_question(name: &str, count: usize) -> String {
+        if count == 1 {
+            format!(
+                "Remove the folder {name} from the catalog? 1 image in it or its subfolders goes with it. Nothing on the disk changes. This cannot be undone."
+            )
+        } else {
+            format!(
+                "Remove the folder {name} from the catalog? {count} images in it and its subfolders go with it. Nothing on the disk changes. This cannot be undone."
+            )
+        }
+    }
+
+    pub fn folder_not_known_gone(name: &str) -> String {
+        format!(
+            "The folder {name} could not be confirmed as gone from its disk. Nothing was removed from the catalog."
+        )
+    }
 }
 
 pub fn locate_refusal_text(folder: &Path, refusal: &LocateRefusal, letter: char) -> String {
@@ -1346,6 +1366,22 @@ mod tests {
         assert_eq!(
             remove_missing_question_text(3),
             "Remove 3 missing images from the catalog? Nothing on the disk changes. This cannot be undone."
+        );
+    }
+
+    #[test]
+    fn removing_a_folder_names_it_and_the_count() {
+        assert_eq!(
+            CatalogText::remove_folder_question("Sommar", 1),
+            "Remove the folder Sommar from the catalog? 1 image in it or its subfolders goes with it. Nothing on the disk changes. This cannot be undone."
+        );
+        assert_eq!(
+            CatalogText::remove_folder_question("Sommar", 3),
+            "Remove the folder Sommar from the catalog? 3 images in it and its subfolders go with it. Nothing on the disk changes. This cannot be undone."
+        );
+        assert_eq!(
+            CatalogText::folder_not_known_gone("Sommar"),
+            "The folder Sommar could not be confirmed as gone from its disk. Nothing was removed from the catalog."
         );
     }
 

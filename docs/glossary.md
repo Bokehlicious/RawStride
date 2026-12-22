@@ -346,8 +346,8 @@ Every other property already uses IPTC's English name in both languages.
 | – | Folders \| Catalog | the switch at the top of the Library when the catalog is on. Folders mode shows Folders, Favorites and Recent with its own tabs. Catalog mode shows the Catalog section with its own catalog tabs (ADR 0030 K-Q124–K-Q125, T619). View ▸ Folders and View ▸ Catalog choose the same, also with the library column hidden (ADR 0030 K-Q157, T620). |
 | – | Catalog (Library section) | the section in Catalog mode, with All Photos and its dates, Last Import, Missing, Could Not Be Read and the catalog folders grouped by disk (ADR 0030 K-Q78, T500). |
 | – | Missing ({count}) | the Library row that shows the number of images marked Missing and opens the Missing tab (ADR 0030 K-Q78, T500). |
-| – | Remove from Catalog… | the Catalog menu and Missing tab image menu command that asks to remove the listed target images from the catalog (ADR 0030 K-Q71 and K-Q83, T501). |
-| – | Remove | the button that confirms removal from the catalog in the Missing tab (ADR 0030 K-Q71 and K-Q83, T501). |
+| – | Remove from Catalog… | the Catalog menu and Missing tab image menu command that asks to remove the listed target images from the catalog (ADR 0030 K-Q71 and K-Q83, T501). Also the right-click item of a folder under a catalog folder shown as not found in the Library's Catalog section: it asks to remove the folder and its subfolders from the catalog (ADR 0030 K-Q177, T663). |
+| – | Remove | the button that confirms removal from the catalog, of the Missing tab's images (ADR 0030 K-Q71 and K-Q83, T501) or of a folder that is not found (ADR 0030 K-Q177, T663). |
 | – | Could Not Be Read ({count}) | the Library row that shows the number of images the catalog could not read and opens the Could Not Be Read tab (ADR 0030 K-Q78, T500). |
 | – | Use the Catalog | the check box that turns the catalog on or off at Save. Restore Defaults unticks it and keeps the folder list (T458). |
 | – | Catalog Folders | the heading above the chosen folders on the page Catalog (T458). |

@@ -17,7 +17,9 @@ use crate::catalog_tab::{
 use crate::catalog_volumes::{RootState, root_state};
 use crate::filter::Filter;
 use crate::library::{Drive, read_drives};
-use crate::library_catalog::{CatalogRow, catalog_rows, disk_name};
+use crate::library_catalog::{
+    CatalogRow, catalog_rows, disk_name, mark_missing_folders, not_on_disk,
+};
 use crate::library_text::catalog_library_disk_name;
 use crate::meta_filter::{Field, Filter as MetaFilter};
 use crate::tab_files::{CatalogIdentity, CatalogKeys, TabFiles};
@@ -259,6 +261,13 @@ pub enum CatalogRequest {
     },
     /// The library's catalog section; only the newest waiting refresh is kept.
     Library { path: PathBuf, number: u64 },
+    /// How many images the catalog holds in `folder` and under it, for the question of Remove
+    /// from Catalog… (ADR 0030 K-Q177). Each is answered.
+    FolderImages {
+        path: PathBuf,
+        volume_key: String,
+        folder: String,
+    },
 }
 
 pub type DetailsResult = Result<Vec<(HitKey, Option<HitDetails>)>, CatalogError>;
@@ -289,6 +298,11 @@ pub enum CatalogAnswer {
     Library {
         number: u64,
         result: Result<Vec<CatalogRow>, CatalogError>,
+    },
+    FolderImages {
+        volume_key: String,
+        folder: String,
+        result: Result<usize, CatalogError>,
     },
 }
 
@@ -429,8 +443,22 @@ fn run_request(request: CatalogRequest) -> CatalogAnswer {
                 let summary = reader.library()?;
                 let roots = reader.roots()?;
                 drop(reader);
-                Ok(catalog_rows(summary, roots, &read_drives(), Path::is_dir))
+                let drives = read_drives();
+                let mut rows = catalog_rows(summary, roots, &drives, Path::is_dir);
+                mark_missing_folders(&mut rows, &drives, not_on_disk);
+                Ok(rows)
             })(),
+        },
+        CatalogRequest::FolderImages {
+            path,
+            volume_key,
+            folder,
+        } => CatalogAnswer::FolderImages {
+            result: Reader::open(&path)
+                .and_then(|reader| reader.stamps(&volume_key, &folder))
+                .map(|stamps| stamps.len()),
+            volume_key,
+            folder,
         },
     }
 }
@@ -492,7 +520,9 @@ impl CatalogQueries {
                 }
             }
             CatalogRequest::Query(request) => pending.query = Some(request),
-            request @ CatalogRequest::Partners { .. } => pending.details.push_back(request),
+            request @ (CatalogRequest::Partners { .. } | CatalogRequest::FolderImages { .. }) => {
+                pending.details.push_back(request);
+            }
             request @ CatalogRequest::Details { tab, .. } => {
                 if let Some(waiting) = pending.details.iter_mut().find(|waiting| {
                     matches!(waiting, CatalogRequest::Details { tab: id, .. } if *id == tab)

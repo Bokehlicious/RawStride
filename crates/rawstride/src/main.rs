@@ -37,7 +37,9 @@ use rawstride::icons::{LibraryIcon, icon_colour, icon_of_drive, icon_shapes};
 use rawstride::library::{
     Drive, FolderList, Library, TreeRowKind, folder_key, read_drives, suppress_no_disk_dialogs,
 };
-use rawstride::library_catalog::{CatalogRow, CatalogRowAction, CatalogRowId, LibraryCatalog};
+use rawstride::library_catalog::{
+    CatalogRow, CatalogRowAction, CatalogRowId, LibraryCatalog, known_missing_folder,
+};
 use rawstride::library_text::{
     LibraryText, catalog_opening_hover, library_text, refresh_hover_text,
 };
@@ -2940,6 +2942,16 @@ struct RemoveMissingQuestion {
     focus_cancel: bool,
 }
 
+/// The question of Remove from Catalog… on a folder that is gone from its disk (ADR 0030 K-Q177,
+/// T663): the folder as the catalog spells it, its full path and the images that go.
+struct RemoveFolderQuestion {
+    volume_key: String,
+    path: String,
+    folder: PathBuf,
+    count: usize,
+    focus_cancel: bool,
+}
+
 /// The queued write of Locate Folder… (ADR 0030 K6d, T533): its number, the catalog folder as
 /// stored before it, and the folder's new place.
 struct LocateWrite {
@@ -3437,6 +3449,11 @@ struct Loupe {
     remove_missing_pending: Option<(u64, u64)>,
     /// Shown after catalog queries have been dispatched, including when the catalog was turned off.
     remove_missing_result: Option<usize>,
+    /// The full path of the folder whose images are counted for its question.
+    remove_folder_counting: Option<PathBuf>,
+    remove_folder_question: Option<RemoveFolderQuestion>,
+    /// The number of the folder removal's write.
+    remove_folder_pending: Option<u64>,
     #[cfg(test)]
     catalog_place_builds: usize,
     #[cfg(test)]
@@ -6492,6 +6509,17 @@ impl Loupe {
                     self.remove_missing_result = Some(report.removed);
                 }
             }
+            if self
+                .remove_folder_pending
+                .take_if(|pending| *pending == number)
+                .is_some()
+            {
+                // The rows and the tabs follow below, as after any write that removes images.
+                match &result {
+                    Ok(report) => self.remove_missing_result = Some(report.removed),
+                    Err(error) => self.message = Some(catalog_write_error_text(error)),
+                }
+            }
             refresh |= result.is_ok();
             // A batch that only marks images Missing starts no follow (K-Q155).
             images_changed |= result
@@ -6616,6 +6644,120 @@ impl Loupe {
         match self.catalog.write(question.changes) {
             Ok(number) => self.remove_missing_pending = Some((number, question.tab)),
             Err(error) => {
+                self.add_catalog_write_error(error, self.catalog_index.running());
+                self.catalog_index.stop();
+            }
+        }
+    }
+
+    /// Why Remove from Catalog… on a folder waits, if it does (T663 point 7).
+    fn remove_folder_blocked(&self) -> Option<String> {
+        if let Some(reason) = self.folder_blocked() {
+            return Some(folder_text(reason));
+        }
+        // `running` holds while the index is paused too.
+        let updating = self.catalog_index.running()
+            || self.locate_check.is_some()
+            || self.locate_pending.is_some()
+            || self.move_volume_check.is_some()
+            || self.move_volume_pending.is_some()
+            || !self.folder_catalog.is_empty()
+            || self.remove_folder_counting.is_some()
+            || self.remove_folder_pending.is_some();
+        updating.then(|| catalog_being_updated_text().to_owned())
+    }
+
+    /// The full path of the catalog's folder when it can be removed now: nothing is under way
+    /// that holds it back, and it is known to be gone from its disk. What stops it is shown here.
+    fn removable_folder(&mut self, volume_key: &str, path: &str) -> Option<PathBuf> {
+        if self.catalog.state() != &CatalogState::Open {
+            self.catalog_unavailable_message();
+            return None;
+        }
+        if let Some(reason) = self.remove_folder_blocked() {
+            self.message = Some(reason);
+            return None;
+        }
+        let roots = self.catalog.roots().unwrap_or_default();
+        let folder = known_missing_folder(&roots, volume_key, path);
+        if folder.is_none() {
+            let name = LibraryCatalog::folder_name(path, volume_key);
+            self.message = Some(CatalogText::folder_not_known_gone(&name));
+            self.request_library_catalog();
+        }
+        folder
+    }
+
+    /// Remove from Catalog… on a folder in the library (ADR 0030 K-Q177, T663): the window opens
+    /// when the query thread has counted the folder's images.
+    fn ask_to_remove_folder(&mut self, volume_key: String, path: String) {
+        if self.dialog_open() {
+            return;
+        }
+        let Some(folder) = self.removable_folder(&volume_key, &path) else {
+            return;
+        };
+        let Some(catalog) = self.catalog.path() else {
+            return;
+        };
+        match &self.catalog_queries {
+            Ok(queries) => {
+                queries.send(CatalogRequest::FolderImages {
+                    path: catalog.to_path_buf(),
+                    volume_key,
+                    folder: path,
+                });
+                self.remove_folder_counting = Some(folder);
+            }
+            Err(error) => self.message = Some(catalog_error_text(error)),
+        }
+    }
+
+    fn remove_folder_counted(
+        &mut self,
+        volume_key: String,
+        path: String,
+        result: Result<usize, CatalogError>,
+    ) {
+        let Some(folder) = self.remove_folder_counting.take() else {
+            return;
+        };
+        if self.catalog.state() != &CatalogState::Open || self.dialog_open() {
+            return;
+        }
+        match result {
+            // Its images have left the catalog since the row was made.
+            Ok(0) => self.request_library_catalog(),
+            Ok(count) => {
+                self.remove_folder_question = Some(RemoveFolderQuestion {
+                    volume_key,
+                    path,
+                    folder,
+                    count,
+                    focus_cancel: true,
+                });
+            }
+            Err(error) => self.message = Some(catalog_error_text(&error)),
+        }
+    }
+
+    fn confirm_remove_folder(&mut self) {
+        let Some(RemoveFolderQuestion {
+            volume_key, path, ..
+        }) = self.remove_folder_question.take()
+        else {
+            return;
+        };
+        if self.removable_folder(&volume_key, &path).is_none() {
+            return;
+        }
+        match self
+            .catalog
+            .write(vec![CatalogChange::RemoveFolder { volume_key, path }])
+        {
+            Ok(number) => self.remove_folder_pending = Some(number),
+            Err(error) => {
+                self.message = Some(catalog_write_error_text(&error));
                 self.add_catalog_write_error(error, self.catalog_index.running());
                 self.catalog_index.stop();
             }
@@ -6879,7 +7021,7 @@ impl Loupe {
             .as_ref()
             .and_then(|result| result.as_ref().ok())
             .and_then(|rows| self.library_catalog.reveal(rows, &target))
-            .map_or(fallback, |row| row.text.clone());
+            .map_or(fallback, |row| row.name.clone());
         self.scroll_to_catalog = Some(target);
         let kind = CatalogKind::Folder {
             volume_key: key.volume_key.clone(),
@@ -7966,6 +8108,13 @@ impl Loupe {
                 } => {
                     self.record_catalog_values(field, number, result);
                 }
+                CatalogAnswer::FolderImages {
+                    volume_key,
+                    folder,
+                    result,
+                } => {
+                    self.remove_folder_counted(volume_key, folder, result);
+                }
                 CatalogAnswer::Library { number, result } => {
                     if number == self.library_catalog_number
                         && self.catalog.state() == &CatalogState::Open
@@ -7978,7 +8127,7 @@ impl Loupe {
                             && row.selected(Some(&search.kind), None)
                             && let CatalogKind::Folder { name, .. } = &mut search.kind
                         {
-                            name.clone_from(&row.text);
+                            name.clone_from(&row.name);
                         }
                         self.library_catalog_rows = Some(result);
                     }
@@ -14780,6 +14929,7 @@ impl Loupe {
             || self.folder_delete_window()
             || matches!(self.delete, DeleteStep::Confirming(_))
             || self.remove_missing_question.is_some()
+            || self.remove_folder_question.is_some()
             || self.move_volume_question.is_some()
     }
 
@@ -17570,6 +17720,7 @@ impl Loupe {
         self.folder_delete_window()
             && !self.other_dialog_open()
             && self.remove_missing_question.is_none()
+            && self.remove_folder_question.is_none()
             && self.move_volume_question.is_none()
     }
 
@@ -19497,6 +19648,42 @@ impl Loupe {
             ctx.request_repaint();
         } else if remove {
             self.confirm_remove_missing();
+            ctx.request_repaint();
+        }
+    }
+
+    /// The question of Remove from Catalog… on a folder (T663), as `draw_remove_missing_question`.
+    fn draw_remove_folder_question(&mut self, ctx: &egui::Context) {
+        if self.other_dialog_open() || self.delete_window_shown() {
+            return;
+        }
+        let Some(question) = &mut self.remove_folder_question else {
+            return;
+        };
+        let name = LibraryCatalog::folder_name(&question.path, &question.volume_key);
+        let modal =
+            egui::Modal::new(egui::Id::unique("remove-folder-confirmation")).show(ctx, |ui| {
+                ui.set_max_width((ctx.content_rect().width() * 0.9).min(DELETE_WINDOW_WIDTH));
+                ui.label(CatalogText::remove_folder_question(&name, question.count));
+                ui.add_space(PANEL_ROW_SPACING);
+                ui.label(rawstride::delete_folder_path_text(&question.folder));
+                ui.add_space(PANEL_ROW_SPACING);
+                ui.horizontal(|ui| {
+                    let remove = ui.button(catalog_text(CatalogText::Remove));
+                    let cancel = ui.button(catalog_text(CatalogText::Cancel));
+                    if std::mem::take(&mut question.focus_cancel) {
+                        cancel.request_focus();
+                    }
+                    (remove.clicked(), cancel.clicked())
+                })
+                .inner
+            });
+        let (remove, cancel) = modal.inner;
+        if cancel || modal.should_close() {
+            self.remove_folder_question = None;
+            ctx.request_repaint();
+        } else if remove {
+            self.confirm_remove_folder();
             ctx.request_repaint();
         }
     }
@@ -22077,6 +22264,9 @@ impl Loupe {
                 self.locate_catalog_folder(&volume_key, &path);
             }
             LibraryAction::MoveVolume { volume_key } => self.move_catalog_volume(&volume_key),
+            LibraryAction::RemoveFolder { volume_key, path } => {
+                self.ask_to_remove_folder(volume_key, path);
+            }
             LibraryAction::RefreshCatalog => self.request_library_catalog(),
             LibraryAction::Rename(folder) => self.open_rename(folder),
             LibraryAction::MoveFolder(folder) => {
@@ -22180,6 +22370,7 @@ impl Loupe {
                 let active_kind = self.active_catalog_kind();
                 let catalog = CatalogLibraryView {
                     rename_blocked: self.folder_blocked(),
+                    remove_blocked: self.remove_folder_blocked(),
                     state: self.catalog.state(),
                     mode: self.tabs.mode(),
                     switch_held: self.library_mode_held() || self.dialog_open(),
@@ -22562,6 +22753,7 @@ impl Loupe {
             && !matches!(self.open, OpenStep::Confirming(_))
             && self.capture_summary.is_none()
             && self.remove_missing_question.is_none()
+            && self.remove_folder_question.is_none()
             && self.move_volume_question.is_none()
             && self.position_question.is_none()
             && self.remove_question.is_none()
@@ -22744,7 +22936,9 @@ impl Loupe {
                 }
                 continue;
             }
-            if (self.remove_missing_question.is_some() || self.move_volume_question.is_some())
+            if (self.remove_missing_question.is_some()
+                || self.remove_folder_question.is_some()
+                || self.move_volume_question.is_some())
                 && !self.other_dialog_open()
             {
                 // The modal handles Escape and focused buttons.
@@ -27760,6 +27954,11 @@ enum LibraryAction {
     MoveVolume {
         volume_key: String,
     },
+    /// "Remove from Catalog…" on a folder that is gone from its disk (T663).
+    RemoveFolder {
+        volume_key: String,
+        path: String,
+    },
     Rename(PathBuf),
     MoveFolder(PathBuf),
     DeleteFolder(PathBuf),
@@ -28384,8 +28583,19 @@ impl Loupe {
     }
 }
 
+/// What a right-click on a folder in the Catalog section found, kept while its menu is open.
+#[derive(Clone)]
+enum CatalogFolderMenu {
+    Found(PathBuf),
+    /// Gone from its connected disk, under a catalog folder that is found (T663).
+    Gone,
+    Other,
+}
+
 struct CatalogLibraryView<'a> {
     rename_blocked: Option<FolderText<'static>>,
+    /// Why Remove from Catalog… on a folder is greyed.
+    remove_blocked: Option<String>,
     state: &'a CatalogState,
     mode: LibraryMode,
     switch_held: bool,
@@ -28692,17 +28902,40 @@ fn draw_catalog_rows(
         {
             // Read the drives once per opening, not on every frame of the popup.
             let key = id.with("connected-folder");
-            let folder = if whole_row.secondary_clicked() {
-                let folder = row.id.connected_folder();
-                ui.data_mut(|data| data.insert_temp(key, folder.clone()));
-                folder
+            let menu = if whole_row.secondary_clicked() {
+                let menu = match row.id.connected_folder() {
+                    Some(folder) => CatalogFolderMenu::Found(folder),
+                    None if row.gone_from_disk() => CatalogFolderMenu::Gone,
+                    None => CatalogFolderMenu::Other,
+                };
+                if matches!(menu, CatalogFolderMenu::Gone) && !row.not_found_folder {
+                    // It vanished after the rows were made.
+                    actions.push(LibraryAction::RefreshCatalog);
+                }
+                ui.data_mut(|data| data.insert_temp(key, menu.clone()));
+                menu
             } else {
-                ui.data(|data| data.get_temp::<Option<PathBuf>>(key))
-                    .flatten()
+                ui.data(|data| data.get_temp(key))
+                    .unwrap_or(CatalogFolderMenu::Other)
             };
-            if let Some(folder) = folder {
+            if let CatalogFolderMenu::Found(folder) = menu {
                 whole_row.context_menu(|ui| {
                     actions.extend(folder_items(ui, &folder, catalog.rename_blocked));
+                });
+            } else if matches!(menu, CatalogFolderMenu::Gone) {
+                whole_row.context_menu(|ui| {
+                    let button = egui::Button::new(command_text(Command::RemoveFromCatalog));
+                    let item = ui.add_enabled(catalog.remove_blocked.is_none(), button);
+                    if item.clicked() {
+                        actions.push(LibraryAction::RemoveFolder {
+                            volume_key: volume_key.clone(),
+                            path: path.clone(),
+                        });
+                        ui.close();
+                    }
+                    if let Some(reason) = &catalog.remove_blocked {
+                        item.on_disabled_hover_text(reason);
+                    }
                 });
             } else if row.not_found_root {
                 whole_row.context_menu(|ui| {
@@ -28716,7 +28949,7 @@ fn draw_catalog_rows(
                 });
             }
             if !whole_row.context_menu_opened() {
-                ui.data_mut(|data| data.remove::<Option<PathBuf>>(key));
+                ui.data_mut(|data| data.remove::<CatalogFolderMenu>(key));
             }
         }
         if row.not_connected_disk
@@ -30450,6 +30683,7 @@ impl eframe::App for Loupe {
         self.draw_position_question(&ctx);
         self.draw_remove_position_question(&ctx);
         self.draw_remove_missing_question(&ctx);
+        self.draw_remove_folder_question(&ctx);
         self.draw_move_volume_question(&ctx);
         self.draw_open_window(&ctx);
         self.draw_capture_summary(&ctx);
@@ -31087,6 +31321,9 @@ fn prepare_loupe(
             remove_missing_question: None,
             remove_missing_pending: None,
             remove_missing_result: None,
+            remove_folder_counting: None,
+            remove_folder_question: None,
+            remove_folder_pending: None,
             #[cfg(test)]
             catalog_place_builds: 0,
             #[cfg(test)]
@@ -47158,6 +47395,7 @@ mod tests {
                                 &self.loupe.settings.shell,
                                 CatalogLibraryView {
                                     rename_blocked: self.loupe.folder_blocked(),
+                                    remove_blocked: self.loupe.remove_folder_blocked(),
                                     state: self.loupe.catalog.state(),
                                     mode: self.loupe.tabs.mode(),
                                     switch_held: self.loupe.library_mode_held()
@@ -50644,6 +50882,7 @@ mod tests {
                                     loupe.draw_capture_window(ctx);
                                     loupe.draw_delete_window(ctx);
                                     loupe.draw_remove_missing_question(ctx);
+                                    loupe.draw_remove_folder_question(ctx);
                                     loupe.draw_move_volume_question(ctx);
                                 },
                             );
@@ -54990,6 +55229,679 @@ mod tests {
                         assert_eq!(search.search().request, request);
                         search.open_kind(CatalogKind::Missing);
                         assert_eq!(search.tab().files.len(), 2);
+                    }
+
+                    /// Remove from Catalog… on a folder that is gone from the disk (T663).
+                    mod missing_folder {
+                        use super::super::super::visible_menu_label;
+                        use super::*;
+                        use crate::{CatalogRowId, LocateWrite, SettingsPage, TaskAction};
+                        use rawstride::{
+                            CatalogPlace, CatalogText, catalog_being_updated_text,
+                            catalog_write_error_text,
+                        };
+                        use rawstride_catalog::CatalogError;
+                        use std::sync::atomic::Ordering::Relaxed;
+
+                        const REMOVE: &str = "Remove from Catalog…";
+                        const RENAME: &str = "Rename Folder…";
+                        const LOCATE: &str = "Locate Folder…";
+                        const OFFLINE: &str = "t663-disconnected-test-disk";
+
+                        /// The catalog folder `Photos`, with `Sommar` (two images), `Sommar\Dag`
+                        /// (one) and `Sommar 2` (one) under it, in the catalog and on the disk.
+                        struct Folders {
+                            search: SearchWindow,
+                            place: CatalogPlace,
+                            record: ImageRecord,
+                        }
+
+                        impl Folders {
+                            fn new(name: &str) -> Option<Self> {
+                                let mut search = SearchWindow::new(name)?;
+                                let place =
+                                    rawstride::catalog_place(&search.window.dir.0.join("Photos"))
+                                        .unwrap();
+                                let record = search.record(0);
+                                // Opens All Photos in the empty Catalog set.
+                                search.command(Command::LibraryMode(crate::LibraryMode::Catalog));
+                                search.draw_frame(Vec::new());
+                                search.wait_for_latest_reply();
+                                assert_eq!(search.search().kind, CatalogKind::AllPhotos);
+                                let shell = &mut search.window.loupe.settings.shell;
+                                shell.columns_hidden = false;
+                                shell.library_catalog = rawstride::ColumnState::Open;
+                                let mut folders = Self {
+                                    search,
+                                    place,
+                                    record,
+                                };
+                                folders.add("Sommar", &["a.jpg", "b.jpg"]);
+                                folders.add(r"Sommar\Dag", &["c.jpg"]);
+                                folders.add("Sommar 2", &["d.jpg"]);
+                                let key = folders.place.volume_key.clone();
+                                folders.expand(CatalogRowId::Disk(key));
+                                folders.expand(folders.id(""));
+                                folders.expand(folders.id("Sommar"));
+                                Some(folders)
+                            }
+
+                            /// As `new`, with `Sommar` deleted from the disk and its row marked.
+                            fn missing(name: &str) -> Option<Self> {
+                                let mut folders = Self::new(name)?;
+                                folders.delete("Sommar");
+                                folders.read_rows();
+                                Some(folders)
+                            }
+
+                            fn loupe(&mut self) -> &mut crate::Loupe {
+                                &mut self.search.window.loupe
+                            }
+
+                            fn disk_path(&self, folder: &str) -> PathBuf {
+                                self.search.window.dir.0.join("Photos").join(folder)
+                            }
+
+                            fn path(&self, folder: &str) -> String {
+                                if folder.is_empty() {
+                                    self.place.path.clone()
+                                } else {
+                                    format!(r"{}\{folder}", self.place.path)
+                                }
+                            }
+
+                            fn id(&self, folder: &str) -> CatalogRowId {
+                                CatalogRowId::Folder {
+                                    volume_key: self.place.volume_key.clone(),
+                                    path: self.path(folder),
+                                }
+                            }
+
+                            fn expand(&mut self, id: CatalogRowId) {
+                                self.loupe().library_catalog.toggle(id);
+                            }
+
+                            fn image(&self, volume_key: &str, path: String, name: &str) -> Change {
+                                Change::Upsert(ImageRecord {
+                                    volume_key: volume_key.into(),
+                                    folder: path,
+                                    file_name: name.into(),
+                                    ..self.record.clone()
+                                })
+                            }
+
+                            fn add(&mut self, folder: &str, names: &[&str]) {
+                                let mut changes = Vec::new();
+                                for name in names {
+                                    self.search
+                                        .window
+                                        .place_image(&self.disk_path(folder).join(name));
+                                    changes.push(self.image(
+                                        &self.place.volume_key,
+                                        self.path(folder),
+                                        name,
+                                    ));
+                                }
+                                self.search.write_changes(changes);
+                            }
+
+                            fn delete(&self, folder: &str) {
+                                let path = self.disk_path(folder);
+                                until_named("the test's folder to be deleted", || {
+                                    let _ = std::fs::remove_dir_all(&path);
+                                    !path.exists()
+                                });
+                            }
+
+                            fn read_rows(&mut self) {
+                                self.search.wait_for_library_answer();
+                            }
+
+                            /// The rows shown under the disks.
+                            fn rows(&mut self) -> Vec<String> {
+                                let loupe = self.loupe();
+                                let Some(Ok(rows)) = &loupe.library_catalog_rows else {
+                                    panic!("the library's rows have not been read");
+                                };
+                                loupe
+                                    .library_catalog
+                                    .visible_rows(rows)
+                                    .into_iter()
+                                    .filter(|(_, row)| {
+                                        matches!(row.id, CatalogRowId::Folder { .. })
+                                    })
+                                    .map(|(_, row)| row.text.clone())
+                                    .collect()
+                            }
+
+                            /// The images the catalog holds in `folder` and under it.
+                            fn images(&self, volume_key: &str, folder: &str) -> Vec<String> {
+                                let path = self.search.window.loupe.catalog.path().unwrap();
+                                Reader::open(path)
+                                    .unwrap()
+                                    .stamps(volume_key, &self.path(folder))
+                                    .unwrap()
+                                    .into_iter()
+                                    .map(|stamp| stamp.file_name)
+                                    .collect()
+                            }
+
+                            fn held(&self, folder: &str) -> Vec<String> {
+                                self.images(&self.place.volume_key, folder)
+                            }
+
+                            /// Right-clicks the row `text` and gives where its menu has `item`.
+                            /// The menu can spend its first frames measuring its size.
+                            fn menu(&mut self, text: &str) -> Vec<(&'static str, egui::Pos2)> {
+                                self.close_menu();
+                                let pos = (0..4)
+                                    .find_map(|_| {
+                                        visible_menu_label(
+                                            &self.search.draw_frame(Vec::new()),
+                                            text,
+                                        )
+                                    })
+                                    .unwrap_or_else(|| {
+                                        let seen: Vec<_> = self
+                                            .search
+                                            .draw_frame(Vec::new())
+                                            .iter()
+                                            .filter_map(|shape| match &shape.shape {
+                                                egui::Shape::Text(text) => {
+                                                    Some(text.galley.text().to_owned())
+                                                }
+                                                _ => None,
+                                            })
+                                            .collect();
+                                        panic!("expected library row {text}; saw {seen:?}")
+                                    });
+                                self.search.right_click_at(pos);
+                                for _ in 0..3 {
+                                    self.search.draw_frame(Vec::new());
+                                }
+                                let shapes = self.search.draw_frame(Vec::new());
+                                [REMOVE, RENAME, LOCATE]
+                                    .into_iter()
+                                    .filter_map(|item| {
+                                        Some((item, visible_menu_label(&shapes, item)?))
+                                    })
+                                    .collect()
+                            }
+
+                            fn menu_items(&mut self, text: &str) -> Vec<&'static str> {
+                                self.menu(text).into_iter().map(|(item, _)| item).collect()
+                            }
+
+                            fn close_menu(&mut self) {
+                                egui::Popup::close_all(&self.search.window.ctx);
+                                self.search.draw_frame(Vec::new());
+                            }
+
+                            fn choose(&mut self, text: &str) {
+                                let menu = self.menu(text);
+                                let [(REMOVE, pos)] = menu[..] else {
+                                    panic!("{text}: {menu:?}");
+                                };
+                                self.search.click_at(pos);
+                            }
+
+                            fn wait_for_count(&mut self) {
+                                let loupe = self.loupe();
+                                until_named("the count of the folder's images", || {
+                                    loupe.poll_catalog_queries();
+                                    loupe.remove_folder_counting.is_none()
+                                });
+                            }
+
+                            /// Chooses the item on the row `text` and checks the window.
+                            fn ask(&mut self, text: &str, folder: &str, count: usize) {
+                                self.choose(text);
+                                assert!(self.loupe().remove_folder_counting.is_some());
+                                self.wait_for_count();
+                                assert!(self.loupe().dialog_open());
+                                let name = folder.rsplit('\\').next().unwrap();
+                                let question = CatalogText::remove_folder_question(name, count);
+                                assert!((0..4).any(|_| self.search.sees_text(&question)));
+                                let letter = self.place.letter;
+                                let path = rawstride::folder_on_letter(letter, &self.path(folder));
+                                assert!(self.search.sees_text(&path.display().to_string()));
+                            }
+
+                            fn wait_for_write(&mut self) {
+                                assert!(self.loupe().remove_folder_pending.is_some());
+                                let loupe = self.loupe();
+                                until_named("the removal's own answer", || {
+                                    loupe.poll_catalog();
+                                    loupe.remove_folder_pending.is_none()
+                                });
+                                self.search.draw_frame(Vec::new());
+                            }
+
+                            /// Chooses Remove and waits for the write's answer and the new rows.
+                            fn remove(&mut self, message: &str) {
+                                self.search.click_label("Remove");
+                                assert!(!self.loupe().dialog_open());
+                                self.wait_for_write();
+                                assert_eq!(self.message(), Some(message));
+                                assert!(!self.loupe().catalog_index.running());
+                                self.read_rows();
+                            }
+
+                            fn message(&self) -> Option<&str> {
+                                self.search.window.loupe.message.as_deref()
+                            }
+
+                            /// Chooses Remove, which must refuse with `text` and write nothing.
+                            fn assert_refused(&mut self, text: &str) {
+                                self.search.click_label("Remove");
+                                let loupe = self.loupe();
+                                assert!(loupe.remove_folder_question.is_none());
+                                assert!(loupe.remove_folder_pending.is_none());
+                                assert!(!loupe.catalog.has_pending_writes());
+                                assert_eq!(self.message(), Some(text));
+                            }
+                        }
+
+                        #[test]
+                        fn each_folder_has_the_mark_and_the_menu_its_disk_gives() {
+                            let Some(mut folders) = Folders::new("missing-folder-rows") else {
+                                return;
+                            };
+                            // A disk that is not connected, and a catalog folder that is not found.
+                            let key = folders.place.volume_key.clone();
+                            let gone = format!("{} gone", folders.place.path);
+                            let root = |volume_key: &str, path: &str| Change::AddRoot {
+                                volume_key: volume_key.into(),
+                                label: Some("Away".into()),
+                                letter: None,
+                                path: path.into(),
+                            };
+                            let changes = vec![
+                                root(OFFLINE, "Arkiv"),
+                                folders.image(OFFLINE, r"Arkiv\Resa".into(), "e.jpg"),
+                                root(&key, &gone),
+                                folders.image(&key, format!(r"{gone}\Vinter"), "f.jpg"),
+                            ];
+                            folders.search.write_changes(changes);
+                            folders.expand(CatalogRowId::Disk(OFFLINE.into()));
+                            for (volume_key, path) in
+                                [(OFFLINE, "Arkiv".to_owned()), (key.as_str(), gone)]
+                            {
+                                folders.expand(CatalogRowId::Folder {
+                                    volume_key: volume_key.into(),
+                                    path,
+                                });
+                            }
+                            folders.read_rows();
+                            let mut rows = folders.rows();
+                            rows.sort();
+                            let mut all = [
+                                "Photos",
+                                "Sommar",
+                                "Dag",
+                                "Sommar 2",
+                                "Photos gone (not found)",
+                                "Vinter",
+                                "Arkiv",
+                                "Resa",
+                            ];
+                            all.sort();
+                            assert_eq!(rows, all);
+
+                            folders.delete("Sommar");
+                            folders.read_rows();
+                            let mut rows = folders.rows();
+                            rows.sort();
+                            let mut all = all.map(|row| match row {
+                                "Sommar" => "Sommar (not found)",
+                                "Dag" => "Dag (not found)",
+                                row => row,
+                            });
+                            all.sort();
+                            assert_eq!(rows, all);
+                            for (row, items) in [
+                                ("Sommar (not found)", &[REMOVE][..]),
+                                ("Dag (not found)", &[REMOVE]),
+                                ("Sommar 2", &[RENAME]),
+                                ("Photos gone (not found)", &[LOCATE]),
+                                ("Vinter", &[]),
+                                ("Arkiv", &[]),
+                            ] {
+                                assert_eq!(folders.menu_items(row), items, "{row}");
+                            }
+                            // The last row is below the section's edge until `Photos` is closed.
+                            folders.expand(folders.id(""));
+                            assert_eq!(folders.menu_items("Resa"), [""; 0]);
+                            folders.expand(folders.id(""));
+
+                            // Back on the disk since the rows were made.
+                            std::fs::create_dir(folders.disk_path("Sommar")).unwrap();
+                            assert_eq!(folders.menu_items("Sommar (not found)"), [RENAME]);
+                            // Its subfolder is still gone.
+                            assert_eq!(folders.menu_items("Dag (not found)"), [REMOVE]);
+                        }
+
+                        #[test]
+                        fn a_folder_gone_since_the_rows_were_made_has_the_menu_and_gets_its_mark() {
+                            let Some(mut folders) = Folders::new("missing-folder-late") else {
+                                return;
+                            };
+                            folders.read_rows();
+                            folders.delete("Sommar 2");
+                            let number = folders.loupe().library_catalog_number;
+                            assert_eq!(folders.menu_items("Sommar 2"), [REMOVE]);
+                            assert_eq!(folders.loupe().library_catalog_number, number + 1);
+                            folders
+                                .search
+                                .window
+                                .wait_for_library_row("Sommar 2 (not found)");
+                            // The menu is still open, and a marked row reads nothing again.
+                            assert!((0..4).any(|_| folders.search.sees_text(REMOVE)));
+                            assert_eq!(folders.menu_items("Sommar 2 (not found)"), [REMOVE]);
+                            assert_eq!(folders.loupe().library_catalog_number, number + 1);
+                        }
+
+                        #[test]
+                        fn cancel_escape_and_enter_remove_nothing() {
+                            let Some(mut folders) = Folders::missing("missing-folder-cancel")
+                            else {
+                                return;
+                            };
+                            let before = folders.held("");
+                            for way in ["Cancel", "Escape", "Enter"] {
+                                folders.ask("Sommar (not found)", "Sommar", 3);
+                                match way {
+                                    "Cancel" => folders.search.click_label("Cancel"),
+                                    "Escape" => folders
+                                        .search
+                                        .press(egui::Key::Escape, egui::Modifiers::NONE),
+                                    _ => folders
+                                        .search
+                                        .press(egui::Key::Enter, egui::Modifiers::NONE),
+                                }
+                                let loupe = folders.loupe();
+                                assert!(!loupe.dialog_open(), "{way}");
+                                assert!(loupe.remove_folder_pending.is_none(), "{way}");
+                                assert!(!loupe.catalog.has_pending_writes(), "{way}");
+                                assert_eq!(folders.held(""), before, "{way}");
+                            }
+                        }
+
+                        #[test]
+                        fn remove_takes_the_folder_and_those_under_it_and_leaves_its_neighbour() {
+                            let Some(mut folders) = Folders::missing("missing-folder-remove")
+                            else {
+                                return;
+                            };
+                            // One of them is marked Missing: the count takes both kinds.
+                            let mark = Change::SetMissing {
+                                volume_key: folders.place.volume_key.clone(),
+                                folder: folders.path("Sommar"),
+                                file_name: "a.jpg".into(),
+                                missing: true,
+                            };
+                            folders.search.write_changes(vec![mark]);
+                            folders.search.window.wait_for_library_row("Missing (1)");
+                            let others = folders.search.paths.len();
+
+                            folders.ask("Sommar (not found)", "Sommar", 3);
+                            folders.remove("3 images removed from the catalog.");
+                            assert_eq!(folders.rows(), ["Photos", "Sommar 2"]);
+                            assert_eq!(folders.held("Sommar"), [""; 0]);
+                            assert_eq!(folders.held("Sommar 2"), ["d.jpg"]);
+                            assert_eq!(folders.held("").len(), others + 1);
+                            folders.search.window.wait_for_library_row("Missing (0)");
+                            assert!(folders.disk_path("Sommar 2").join("d.jpg").is_file());
+
+                            folders.delete("Sommar 2");
+                            folders.read_rows();
+                            folders.ask("Sommar 2 (not found)", "Sommar 2", 1);
+                            folders.remove("1 image removed from the catalog.");
+                            assert_eq!(folders.rows(), ["Photos"]);
+                            assert_eq!(folders.held("").len(), others);
+                            assert!(folders.search.paths.iter().all(|path| path.is_file()));
+                            assert_eq!(folders.loupe().catalog.roots().unwrap().len(), 1);
+                        }
+
+                        #[test]
+                        fn a_folder_that_cannot_be_confirmed_as_gone_is_not_removed() {
+                            for change in ["made again", "catalog folder renamed", "disconnected"] {
+                                let name = format!("missing-folder-{}", change.replace(' ', "-"));
+                                let Some(mut folders) = Folders::missing(&name) else {
+                                    return;
+                                };
+                                let before = folders.held("");
+                                let mut key = folders.place.volume_key.clone();
+                                folders.ask("Sommar (not found)", "Sommar", 3);
+                                let photos = folders.disk_path("");
+                                let moved = folders.search.window.dir.0.join("Moved");
+                                match change {
+                                    "made again" => {
+                                        std::fs::create_dir(folders.disk_path("Sommar")).unwrap();
+                                    }
+                                    "catalog folder renamed" => {
+                                        // A thumbnail can still be reading a file in the folder.
+                                        until_named("the catalog folder's rename", || {
+                                            std::fs::rename(&photos, &moved).is_ok()
+                                        });
+                                    }
+                                    _ => {
+                                        folders.search.write_changes(vec![Change::MoveVolume {
+                                            from: key,
+                                            to: OFFLINE.into(),
+                                            label: None,
+                                            letter: None,
+                                        }]);
+                                        key = OFFLINE.to_owned();
+                                        let loupe = folders.loupe();
+                                        let question = loupe.remove_folder_question.as_mut();
+                                        question.unwrap().volume_key.clone_from(&key);
+                                    }
+                                }
+                                let number = folders.loupe().library_catalog_number;
+                                folders
+                                    .assert_refused(&CatalogText::folder_not_known_gone("Sommar"));
+                                assert_eq!(folders.images(&key, ""), before, "{change}");
+                                assert_eq!(folders.loupe().library_catalog_number, number + 1);
+                            }
+                        }
+
+                        #[test]
+                        fn of_two_missing_levels_the_chosen_one_goes() {
+                            for (name, row, folder, count, left) in [
+                                ("upper", "Sommar (not found)", "Sommar", 3, &[""; 0][..]),
+                                (
+                                    "lower",
+                                    "Dag (not found)",
+                                    r"Sommar\Dag",
+                                    1,
+                                    &["a.jpg", "b.jpg"],
+                                ),
+                            ] {
+                                let name = format!("missing-folder-{name}");
+                                let Some(mut folders) = Folders::missing(&name) else {
+                                    return;
+                                };
+                                folders.ask(row, folder, count);
+                                folders.remove(&rawstride::removed_from_catalog_text(count));
+                                assert_eq!(folders.held("Sommar"), left);
+                                assert_eq!(folders.held("Sommar 2"), ["d.jpg"]);
+                                let rows = folders.rows();
+                                assert_eq!(rows.contains(&"Sommar (not found)".into()), count == 1);
+                                assert!(!rows.contains(&"Dag (not found)".into()));
+                            }
+                        }
+
+                        /// Starts an update of the catalog that waits in the read of a new image.
+                        fn block_update(folders: &mut Folders, image: &str) {
+                            let image = folders.disk_path(image);
+                            let window = &mut folders.search.window;
+                            window.place_image(&image);
+                            window.reads.blocked.store(true, Relaxed);
+                            let calls = window.reads.calls.load(Relaxed);
+                            window.loupe.start_catalog_index(None, false);
+                            until_named("the update to read an image", || {
+                                window.loupe.poll_catalog();
+                                window.reads.calls.load(Relaxed) > calls
+                            });
+                            assert!(window.loupe.catalog_index.running());
+                        }
+
+                        fn end_update(folders: &mut Folders) {
+                            let window = &mut folders.search.window;
+                            window.reads.blocked.store(false, Relaxed);
+                            window.finish();
+                        }
+
+                        #[test]
+                        fn the_item_is_greyed_and_remove_refuses_while_the_catalog_is_updated() {
+                            let Some(mut folders) = Folders::missing("missing-folder-busy") else {
+                                return;
+                            };
+                            let assert_greyed = |folders: &mut Folders, what: &str| {
+                                // `choose` finds the item; a greyed one does nothing.
+                                folders.choose("Sommar (not found)");
+                                let loupe = folders.loupe();
+                                assert!(
+                                    loupe.remove_folder_counting.is_none(),
+                                    "{what}: now held back by {:?}",
+                                    loupe.remove_folder_blocked()
+                                );
+                                assert!(loupe.remove_folder_question.is_none(), "{what}");
+                                folders.close_menu();
+                            };
+                            block_update(&mut folders, "new.jpg");
+                            assert_greyed(&mut folders, "updated");
+                            folders.loupe().task_action(TaskAction::PauseCatalog);
+                            assert_greyed(&mut folders, "paused");
+                            folders.loupe().task_action(TaskAction::ResumeCatalog);
+                            end_update(&mut folders);
+
+                            let place = folders.place.clone();
+                            folders.loupe().locate_pending = Some(LocateWrite {
+                                number: u64::MAX,
+                                volume_key: place.volume_key.clone(),
+                                from: place.path.clone(),
+                                folder: folders.disk_path(""),
+                                place,
+                            });
+                            assert_greyed(&mut folders, "located");
+                            folders.loupe().locate_pending = None;
+                            // Waits for an answer with this number, which no request has.
+                            folders.loupe().delete = DeleteStep::LookingUp {
+                                prepared: Vec::new(),
+                                number: u64::MAX,
+                                paths: std::collections::HashMap::new(),
+                            };
+                            assert_greyed(&mut folders, "an image deleted");
+                            folders.loupe().delete = DeleteStep::Idle;
+
+                            folders.read_rows();
+                            folders.ask("Sommar (not found)", "Sommar", 3);
+                            block_update(&mut folders, "newer.jpg");
+                            let pending = folders.loupe().catalog.pending_writes();
+                            folders.search.click_label("Remove");
+                            let loupe = folders.loupe();
+                            assert!(loupe.remove_folder_question.is_none());
+                            assert!(loupe.remove_folder_pending.is_none());
+                            assert_eq!(loupe.catalog.pending_writes(), pending);
+                            assert_eq!(folders.message(), Some(catalog_being_updated_text()));
+                            end_update(&mut folders);
+                            assert_eq!(folders.held("Sommar").len(), 3);
+                        }
+
+                        #[test]
+                        fn the_window_does_not_open_over_another_one() {
+                            let Some(mut folders) = Folders::missing("missing-folder-other") else {
+                                return;
+                            };
+                            folders.choose("Sommar (not found)");
+                            folders.loupe().open_settings_window(SettingsPage::Catalog);
+                            assert!(folders.loupe().settings_window.is_some());
+                            folders.wait_for_count();
+                            assert!(folders.loupe().remove_folder_question.is_none());
+                            assert_eq!(folders.held("Sommar").len(), 3);
+                        }
+
+                        #[test]
+                        fn a_failed_removal_is_told_and_changes_nothing() {
+                            let Some(mut folders) = Folders::missing("missing-folder-failed")
+                            else {
+                                return;
+                            };
+                            let before = folders.held("");
+                            folders.ask("Sommar (not found)", "Sommar", 3);
+                            // A path the catalog's writer refuses.
+                            let refused = folders.path("Sommar/");
+                            let loupe = folders.loupe();
+                            loupe.remove_folder_question.as_mut().unwrap().path = refused;
+                            folders.search.click_label("Remove");
+                            folders.wait_for_write();
+                            let error = catalog_write_error_text(&CatalogError::InvalidRecord(
+                                "path".into(),
+                            ));
+                            assert_eq!(folders.message(), Some(error.as_str()));
+                            let loupe = folders.loupe();
+                            assert!(!loupe.catalog_index.running());
+                            let errors: Vec<_> = loupe.tasks.errors().collect();
+                            assert_eq!(errors.len(), 1);
+                            assert_eq!(errors[0].text, error);
+                            assert_eq!(folders.held(""), before);
+                            folders.read_rows();
+                            assert!(folders.rows().contains(&"Sommar (not found)".into()));
+                        }
+
+                        #[test]
+                        fn an_open_tab_keeps_its_plain_name_and_loses_the_images() {
+                            let Some(mut folders) = Folders::missing("missing-folder-tab") else {
+                                return;
+                            };
+                            folders.loupe().catalog_follow_interval = Duration::ZERO;
+                            let kind = CatalogKind::Folder {
+                                volume_key: folders.place.volume_key.clone(),
+                                folder: folders.path("Sommar"),
+                                name: "Sommar".into(),
+                            };
+                            // Show Folder in Catalog takes the name from the row, and again when
+                            // the rows are read.
+                            folders.search.command(Command::ReloadFolder);
+                            folders.search.wait_for_answer("All Photos again");
+                            let index = (0..folders.search.tab().files.len())
+                                .find(|&index| {
+                                    let files = &folders.search.tab().files;
+                                    files
+                                        .catalog_identity(index)
+                                        .is_some_and(|image| image.folder == folders.path("Sommar"))
+                                })
+                                .unwrap();
+                            folders.loupe().tabs.set_current(index);
+                            folders.search.command(Command::ShowFolderInCatalog);
+                            assert_eq!(folders.search.search().kind, kind);
+                            folders.loupe().request_library_catalog();
+                            folders.read_rows();
+                            assert_eq!(folders.search.search().kind, kind);
+                            folders.search.wait_for_answer("the folder's images");
+                            assert_eq!(folders.search.tab().files.len(), 3);
+
+                            // A click on the marked row opens the same tab.
+                            let tabs = folders.loupe().tabs.tabs().len();
+                            folders.search.open_kind(CatalogKind::AllPhotos);
+                            folders.search.click_label("Sommar (not found)");
+                            folders.search.wait_for_answer("the folder's images");
+                            assert_eq!(folders.search.search().kind, kind);
+                            assert_eq!(folders.loupe().tabs.tabs().len(), tabs);
+
+                            folders.ask("Sommar (not found)", "Sommar", 3);
+                            folders.remove("3 images removed from the catalog.");
+                            let Window { ctx, loupe, .. } = &mut folders.search.window;
+                            until_named("the removed images to leave the open tab", || {
+                                loupe.send_catalog_queries(ctx);
+                                loupe.send_catalog_follow(ctx);
+                                loupe.poll_catalog_queries();
+                                loupe.tabs.active().is_some_and(|tab| tab.files.is_empty())
+                            });
+                            assert_eq!(folders.search.search().kind, kind);
+                        }
                     }
 
                     mod locate {
@@ -60748,6 +61660,7 @@ mod tests {
                                     loupe.draw_capture_window(ctx);
                                     loupe.draw_delete_window(ctx);
                                     loupe.draw_remove_missing_question(ctx);
+                                    loupe.draw_remove_folder_question(ctx);
                                     loupe.draw_move_volume_question(ctx);
                                 },
                             );

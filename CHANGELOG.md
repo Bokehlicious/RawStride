@@ -11,6 +11,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ### Added
 
+#### Folders
+
 - Rename Folder…: in the File menu and the right-click menu of a folder in the tree, a folder tab,
   a favorite, a recent folder and a catalog folder on a connected disk. The new name is checked as
   you type, and Rename stays greyed with the reason while it is not allowed. Open tabs, favorites,
@@ -35,14 +37,26 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Recycle Bin, where Windows can restore it. Its tabs close, and it leaves the favorites, the
   recent folders and the catalog. A folder that cannot be restored from there, one in use, and
   Windows' own and your main folders (such as Pictures) are refused with the reason.
+- A folder that is gone from its disk says "(not found)" in the library's Catalog section, and
+  Remove from Catalog… in its right-click menu takes it and its subfolders out of the catalog,
+  after a question that says how many images go. Nothing on the disk changes, and a folder on a
+  disk that is not connected is left alone.
+
+#### Interface
+
 - An "×" at the right end of the preview's top line closes the preview with the mouse, as G does;
   its tooltip names the key.
+
+#### Map and location
+
 - A second box under the map, "Show only images in the map area": the filmstrip holds only the
   images whose place is seen on the map, and follows when you drag, zoom or resize it. Ticking it
   unticks "Show only images without a position". Marked images and the current image stay so when
   they leave the area.
 
 ### Changed
+
+#### Map and location
 
 - A right-click on a pin or a circle on the map no longer changes the marking when other images are
   marked: a short menu offers Set Position for Marked, which gives the marked images the pin's
@@ -52,6 +66,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   under the map, when one of the boxes there is ticked.
 
 ### Fixed
+
+#### Interface
 
 - The RAW/JPEG button in the status bar, the R key and View ▸ RAW ↔ JPEG are off while the current
   image is a JPEG or TIFF file, which is always shown as itself; the button's tooltip says why. The

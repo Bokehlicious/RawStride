@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T663](T663-remove-a-missing-folder-from-the-catalog.md) | A folder gone from the disk is shown as not found and can be removed from the catalog | Open |
 
 ## Writing a task (owner and reviewer)
 
