@@ -3184,6 +3184,47 @@ fn search_treats_quotes_as_literal_text() {
 }
 
 #[test]
+fn search_finds_stored_quote_characters() {
+    let directory = TestDir::new("search-stored-quotes");
+    let path = directory.catalog();
+    let reader = write_search_images(
+        &path,
+        [
+            ImageRecord {
+                title: Some("Say \"cheese\"".into()),
+                ..image_record("x1.jpg")
+            },
+            ImageRecord {
+                keywords: vec!["O'Brien".into()],
+                ..image_record("x2.jpg")
+            },
+            ImageRecord {
+                title: Some("Say cheese".into()),
+                keywords: vec!["OBrien".into()],
+                ..image_record("x3.jpg")
+            },
+        ],
+    );
+    // Words of fewer than three characters are matched without the full-text index.
+    for (query, name) in [
+        ("\"cheese\"", "x1.jpg"),
+        ("say \"cheese\"", "x1.jpg"),
+        ("\"c", "x1.jpg"),
+        ("\"", "x1.jpg"),
+        ("o'brien", "x2.jpg"),
+        ("o'", "x2.jpg"),
+        ("'", "x2.jpg"),
+    ] {
+        assert_eq!(
+            reader.search(query).unwrap(),
+            [search_image_id(&path, name)],
+            "{query}"
+        );
+    }
+    assert_search_ids_match_images(&path);
+}
+
+#[test]
 fn search_tracks_updates_removals_and_batch_rollbacks() {
     let directory = TestDir::new("search-upkeep");
     let path = directory.catalog();
