@@ -101,8 +101,8 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
    a longer name beside it (`Sommar 2`) keeps its rows; a failure leaves the catalog as it was. No
    schema change.
    - Chain review: a volume left without catalog folders is removed too, as `RemoveRoot` does.
-4. **What follows a deleted folder, and the texts, in plain Rust** (`folder_change.rs`, `moves.rs`,
-   `tabs.rs`, the favourites and recent folders, the text module, the glossary). The user notices
+4. **T648. What follows a deleted folder, and the texts, in plain Rust** (`moves.rs`, `tabs.rs`, the
+   favourites and recent folders, a text module of its own, the glossary). The user notices
    nothing yet. For everything at or under the folder:
    - folder tabs, and catalog tabs opened on it, are closed in both modes' tabs; in the other
      catalog tabs (All Photos, a month) its images leave, the current image becomes the following
@@ -110,7 +110,9 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
    - favourites and recent folders are removed;
    - undo steps are dropped where the folder holds the file or folder now, or the place it would
      go back to (FO-Q41); today `forget_deleted` leaves folder steps alone;
-   - ratings, metadata and waiting reads of its images are forgotten.
+   - ratings, metadata and waiting reads of its images are forgotten (moved to task 5 when T648 was
+     written: `metadata.rs` belongs to the program itself, where code without a caller gives a
+     warning).
 
    The import's destination, backup folder and template file keep their paths, so they work again
    after a restore. The texts: the question with singular and plural, one sentence per refusal, the
@@ -139,7 +141,11 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
      as a partial failure; with "unknown" nothing kept is changed and the user is told;
    - with the catalog closed, its change waits as a rename's does (`deferred_folder_changes`), and
      the index forgets the removed catalog folders (`forget_root`) so nothing is read into them;
-   - each following part is done even if another fails.
+   - each following part is done even if another fails;
+   - ratings, metadata and waiting reads of the images in the folder are forgotten (from task 4);
+   - T648's cold read: the texts that say "renamed or moved" today get their own for a delete: a
+     command refused meanwhile, a watch that does not end, RawStride started inside the folder, the
+     catalog's change failing.
 
    Chain review:
    - A running import's source refuses the delete as its destination does, and an import from the
