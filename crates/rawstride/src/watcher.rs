@@ -1262,6 +1262,27 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// Only stops a test that would otherwise hang (`docs/TESTING.md` §4.8); no test relies on it
+    /// being long enough for the work it waits for.
+    const HANG_LIMIT: Duration = Duration::from_secs(60);
+
+    /// Waits until the thread has applied the last set given. That comes at last: an ending watch
+    /// is dropped after `STOP_WAIT`, and an open to be closed is closed when it comes back.
+    #[track_caller]
+    fn wait_for_last_set(watcher: &FolderWatcher) {
+        if !watcher.wait_until_applied(HANG_LIMIT) {
+            let newest = *watcher
+                .applied
+                .number
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            panic!(
+                "set {} was not applied within {HANG_LIMIT:?}; the newest set applied is {newest}",
+                watcher.number
+            );
+        }
+    }
+
     // --- The quiet moment ---
 
     #[test]
@@ -1514,7 +1535,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             publisher.publish(3);
         });
-        assert!(applied.wait_for(3, Duration::from_secs(5)));
+        assert!(applied.wait_for(3, HANG_LIMIT));
         thread.join().unwrap();
         let applied = Applied::default();
         applied.publish(4);
@@ -1537,7 +1558,7 @@ mod tests {
         let mut watcher = FolderWatcher::start(Box::new(|| {}));
         assert!(watcher.wait_until_applied(Duration::ZERO));
         watcher.set_folders(Vec::new());
-        assert!(watcher.wait_until_applied(Duration::from_secs(2)));
+        wait_for_last_set(&watcher);
         assert!(watcher.wait_until_applied(Duration::ZERO));
     }
 
@@ -1671,7 +1692,7 @@ mod tests {
         let mut probe = 0;
         loop {
             assert!(
-                start.elapsed() < Duration::from_secs(10),
+                start.elapsed() < HANG_LIMIT,
                 "the watch of {} did not open",
                 folder.display()
             );
@@ -1896,7 +1917,7 @@ mod tests {
                 drop(watcher);
             } else {
                 watcher.set_folders(Vec::new());
-                assert!(watcher.wait_until_applied(Duration::from_secs(2)));
+                wait_for_last_set(&watcher);
             }
             let moved = temp.0.join(format!("moved-{round}"));
             retried(|| std::fs::rename(&parent, &moved)).unwrap();
@@ -1936,7 +1957,7 @@ mod tests {
         let mut watcher = FolderWatcher::start(Box::new(|| {}));
         watcher.set_folders(vec![folder.clone()]);
         watcher.set_folders(Vec::new());
-        assert!(watcher.wait_until_applied(Duration::from_secs(2)));
+        wait_for_last_set(&watcher);
         // The share mode lets a watched folder be deleted, but not its parent be renamed (see
         // `report_parent_rename`), so the rename shows that no handle is left open.
         let moved = temp.0.join("removed-at-once-moved");
@@ -1958,7 +1979,7 @@ mod tests {
         watcher.set_folders(vec![a.clone()]);
         watcher.set_folders(vec![a.clone(), b.clone()]);
         watcher.set_folders(vec![b.clone()]);
-        assert!(watcher.wait_until_applied(Duration::from_secs(2)));
+        wait_for_last_set(&watcher);
         wait_until_watching(&mut watcher, &b);
         touch(&a.join("x.jpg"));
         assert_eq!(
@@ -2018,7 +2039,7 @@ mod tests {
             vec![WatchEvent::Started(folder.clone())]
         );
         watcher.set_folders(Vec::new());
-        assert!(watcher.wait_until_applied(Duration::from_secs(2)));
+        wait_for_last_set(&watcher);
         assert_eq!(events_for(&mut watcher, Duration::from_millis(500)), vec![]);
         watcher.set_folders(vec![folder.clone()]);
         assert_eq!(
@@ -2109,7 +2130,7 @@ mod tests {
         wait_until_watching(&mut watcher, &folder);
         watcher.set_folders(Vec::new());
         watcher.watch_again(&folder);
-        assert!(watcher.wait_until_applied(STOP_WAIT + Duration::from_secs(1)));
+        wait_for_last_set(&watcher);
         let events = events_for(&mut watcher, Duration::from_secs(1));
         assert!(!events.iter().any(is_started), "{events:?}");
     }
