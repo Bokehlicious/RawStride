@@ -1,4 +1,4 @@
-# T660. A right-click on a pin keeps the marking — Ready for review
+# T660. A right-click on a pin keeps the marking — Open
 
 - **Why:** ADR 0028 L5-Q4 as amended by the owner, 2026-12-22. Today a right-click on a pin or a
   cluster marks its images, so the images the user had marked cannot be given a place where
@@ -13,12 +13,15 @@
   popup and the same plain buttons.
 - **What the user will notice:** with images marked that are not all in the pin or cluster, a
   right-click on it changes neither the marking nor the current image, and a short menu opens:
-  **Set Position for Marked** and **Mark Images Here**. With no image marked, or only images of
-  that pin or cluster, everything is as today: its images are marked and the filmstrip's menu opens.
+  **Set Position for Marked** and **Mark Images Here**. With no image marked, the current image (one
+  the user has only clicked) counts as the marked one, on a pin and off it. With only images of that
+  pin or cluster, everything is as today: its images are marked and the filmstrip's menu opens.
 - **What:**
   1. **Which menu opens** is decided at the right-click and kept while the menu is open. "Marked"
-     is what Set Position for Marked acts on: the marked images shown in the tab. The short menu
-     opens when at least one of them is not among the images of the pin or cluster.
+     is what Set Position for Marked acts on: the marked images shown in the tab or, when none of
+     them is, the current image if it is shown (owner, 2026-12-22, second answer). The short menu
+     opens when at least one of them is not among the images of the pin or cluster. The same images
+     are acted on by the menu off a pin, which is greyed only when there is none.
   2. **Set Position for Marked** gives the marked images the place kept at the right-click:
      - when all images of the pin or cluster are at the same place, that place, wherever on the
        pin the click was. Same place: each image's known position is within the tolerance the
@@ -34,7 +37,7 @@
      unchanged.
   3. **Mark Images Here** marks the images of the pin or cluster as a primary click without Ctrl
      does, and closes the menu. It opens no other menu.
-  4. **Unchanged:** the primary click, the double click, the menu off a pin, placing an image (Set on
+  4. **Unchanged:** the primary click, the double click, the rest of the menu off a pin, placing an image (Set on
      Map…), the drag from the filmstrip, no menu while a dialog is open or before the clusters
      are built, and the menu closing when the tab's images or positions change.
   5. The text is made in `map_text.rs` (`README.md` rule 13); the glossary gets Mark Images Here,
@@ -57,11 +60,18 @@
   - Mark Images Here on a cluster: exactly its images are marked, the menu is closed and nothing is
     written; a new right-click then opens the filmstrip's menu;
   - only the pin's own images marked: the filmstrip's menu, as today;
+  - no image marked and the current image not in the pin: the short menu; Set Position for Marked
+    gives the current image the pin's place, and nothing is marked by it;
+  - no image marked and the current image in the pin: the filmstrip's menu, as today;
+  - no image marked, off a pin: Set Position for Marked is enabled and acts on the current image;
+    with an image marked that is not the current one, only the marked one is written;
   - the plain rule: one image, images within the tolerance, images outside it in latitude only and
     in longitude only, an image whose position is not known, no image.
 - **Not in this task:** other items in the short menu; the contact sheet's and the filmstrip's
   right-click; moving a pin.
-- **Rules:** `AGENTS.md` §3; `README.md` rules 5 and 10–14. No existing test is changed.
+- **Rules:** `AGENTS.md` §3; `README.md` rules 5 and 10–14. Of the existing tests, only a check
+  that says the item is greyed, or that a pin's own menu opens, because no image is marked is changed
+  to the owner's new rule; each is named in the Log.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above.
 
 ## Log
@@ -71,3 +81,4 @@
 | 2026-12-22 | Blocked | Added after the owner's wish and approval of the proposal. Number: T645–T659 are left free for ADR 0035 FO5, which is worked on at the same time. Branch `map/right-click-on-pin` from `f6cad93`, not `feature/gui-workspace`, for the same reason (owner). Cold read (fresh agent; the reviewer checked the cited code): waits for the owner on marked images already at the pin's place, which would lose their altitude without a word |
 | 2026-12-22 | Open | The owner: marked images already at the pin's place are left as they are (point 2, two tests). From the cold read also: the branch exception and the glossary's new entry. The cold read found no existing test that should fail |
 | 2026-12-22 | Ready for review | Points 1–5 done. `main.rs`: `map_menu` opens the short menu (`MapShortMenu`: the pin's images and the place they share) when a marked image shown is not in the pin; the images already at that place are left out before `ask_set_position`, which is unchanged. `map_state.rs`: `same_place` and `is_at_place`, and `image_position_at` made public. `map_text.rs`: Mark Images Here. The glossary: a new row and its two rows. Seven new tests: six in `main.rs`, one in `map_state.rs`. **`check.ps1` and the tests were not run** (Linux, where the program cannot be built): only a clippy type-check of the Windows code with its tests, no warning in the code, and `cargo fmt --all --check`, OK. The count in `test-inventory.md` is the old one plus seven, not from a run |
+| 2026-12-22 | Open | Review of the first run: the diff follows the task, only the named files; clippy type-check of the Windows code and fmt OK; `check.ps1` runs in CI. Left: the task itself missed that a plain click makes an image current without marking it, so the wish failed for one clicked image. The owner's answer: with no image marked the current image counts, on a pin and off it; the cost, the short menu nearly always on a pin without the current image, accepted. Points 1 and 4 and the tests changed |
