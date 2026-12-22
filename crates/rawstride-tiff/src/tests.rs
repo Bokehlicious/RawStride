@@ -1,10 +1,11 @@
 //! Tests for the decoder: generated files (`tiff::encoder::TiffEncoder`, or by hand for a
 //! palette TIFF), limits, the decode lock and error kinds.
 
-use std::io::Cursor;
+use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use moxcms::ColorProfile;
 use rawstride_colour::{Profile, TransformCache};
@@ -14,12 +15,69 @@ use tiff::tags::Tag;
 
 use super::*;
 
-fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rawstride-tiff-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(name);
-    std::fs::write(&path, bytes).unwrap();
-    path
+/// Removes `path`, the folder of one test file. Another program, such as a virus scanner,
+/// can have a file open for a moment, so a removal that fails is tried again. The time
+/// limit only stops a removal that would never end; the test then says what is left and
+/// does not fail, since this also runs while a failed test unwinds.
+fn remove_when_closed(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let error = match std::fs::remove_dir_all(path) {
+            Ok(()) => return,
+            Err(error) => error,
+        };
+        if matches!(path.try_exists(), Ok(false)) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            // Not `eprintln!`: its text is hidden when the test passes.
+            let _ = writeln!(
+                std::io::stderr(),
+                "a test could not remove {}: {error}",
+                path.display()
+            );
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A test file in a folder of its own, removed when this is dropped.
+struct TempFile {
+    folder: PathBuf,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for TempFile {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        remove_when_closed(&self.folder);
+    }
+}
+
+/// Writes `bytes` to `name` in a folder of its own.
+fn temp_file(name: &str, bytes: &[u8]) -> TempFile {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = std::env::temp_dir().join(format!(
+        "rawstride-tiff-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&folder).unwrap();
+    // Made before the write, so that a failed write leaves nothing.
+    let file = TempFile {
+        path: folder.join(name),
+        folder,
+    };
+    std::fs::write(&file.path, bytes).unwrap();
+    file
 }
 
 fn encode<C: colortype::ColorType>(width: u32, height: u32, data: &[C::Inner]) -> Vec<u8>
@@ -129,8 +187,8 @@ fn lzw_decodes_like_its_uncompressed_twin() {
     let plain = temp_file("twin-plain.tif", &encode::<colortype::RGB8>(w, h, &data));
     let lzw = temp_file("twin-lzw.tif", &encode_lzw::<colortype::RGB8>(w, h, &data));
     assert_ne!(
-        std::fs::read(&plain).unwrap(),
-        std::fs::read(&lzw).unwrap(),
+        std::fs::read(&*plain).unwrap(),
+        std::fs::read(&*lzw).unwrap(),
         "the LZW file must really be compressed differently"
     );
     let a = decode(&plain);
@@ -232,7 +290,8 @@ fn too_large_names_the_limit_in_mb() {
 
 #[test]
 fn a_decode_waits_for_the_decode_lock() {
-    let path = temp_file("lock.tif", &encode::<colortype::RGB8>(2, 2, &RGB_2X2));
+    let file = temp_file("lock.tif", &encode::<colortype::RGB8>(2, 2, &RGB_2X2));
+    let path = file.to_path_buf();
     let guard = hold_decode_lock();
     let (tx, rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {

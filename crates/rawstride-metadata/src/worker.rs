@@ -2063,8 +2063,42 @@ mod tests {
     use crate::safe_write::NoImageCheck;
     use crate::test_support::{FakeFactory, fake_args, fake_exiftool};
     use crate::value::{Metadata, PositionSource};
+    use std::io::Write as _;
     use std::path::Path;
     use std::time::{Duration, Instant};
+
+    /// Removes `path`, a folder or file the test made itself. The program's threads and ExifTool
+    /// can keep a file open for a moment after the test has dropped them, so a removal that fails is
+    /// tried again. The time limit, far above the 2 s ExifTool gets to end, only stops a removal that
+    /// would never end; the test then says what is left and does not fail, since this also runs while
+    /// a failed test unwinds.
+    fn remove_when_closed(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let removed = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+            let error = match removed {
+                Ok(()) => return,
+                Err(error) => error,
+            };
+            if matches!(path.try_exists(), Ok(false)) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                // Not `eprintln!`: its text is hidden when the test passes.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "a test could not remove {}: {error}",
+                    path.display()
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     /// A temporary folder for one test, removed at the end.
     struct TempDir(PathBuf);
@@ -2087,7 +2121,7 @@ mod tests {
 
     impl Drop for TempDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            remove_when_closed(&self.0);
         }
     }
 
@@ -2800,12 +2834,11 @@ mod tests {
         let folder = TempDir::new("retry");
         let journal = TempDir::new("retry-journal");
         let raw = raw_with_sidecar(folder.path());
-        let program = std::env::temp_dir().join(format!(
-            "rawstride-metadata-late-exiftool-{}{}",
-            std::process::id(),
-            std::env::consts::EXE_SUFFIX
-        ));
-        let _ = std::fs::remove_file(&program);
+        // A folder of its own, removed when the copy no longer runs.
+        let install = TempDir::new("late-exiftool");
+        let program = install
+            .path()
+            .join(format!("exiftool{}", std::env::consts::EXE_SUFFIX));
         let args = fake_args("normal");
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut worker = MetadataWorker::start_with(
@@ -2824,9 +2857,6 @@ mod tests {
         let exe = std::env::current_exe().expect("test binary path");
         std::fs::copy(&exe, &program).expect("copy fake ExifTool");
         assert_eq!(read_result(&mut worker, &images), Ok(HashMap::new()));
-        drop(worker);
-        // Best effort: on Windows the copy may still be running for a moment.
-        let _ = std::fs::remove_file(&program);
     }
 
     #[test]

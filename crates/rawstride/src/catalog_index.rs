@@ -3334,6 +3334,17 @@ mod tests {
         catalog: CatalogShell,
         index: CatalogIndex,
         fake: Arc<Fake>,
+        /// The last field: the catalog and the index are dropped before their folder is removed.
+        _removed_last: TestFolder,
+    }
+
+    /// The fixture's folder, removed when this is dropped.
+    struct TestFolder(PathBuf);
+
+    impl Drop for TestFolder {
+        fn drop(&mut self) {
+            crate::import_worker::tests::remove_when_closed(&self.0);
+        }
     }
 
     impl Fixture {
@@ -3352,6 +3363,7 @@ mod tests {
                 Err(error) => panic!("could not remove the left folder {dir:?}: {error:?}"),
             }
             fs::create_dir(&dir).unwrap();
+            let removed_last = TestFolder(dir.clone());
             let path = dir.join("catalog.sqlite");
             let mut catalog = CatalogShell::new(Some(path.clone()));
             catalog.turn_on();
@@ -3378,6 +3390,7 @@ mod tests {
                 catalog,
                 index,
                 fake,
+                _removed_last: removed_last,
             }
         }
 
@@ -3539,7 +3552,6 @@ mod tests {
             self.index.stop();
             self.release();
             self.catalog.turn_off();
-            let _ = fs::remove_dir_all(&self.dir);
         }
     }
 

@@ -754,23 +754,81 @@ mod tests {
     }
 
     mod tiff_files {
-        use std::io::Cursor;
+        use std::io::{Cursor, Write as _};
         use std::path::{Path, PathBuf};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
 
         use tiff::encoder::{TiffEncoder, colortype};
         use tiff::tags::Tag;
 
         use super::super::*;
 
-        /// Writes `bytes` to `name` in a test folder of its own.
-        fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
-            let dir = std::env::temp_dir()
-                .join(format!("rawstride-thumbcache-tiff-{}", std::process::id()));
-            std::fs::create_dir_all(&dir)
+        /// Removes `path`, the folder of one test file. Another program, such as a virus scanner,
+        /// can have a file open for a moment, so a removal that fails is tried again. The time
+        /// limit only stops a removal that would never end; the test then says what is left and
+        /// does not fail, since this also runs while a failed test unwinds.
+        fn remove_when_closed(path: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let error = match std::fs::remove_dir_all(path) {
+                    Ok(()) => return,
+                    Err(error) => error,
+                };
+                if matches!(path.try_exists(), Ok(false)) {
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    // Not `eprintln!`: its text is hidden when the test passes.
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "a test could not remove {}: {error}",
+                        path.display()
+                    );
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// A test file in a folder of its own, removed when this is dropped.
+        struct TempFile {
+            folder: PathBuf,
+            path: PathBuf,
+        }
+
+        impl std::ops::Deref for TempFile {
+            type Target = Path;
+
+            fn deref(&self) -> &Path {
+                &self.path
+            }
+        }
+
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                remove_when_closed(&self.folder);
+            }
+        }
+
+        /// Writes `bytes` to `name` in a folder of its own.
+        fn temp_file(name: &str, bytes: &[u8]) -> TempFile {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let folder = std::env::temp_dir().join(format!(
+                "rawstride-thumbcache-tiff-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&folder)
                 .unwrap_or_else(|error| panic!("create test folder: {error}"));
-            let path = dir.join(name);
-            std::fs::write(&path, bytes).unwrap_or_else(|error| panic!("write test file: {error}"));
-            path
+            // Made before the write, so that a failed write leaves nothing.
+            let file = TempFile {
+                path: folder.join(name),
+                folder,
+            };
+            std::fs::write(&file.path, bytes)
+                .unwrap_or_else(|error| panic!("write test file: {error}"));
+            file
         }
 
         /// The colour of every pixel of the uniform test image.

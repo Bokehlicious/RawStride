@@ -2939,11 +2939,31 @@ pub(crate) mod tests {
     use rawstride_metadata::safe_write::{NoImageCheck, Stage};
     use std::collections::{HashMap, VecDeque};
 
-    /// A write setup with `NoImageCheck` and a temporary journal (T91); these tests never write.
-    fn test_setup() -> WriteSetup {
-        let folder =
-            std::env::temp_dir().join(format!("rawstride-metadata-journal-{}", std::process::id()));
-        let journal = Journal::open(&folder)
+    /// The folder of one test's temporary journal (T91), removed when the test ends. It is
+    /// declared before the worker, so that the worker is dropped first.
+    struct JournalFolder(PathBuf);
+
+    impl JournalFolder {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            Self(std::env::temp_dir().join(format!(
+                "rawstride-metadata-journal-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            )))
+        }
+    }
+
+    impl Drop for JournalFolder {
+        fn drop(&mut self) {
+            crate::tests::remove_when_closed(&self.0);
+        }
+    }
+
+    /// A write setup with `NoImageCheck` and a journal in `folder`; these tests never write.
+    fn test_setup(folder: &JournalFolder) -> WriteSetup {
+        let folder = &folder.0;
+        let journal = Journal::open(folder)
             .unwrap_or_else(|error| panic!("could not open {}: {error}", folder.display()));
         WriteSetup {
             journal,
@@ -3790,13 +3810,17 @@ pub(crate) mod tests {
 
     #[test]
     fn metadata_cache_uses_absolute_paths_and_starts_loading() {
+        let journal = JournalFolder::new();
         let program =
             std::env::temp_dir().join(format!("rawstride-missing-exiftool-{}", std::process::id()));
-        let mut worker =
-            match MetadataWorker::start_with(&program.to_string_lossy(), &[], Some(test_setup())) {
-                Ok(worker) => worker,
-                Err(error) => panic!("worker thread should start: {error}"),
-            };
+        let mut worker = match MetadataWorker::start_with(
+            &program.to_string_lossy(),
+            &[],
+            Some(test_setup(&journal)),
+        ) {
+            Ok(worker) => worker,
+            Err(error) => panic!("worker thread should start: {error}"),
+        };
         let mut cache = MetadataCache::default();
         let files = match cache.begin_load(vec![PathBuf::from("photo.ARW")], &mut worker) {
             Ok(files) => files,
@@ -3813,13 +3837,17 @@ pub(crate) mod tests {
 
     #[test]
     fn metadata_state_queries_are_false_for_unsupported_files_and_missing_paths() {
+        let journal = JournalFolder::new();
         let program =
             std::env::temp_dir().join(format!("rawstride-unsupported-{}", std::process::id()));
-        let mut worker =
-            match MetadataWorker::start_with(&program.to_string_lossy(), &[], Some(test_setup())) {
-                Ok(worker) => worker,
-                Err(error) => panic!("worker thread should start: {error}"),
-            };
+        let mut worker = match MetadataWorker::start_with(
+            &program.to_string_lossy(),
+            &[],
+            Some(test_setup(&journal)),
+        ) {
+            Ok(worker) => worker,
+            Err(error) => panic!("worker thread should start: {error}"),
+        };
         let mut cache = MetadataCache::default();
         let files = match cache.begin_load(vec![PathBuf::from("notes.txt")], &mut worker) {
             Ok(files) => files,
@@ -3838,13 +3866,17 @@ pub(crate) mod tests {
 
     #[test]
     fn disconnected_worker_turns_loading_into_an_english_error() {
+        let journal = JournalFolder::new();
         let program =
             std::env::temp_dir().join(format!("rawstride-stopped-worker-{}", std::process::id()));
-        let mut worker =
-            match MetadataWorker::start_with(&program.to_string_lossy(), &[], Some(test_setup())) {
-                Ok(worker) => worker,
-                Err(error) => panic!("worker thread should start: {error}"),
-            };
+        let mut worker = match MetadataWorker::start_with(
+            &program.to_string_lossy(),
+            &[],
+            Some(test_setup(&journal)),
+        ) {
+            Ok(worker) => worker,
+            Err(error) => panic!("worker thread should start: {error}"),
+        };
         let mut cache = MetadataCache::default();
         let files = match cache.begin_load(
             vec![PathBuf::from("photo.ARW"), PathBuf::from("notes.txt")],
@@ -3871,13 +3903,17 @@ pub(crate) mod tests {
 
     #[test]
     fn ratings_survive_loading_another_folder() {
+        let journal = JournalFolder::new();
         let program =
             std::env::temp_dir().join(format!("rawstride-preserved-rating-{}", std::process::id()));
-        let mut worker =
-            match MetadataWorker::start_with(&program.to_string_lossy(), &[], Some(test_setup())) {
-                Ok(worker) => worker,
-                Err(error) => panic!("worker thread should start: {error}"),
-            };
+        let mut worker = match MetadataWorker::start_with(
+            &program.to_string_lossy(),
+            &[],
+            Some(test_setup(&journal)),
+        ) {
+            Ok(worker) => worker,
+            Err(error) => panic!("worker thread should start: {error}"),
+        };
         let mut cache = MetadataCache::default();
         let old_path = std::env::temp_dir().join("rawstride-preserved.ARW");
         if let Err(error) = cache.begin_load(vec![old_path.clone()], &mut worker) {
@@ -3901,13 +3937,17 @@ pub(crate) mod tests {
 
     #[test]
     fn rating_summary_uses_the_english_rating_text() {
+        let journal = JournalFolder::new();
         let program =
             std::env::temp_dir().join(format!("rawstride-rating-summary-{}", std::process::id()));
-        let mut worker =
-            match MetadataWorker::start_with(&program.to_string_lossy(), &[], Some(test_setup())) {
-                Ok(worker) => worker,
-                Err(error) => panic!("worker thread should start: {error}"),
-            };
+        let mut worker = match MetadataWorker::start_with(
+            &program.to_string_lossy(),
+            &[],
+            Some(test_setup(&journal)),
+        ) {
+            Ok(worker) => worker,
+            Err(error) => panic!("worker thread should start: {error}"),
+        };
         let mut cache = MetadataCache::default();
         let path = std::env::temp_dir().join("rawstride-summary.ARW");
         let files = match cache.begin_load(vec![path.clone()], &mut worker) {

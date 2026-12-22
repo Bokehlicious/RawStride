@@ -1185,7 +1185,7 @@ fn file_name(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[cfg(windows)]
     use rawstride_metadata::ExifTool;
@@ -1198,6 +1198,7 @@ mod tests {
         ToolVersion,
     };
     use std::fs;
+    use std::io::Write as _;
 
     /// The small baseline JPEG of `rawstride-thumbcache`, shared as `rawstride-imagecheck` and `rawstride-libjpeg` do.
     #[cfg(windows)]
@@ -1205,6 +1206,39 @@ mod tests {
     mod jpeg_fixture;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
+
+    /// Removes `path`, a folder or file the test made itself. The program's threads and ExifTool
+    /// can keep a file open for a moment after the test has dropped them, so a removal that fails is
+    /// tried again. The time limit, far above the 2 s ExifTool gets to end, only stops a removal that
+    /// would never end; the test then says what is left and does not fail, since this also runs while
+    /// a failed test unwinds.
+    pub(crate) fn remove_when_closed(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let removed = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+            let error = match removed {
+                Ok(()) => return,
+                Err(error) => error,
+            };
+            if matches!(path.try_exists(), Ok(false)) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                // Not `eprintln!`: its text is hidden when the test passes.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "a test could not remove {}: {error}",
+                    path.display()
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
@@ -1261,14 +1295,13 @@ mod tests {
 
     impl Drop for TempDirs {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
+            remove_when_closed(&self.root);
         }
     }
 
-    /// A temporary write journal (T91), shared by the tests of this process.
-    fn test_journal() -> Journal {
-        let folder =
-            std::env::temp_dir().join(format!("rawstride-import-journal-{}", std::process::id()));
+    /// A temporary write journal (T91) in the test's own folder, removed with it.
+    fn test_journal(dirs: &TempDirs) -> Journal {
+        let folder = dirs.root.join("journal");
         Journal::open(&folder)
             .unwrap_or_else(|error| panic!("could not open {}: {error}", folder.display()))
     }
@@ -1328,7 +1361,8 @@ mod tests {
     fn preview_reports_counts_and_rescan_controls_cache_reuse() {
         let dirs = TempDirs::new("preview-cache");
         dirs.write_image("A001.ARW", b"first image");
-        let mut worker = ImportWorker::start(Some(test_journal()), Arc::new(NoImageCheck)).unwrap();
+        let mut worker =
+            ImportWorker::start(Some(test_journal(&dirs)), Arc::new(NoImageCheck)).unwrap();
 
         let id = worker.preview(dirs.form(""), false).unwrap();
         match next_event(&worker) {
@@ -1372,7 +1406,8 @@ mod tests {
     fn run_copies_reports_progress_and_summarizes_destination_folders() {
         let dirs = TempDirs::new("run");
         dirs.write_image("A001.ARW", b"image bytes");
-        let mut worker = ImportWorker::start(Some(test_journal()), Arc::new(NoImageCheck)).unwrap();
+        let mut worker =
+            ImportWorker::start(Some(test_journal(&dirs)), Arc::new(NoImageCheck)).unwrap();
         let options = dirs.options("imported");
 
         let id = worker
@@ -1426,7 +1461,8 @@ mod tests {
     fn subsequent_run_reports_files_already_present() {
         let dirs = TempDirs::new("present");
         dirs.write_image("A001.ARW", b"image bytes");
-        let mut worker = ImportWorker::start(Some(test_journal()), Arc::new(NoImageCheck)).unwrap();
+        let mut worker =
+            ImportWorker::start(Some(test_journal(&dirs)), Arc::new(NoImageCheck)).unwrap();
 
         let first = worker
             .run(dirs.form("imported"), EditOptions::default(), None)
@@ -1445,7 +1481,8 @@ mod tests {
     fn missing_source_returns_validation_error() {
         let dirs = TempDirs::new("missing");
         let missing = dirs.root.join("missing");
-        let mut worker = ImportWorker::start(Some(test_journal()), Arc::new(NoImageCheck)).unwrap();
+        let mut worker =
+            ImportWorker::start(Some(test_journal(&dirs)), Arc::new(NoImageCheck)).unwrap();
         let mut form = dirs.form("");
         form.source = missing.to_string_lossy().into_owned();
         let id = worker.preview(form, true).unwrap();
@@ -1469,7 +1506,8 @@ mod tests {
     #[test]
     fn invalid_form_returns_destination_error_from_preview() {
         let dirs = TempDirs::new("invalid-preview");
-        let mut worker = ImportWorker::start(Some(test_journal()), Arc::new(NoImageCheck)).unwrap();
+        let mut worker =
+            ImportWorker::start(Some(test_journal(&dirs)), Arc::new(NoImageCheck)).unwrap();
         let mut form = dirs.form("");
         form.dest.clear();
         let id = worker.preview(form, true).unwrap();
@@ -1491,7 +1529,8 @@ mod tests {
     fn invalid_run_finishes_with_validation_error_without_copying() {
         let dirs = TempDirs::new("invalid-run");
         dirs.write_image("A001.ARW", b"image bytes");
-        let mut worker = ImportWorker::start(Some(test_journal()), Arc::new(NoImageCheck)).unwrap();
+        let mut worker =
+            ImportWorker::start(Some(test_journal(&dirs)), Arc::new(NoImageCheck)).unwrap();
         let mut form = dirs.form("");
         form.dest.clear();
         let id = worker.run(form, EditOptions::default(), None).unwrap();
@@ -1520,7 +1559,7 @@ mod tests {
                 .into_owned();
             let mut worker = ImportWorker::start_with_exiftool(
                 &missing_exiftool,
-                Some(test_journal()),
+                Some(test_journal(&dirs)),
                 Arc::new(NoImageCheck),
             )
             .unwrap();
@@ -1551,7 +1590,7 @@ mod tests {
             .into_owned();
         let mut worker = ImportWorker::start_with_exiftool(
             &missing_exiftool,
-            Some(test_journal()),
+            Some(test_journal(&dirs)),
             Arc::new(NoImageCheck),
         )
         .unwrap();
@@ -1694,7 +1733,7 @@ mod tests {
         let mut worker = ImportWorker::start_with_exiftool_args(
             &program.to_string_lossy(),
             &args,
-            Some(test_journal()),
+            Some(test_journal(&dirs)),
             Arc::new(NoImageCheck),
         )
         .unwrap();
@@ -2194,7 +2233,7 @@ mod tests {
         let (events, receiver) = mpsc::channel();
         let write = WriteContext {
             backend: Arc::new(ExifToolFactory::new("missing-exiftool", &[])),
-            journal: Some(test_journal()),
+            journal: Some(test_journal(&dirs)),
             checks: Arc::new(NoImageCheck),
             write_processes: 1,
         };
@@ -2248,7 +2287,7 @@ mod tests {
             &mut exiftool,
             &WriteContext {
                 backend: Arc::new(ExifToolFactory::shipped()),
-                journal: Some(test_journal()),
+                journal: Some(test_journal(&dirs)),
                 checks: Arc::new(NoImageCheck),
                 write_processes: 1,
             },
@@ -2294,7 +2333,7 @@ mod tests {
             &mut exiftool,
             &WriteContext {
                 backend: Arc::new(ExifToolFactory::shipped()),
-                journal: Some(test_journal()),
+                journal: Some(test_journal(&dirs)),
                 checks: Arc::new(NoImageCheck),
                 write_processes: 1,
             },
@@ -2321,7 +2360,8 @@ mod tests {
         for index in 0..96 {
             dirs.write_image(&format!("A{index:03}.ARW"), &bytes);
         }
-        let mut worker = ImportWorker::start(Some(test_journal()), Arc::new(NoImageCheck)).unwrap();
+        let mut worker =
+            ImportWorker::start(Some(test_journal(&dirs)), Arc::new(NoImageCheck)).unwrap();
         let options = dirs.options("");
         let id = worker
             .run(dirs.form(""), EditOptions::default(), None)
@@ -2358,7 +2398,9 @@ mod tests {
 
     #[test]
     fn cards_answers_with_its_id() {
-        let mut worker = ImportWorker::start(Some(test_journal()), Arc::new(NoImageCheck)).unwrap();
+        let dirs = TempDirs::new("cards");
+        let mut worker =
+            ImportWorker::start(Some(test_journal(&dirs)), Arc::new(NoImageCheck)).unwrap();
         let id = worker.cards().unwrap();
         match next_event(&worker) {
             ImportEvent::Cards { id: event_id, .. } => assert_eq!(event_id, id),
@@ -2370,7 +2412,8 @@ mod tests {
     fn dropping_worker_does_not_wait_for_a_copy() {
         let dirs = TempDirs::new("drop");
         dirs.write_image("A001.ARW", &vec![3; 16 * 1024 * 1024]);
-        let mut worker = ImportWorker::start(Some(test_journal()), Arc::new(NoImageCheck)).unwrap();
+        let mut worker =
+            ImportWorker::start(Some(test_journal(&dirs)), Arc::new(NoImageCheck)).unwrap();
         worker
             .run(dirs.form(""), EditOptions::default(), None)
             .unwrap();
@@ -2394,7 +2437,7 @@ mod tests {
     }
 
     /// `run_import` with the register in `root` (the test's own folder, never a drive's root).
-    fn import_with_root(form: &ImportForm, root: Option<&Path>) -> ImportDone {
+    fn import_with_root(dirs: &TempDirs, form: &ImportForm, root: Option<&Path>) -> ImportDone {
         let cancel = AtomicBool::new(false);
         let (events, _receiver) = mpsc::channel();
         let mut cached_scan = None;
@@ -2415,7 +2458,7 @@ mod tests {
             &mut exiftool,
             &WriteContext {
                 backend: Arc::new(ExifToolFactory::shipped()),
-                journal: Some(test_journal()),
+                journal: Some(test_journal(dirs)),
                 checks: Arc::new(NoImageCheck),
                 write_processes: 1,
             },
@@ -2442,7 +2485,7 @@ mod tests {
         dirs.write_image("A001.ARW", b"first image");
         dirs.write_image("A002.ARW", b"second image");
 
-        let first = import_with_root(&incremental_form(&dirs, "first"), Some(&dirs.source));
+        let first = import_with_root(&dirs, &incremental_form(&dirs, "first"), Some(&dirs.source));
         assert_eq!((first.copied, first.present, first.earlier), (2, 0, 0));
         assert_eq!(first.register_error, None);
         let register = register_text(&dirs).expect("the register is written");
@@ -2455,7 +2498,11 @@ mod tests {
         assert_eq!(preview.earlier, 2);
         assert_eq!(preview.register_note, None);
 
-        let second = import_with_root(&incremental_form(&dirs, "second"), Some(&dirs.source));
+        let second = import_with_root(
+            &dirs,
+            &incremental_form(&dirs, "second"),
+            Some(&dirs.source),
+        );
         assert_eq!((second.copied, second.present, second.earlier), (0, 0, 2));
         assert_eq!(second.register_error, None);
         assert!(!dirs.dest.join("second").exists());
@@ -2466,7 +2513,11 @@ mod tests {
         let dirs = TempDirs::new("incremental-off");
         dirs.write_image("A001.ARW", b"first image");
         dirs.write_image("A002.ARW", b"second image");
-        let first = import_with_root(&incremental_form(&dirs, "imported"), Some(&dirs.source));
+        let first = import_with_root(
+            &dirs,
+            &incremental_form(&dirs, "imported"),
+            Some(&dirs.source),
+        );
         assert_eq!(first.copied, 2);
         let register = register_text(&dirs);
 
@@ -2474,7 +2525,7 @@ mod tests {
         assert_eq!((preview.shots, preview.present, preview.earlier), (2, 2, 0));
         assert_eq!(preview.register_note, None);
 
-        let second = import_with_root(&dirs.form("imported"), Some(&dirs.source));
+        let second = import_with_root(&dirs, &dirs.form("imported"), Some(&dirs.source));
         assert_eq!((second.copied, second.present, second.earlier), (0, 2, 0));
         assert_eq!(second.register_error, None);
         assert_eq!(register_text(&dirs), register);
@@ -2487,7 +2538,7 @@ mod tests {
         let dirs = TempDirs::new("incremental-mark");
         dirs.write_image("A001.ARW", b"first image");
         dirs.write_image("A002.ARW", b"second image");
-        let first = import_with_root(&dirs.form("imported"), Some(&dirs.source));
+        let first = import_with_root(&dirs, &dirs.form("imported"), Some(&dirs.source));
         assert_eq!(first.copied, 2);
         assert_eq!(register_text(&dirs), None);
 
@@ -2498,7 +2549,11 @@ mod tests {
         );
         assert_eq!(preview.register_note, None);
 
-        let marked = import_with_root(&incremental_form(&dirs, "imported"), Some(&dirs.source));
+        let marked = import_with_root(
+            &dirs,
+            &incremental_form(&dirs, "imported"),
+            Some(&dirs.source),
+        );
         assert_eq!((marked.copied, marked.present), (0, 2));
         assert_eq!(marked.register_error, None);
         let register = register_text(&dirs).expect("the register is written");
@@ -2524,7 +2579,7 @@ mod tests {
             Some(import_text(ImportText::NoRegisterRoot))
         );
 
-        let done = import_with_root(&incremental_form(&dirs, ""), None);
+        let done = import_with_root(&dirs, &incremental_form(&dirs, ""), None);
         assert_eq!((done.copied, done.earlier), (1, 0));
         assert_eq!(done.register_error, None);
         assert_eq!(register_text(&dirs), None);
@@ -2547,7 +2602,7 @@ mod tests {
         );
         assert_eq!(preview.register_note.as_deref(), Some(note));
 
-        let done = import_with_root(&incremental_form(&dirs, ""), Some(&dirs.source));
+        let done = import_with_root(&dirs, &incremental_form(&dirs, ""), Some(&dirs.source));
         assert_eq!((done.copied, done.earlier), (2, 0));
         assert_eq!(done.register_error.as_deref(), Some(note));
         assert!(done.failed.is_empty());
@@ -2581,7 +2636,7 @@ mod tests {
         write_image_dated(&dirs, "A001.ARW", NOV_15);
         write_image_dated(&dirs, "A002.ARW", NOV_15 + 60);
 
-        let done = import_with_root(&dirs.form("{date}"), None);
+        let done = import_with_root(&dirs, &dirs.form("{date}"), None);
 
         assert_eq!(done.copied, 3);
         assert_eq!(
@@ -2595,11 +2650,11 @@ mod tests {
         let dirs = TempDirs::new("new-folders-again");
         write_image_dated(&dirs, "A001.ARW", NOV_15);
         write_image_dated(&dirs, "A002.ARW", NOV_16);
-        let first = import_with_root(&dirs.form("{date}"), None);
+        let first = import_with_root(&dirs, &dirs.form("{date}"), None);
         assert_eq!(first.copied, 2);
 
         write_image_dated(&dirs, "A003.ARW", NOV_17);
-        let second = import_with_root(&dirs.form("{date}"), None);
+        let second = import_with_root(&dirs, &dirs.form("{date}"), None);
 
         assert_eq!((second.copied, second.present), (1, 2));
         assert_eq!(second.new_folders, vec![dirs.dest.join("2026-11-17")]);
@@ -2710,14 +2765,14 @@ mod tests {
     }
 
     /// A write context with the test journal, no image checks and a factory for the given program.
-    fn write_context(exiftool_program: Option<&str>) -> WriteContext {
+    fn write_context(dirs: &TempDirs, exiftool_program: Option<&str>) -> WriteContext {
         WriteContext {
             backend: Arc::new(
                 exiftool_program.map_or_else(ExifToolFactory::shipped, |program| {
                     ExifToolFactory::new(program, &[])
                 }),
             ),
-            journal: Some(test_journal()),
+            journal: Some(test_journal(dirs)),
             checks: Arc::new(NoImageCheck),
             write_processes: 1,
         }
@@ -2771,7 +2826,7 @@ mod tests {
             &dirs.form(""),
             None,
             &AtomicBool::new(false),
-            &write_context(None),
+            &write_context(&dirs, None),
             &mut None,
         );
 
@@ -2810,7 +2865,7 @@ mod tests {
             &form,
             None,
             &AtomicBool::new(false),
-            &write_context(None),
+            &write_context(&dirs, None),
             &mut None,
         );
 
@@ -2848,7 +2903,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut exiftool = None;
         let (events, receiver) = mpsc::channel();
-        let write = write_context(None);
+        let write = write_context(&dirs, None);
         let mut shot_writer = ShotWriter::new(
             &plan,
             &options,
@@ -2891,7 +2946,7 @@ mod tests {
             &dirs.form(""),
             None,
             &AtomicBool::new(false),
-            &write_context(None),
+            &write_context(&dirs, None),
             &mut None,
         );
 
@@ -2920,7 +2975,7 @@ mod tests {
             &form,
             Some(creator_template()),
             &AtomicBool::new(false),
-            &write_context(Some(&missing_exiftool.to_string_lossy())),
+            &write_context(&dirs, Some(&missing_exiftool.to_string_lossy())),
             &mut exiftool,
         );
 
@@ -2948,7 +3003,7 @@ mod tests {
             &form,
             Some(creator_template()),
             &AtomicBool::new(false),
-            &write_context(Some(&missing_exiftool.to_string_lossy())),
+            &write_context(&dirs, Some(&missing_exiftool.to_string_lossy())),
             &mut None,
         );
 
@@ -2985,7 +3040,7 @@ mod tests {
             &form,
             Some(creator_template()),
             &AtomicBool::new(true),
-            &write_context(Some("missing-exiftool")),
+            &write_context(&dirs, Some("missing-exiftool")),
             &mut exiftool,
         );
 
@@ -3157,7 +3212,7 @@ mod tests {
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let write = WriteContext {
             backend: Arc::new(ExifToolFactory::new(&program.to_string_lossy(), &args)),
-            journal: Some(test_journal()),
+            journal: Some(test_journal(dirs)),
             checks: Arc::new(NoImageCheck),
             write_processes: processes,
         };
@@ -3343,7 +3398,7 @@ mod tests {
         });
         let mut worker = ImportWorker::start_with_backend(
             factory.clone(),
-            Some(test_journal()),
+            Some(test_journal(&dirs)),
             Arc::new(NoImageCheck),
             1,
         )
@@ -3377,7 +3432,7 @@ mod tests {
         let factory = Arc::new(FakeBackendFactory::default());
         let mut worker = ImportWorker::start_with_backend(
             factory.clone(),
-            Some(test_journal()),
+            Some(test_journal(&first)),
             Arc::new(NoImageCheck),
             1,
         )
@@ -3410,7 +3465,7 @@ mod tests {
         let factory = Arc::new(FakeBackendFactory::default());
         let write = WriteContext {
             backend: factory.clone(),
-            journal: Some(test_journal()),
+            journal: Some(test_journal(&dirs)),
             checks: Arc::new(NoImageCheck),
             write_processes: 4,
         };

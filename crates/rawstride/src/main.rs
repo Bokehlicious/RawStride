@@ -31618,6 +31618,41 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use rawstride::TabFiles;
+    use std::io::Write as _;
+    use std::time::{Duration, Instant};
+
+    /// Removes `path`, a folder or file the test made itself. The program's threads and ExifTool
+    /// can keep a file open for a moment after the test has dropped them, so a removal that fails is
+    /// tried again. The time limit, far above the 2 s ExifTool gets to end, only stops a removal that
+    /// would never end; the test then says what is left and does not fail, since this also runs while
+    /// a failed test unwinds.
+    pub(crate) fn remove_when_closed(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let removed = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+            let error = match removed {
+                Ok(()) => return,
+                Err(error) => error,
+            };
+            if matches!(path.try_exists(), Ok(false)) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                // Not `eprintln!`: its text is hidden when the test passes.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "a test could not remove {}: {error}",
+                    path.display()
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     mod catalog_thumbnail_cells {
         use super::super::{
@@ -33282,8 +33317,7 @@ mod tests {
             }
             assert_eq!(state.channel, Channel::Blue);
             drop((current, held));
-            // a scanner may hold the new file for a moment; a leftover in %TEMP% is harmless
-            let _ = std::fs::remove_file(file);
+            crate::tests::remove_when_closed(&file);
         }
 
         #[test]
@@ -33422,7 +33456,7 @@ mod tests {
                 [WbMode::Shot, WbMode::Shot]
             );
             drop((current, held));
-            let _ = std::fs::remove_file(file);
+            crate::tests::remove_when_closed(&file);
         }
 
         #[test]
@@ -36911,6 +36945,7 @@ mod tests {
             list_folder, load_key_map, removed_by_another_program_text,
         };
         use std::collections::{HashMap, HashSet};
+        use std::io::Write as _;
         use std::path::{Path, PathBuf};
         use std::time::Instant;
         use std::time::{Duration, SystemTime};
@@ -36945,9 +36980,34 @@ mod tests {
             dir
         }
 
+        /// Removes what `folder` made: `dir` and the folder of its own around it. Drop the loupe
+        /// and all else that holds the folder first. A `dir` in any other folder is refused, so
+        /// that %TEMP% itself is never removed.
         fn remove_folder(dir: &Path) {
-            if let Some(root) = dir.parent() {
-                let _ = std::fs::remove_dir_all(root);
+            let root = dir.parent().filter(|root| {
+                root.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("rawstride-t242-"))
+            });
+            match root {
+                Some(root) => crate::tests::remove_when_closed(root),
+                None => {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "not removed, `folder` did not make it: {}",
+                        dir.display()
+                    );
+                }
+            }
+        }
+
+        /// A folder `folder` made, removed when this is dropped, also when the test fails. It is
+        /// declared before what holds the folder, or is a struct's last field, so that it is
+        /// dropped last.
+        struct TestFolder(PathBuf);
+
+        impl Drop for TestFolder {
+            fn drop(&mut self) {
+                remove_folder(&self.0);
             }
         }
 
@@ -37148,6 +37208,7 @@ mod tests {
             assert!(kept.iter().all(|answer| answer.result.is_ok()));
             assert_eq!(crate::partners_of(&partners, &image), [jpg]);
             assert!(crate::partners_of(&partners, &raw).is_empty());
+            drop(loupe);
             remove_folder(&dir);
         }
 
@@ -37262,14 +37323,15 @@ mod tests {
             assert!(field_frame("file-template").width() >= 479.5);
             assert!(field_frame("job").width() < 480.0);
 
+            drop(loupe);
             remove_folder(&dir);
         }
 
         #[test]
         fn show_exports_on_thumbnails_flips_the_setting_and_marks_the_exports_stale() {
-            let dir = folder("exports-on-thumbnails", &[]);
+            let dir = TestFolder(folder("exports-on-thumbnails", &[]));
             let ctx = egui::Context::default();
-            let (mut loupe, _) = contact_sheet(&ctx, &dir);
+            let (mut loupe, _) = contact_sheet(&ctx, &dir.0);
             for on in [false, true] {
                 loupe.exports_stale = false;
                 loupe.run_command(&ctx, Command::ExportsOnThumbnails);
@@ -38079,6 +38141,7 @@ mod tests {
                 )
             }));
 
+            drop(loupe);
             remove_folder(&dir);
         }
 
@@ -38880,12 +38943,15 @@ mod tests {
                 pub ctx: egui::Context,
                 pub loupe: Loupe,
                 pub folder: PathBuf,
+                /// The last field: the loupe is dropped before its folder is removed.
+                _removed_last: TestFolder,
             }
 
             impl Sheet {
                 /// A contact sheet on a folder of its own, its watch started.
                 fn new(name: &str) -> Self {
                     let folder = rawstride::folder_spelling(&super::folder(name, &[])).unwrap();
+                    let removed_last = TestFolder(folder.clone());
                     let ctx = egui::Context::default();
                     let journal = crate::Journal::open(&folder.with_file_name("journal")).unwrap();
                     let (mut loupe, _) = contact_sheet_with_journal(&ctx, &folder, Some(journal));
@@ -38895,7 +38961,12 @@ mod tests {
                     wait(&ctx, &mut loupe, "the first watch and ratings", |l| {
                         l.watches_started.contains(&watched) && l.metadata.ratings_ready()
                     });
-                    Self { ctx, loupe, folder }
+                    Self {
+                        ctx,
+                        loupe,
+                        folder,
+                        _removed_last: removed_last,
+                    }
                 }
 
                 fn wait(&mut self, what: &str, ready: impl Fn(&Loupe) -> bool) {
@@ -38968,12 +39039,6 @@ mod tests {
 
                 fn in_tasks(&self, text: &str) -> bool {
                     self.loupe.tasks.errors().any(|error| error.text == text)
-                }
-            }
-
-            impl Drop for Sheet {
-                fn drop(&mut self) {
-                    remove_folder(&self.folder);
                 }
             }
 
@@ -40740,6 +40805,8 @@ mod tests {
                 output_commands: Vec<egui::OutputCommand>,
                 /// The street map's fake network (T590).
                 net: Arc<FakeNet>,
+                /// The last field: the loupe is dropped before its folder is removed.
+                _removed_last: TestFolder,
             }
 
             /// The fake network of the street map's tile worker (T590): it counts the worker's
@@ -40924,6 +40991,7 @@ mod tests {
 
                 fn build(name: &str, writes: bool) -> Self {
                     let dir = folder(name, &[]);
+                    let removed_last = TestFolder(dir.clone());
                     let ctx = egui::Context::default();
                     ctx.all_styles_mut(|style| style.animation_time = 0.0);
                     let journal =
@@ -40944,6 +41012,7 @@ mod tests {
                         draw_location: false,
                         output_commands: Vec::new(),
                         net,
+                        _removed_last: removed_last,
                     }
                 }
 
@@ -41212,7 +41281,6 @@ mod tests {
                         self.net.hold(false);
                         tiles.stop();
                     }
-                    remove_folder(&self.dir);
                 }
             }
 
@@ -47197,8 +47265,8 @@ mod tests {
 
         mod catalog_window {
             use super::{
-                Command, Loupe, Path, PathBuf, contact_sheet_with_journal, draw_frame, folder,
-                remove_folder, visible_menu_label,
+                Command, Loupe, Path, PathBuf, TestFolder, contact_sheet_with_journal, draw_frame,
+                folder, visible_menu_label,
             };
             use crate::{
                 CatalogAnswer, CatalogKind, CatalogLibraryView, CatalogRowId, FilterField,
@@ -47264,14 +47332,6 @@ mod tests {
                     "progress bar height: {}",
                     bar.rect.height()
                 );
-            }
-
-            struct TestFolder(PathBuf);
-
-            impl Drop for TestFolder {
-                fn drop(&mut self) {
-                    remove_folder(&self.0);
-                }
             }
 
             #[derive(Default)]
