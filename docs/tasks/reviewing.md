@@ -295,8 +295,7 @@ result.
    Never force-push or rewrite history; if a push would need it, stop and ask.
 2. **Fast-forward `main`** (in the `main` worktree: `git merge --ff-only feature/gui-workspace`) only
    after the owner's explicit yes each time, saying what goes along.
-3. **After a push,** check CI: `gh run list --limit 4`, `gh run view <id> --log-failed`.
-4. **Pull requests from outside** are opened against `main`; nobody presses Merge on
+3. **Pull requests from outside** are opened against `main`; nobody presses Merge on
    GitHub. Review against `CONTRIBUTING.md` and `AGENTS.md` §3–§8 (every commit signed off);
    `git fetch origin pull/<n>/head:pr-<n>`, then `git merge --no-ff pr-<n>` into
    `feature/gui-workspace` (commits kept, so GitHub later sees them in `main`); `.\tools\check.ps1`;
