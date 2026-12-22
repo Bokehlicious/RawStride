@@ -1,4 +1,4 @@
-# T668. The watcher's tests do not fail on a slow machine — Ready for review
+# T668. The watcher's tests do not fail on a slow machine — Done
 
 - **Why:** `watch_again_right_after_a_set_without_the_folder_opens_nothing`
   (`crates/rawstride/src/watcher.rs`) timed out once in T637's first ordinary run (2026-12-21) and
@@ -35,3 +35,4 @@
 | 2026-12-22 | Blocked | Added (the owner's yes, 2026-12-22). Waits for its cold read |
 | 2026-12-22 | Open | Cold read (a fresh agent). Written in: six waits, not five; when a set is published at last; which wait ran out is not known, so `wait_until_watching`'s limit is raised too; the 5 s of the test of `Applied`. Nothing needed the owner |
 | 2026-12-22 | Ready for review | The six waits use one helper, `wait_for_last_set`, with a 60 s limit (`HANG_LIMIT`); its failure names the set waited for and the newest one applied. The same limit in `wait_until_watching` and in the test of `Applied` that waits for another thread. No test added, no program code changed. `check.ps1` and the tests were not run by the task agent: it worked on Linux, where the script and the Windows tests cannot run; the reviewer runs them on GitHub. Run on Linux: `cargo fmt --all --check` and `git diff --check` clean; clippy type-check of the Windows code with its tests, no warning except the expected one about rc.exe |
+| 2026-12-23 | Done | Review: approved. Test code only; only the named file; the limits are the only change to the tests' checks. `check.ps1` in CI on Windows, two runs in a row on e99f3ac, all seven steps OK, 5182 passed, 0 failed, 169 ignored in both. `Mode: ordinary`; `PW_TESTDATA: not set`. Left: the 5 s waits for events in the watcher's tests also depend on time; none has been seen to fail, so this stays here |

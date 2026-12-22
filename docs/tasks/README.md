@@ -91,8 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T667](T667-folder-delete-tests-remove-a-closed-folder.md) | The folder delete's tests remove a folder nothing has open | Ready for review |
-| [T668](T668-watcher-tests-wait-without-a-tight-limit.md) | The watcher's tests do not fail on a slow machine | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

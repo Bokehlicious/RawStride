@@ -849,16 +849,4 @@ Items a user cannot notice. Read when a task in the area is written.
 
 ### Tests that fail now and then
 
-- *`watcher::tests::watch_again_right_after_a_set_without_the_folder_opens_nothing`:* timed out
-  once in T637's first ordinary run (2026-12-21) and passed in the unchanged rerun; T637 does not
-  touch the watcher. The test takes `wait_until_applied(STOP_WAIT + 1 s)` returning in time as
-  given (`crates/rawstride/src/watcher.rs:2112`), which `docs/TESTING.md` §4.8 does not allow.
-  Corrected the next time the watcher's tests are changed; a task of its own if it fails again
-  (owner, 2026-12-21, at the sort after FO4a1).
-- *`after_gone_the_preview_and_the_compare_close_and_the_next_tab_is_loaded`* (T649, `main.rs`):
-  failed once in T666's review (2026-12-22) with "used by another process" and passed in the
-  unchanged rerun; T666 does not touch it. Probably the test's own read of the folder's ratings,
-  started just before `Sheet::gone` removes the folder in one try, still had an image open; which of
-  them is first is not given (`docs/TESTING.md` §4.8). Corrected the next time these tests are
-  changed; a task of its own if it fails again.
-
+None known.
