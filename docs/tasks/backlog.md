@@ -186,14 +186,19 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Technical work
 
+- **Rename Folder… and Move Folder To… on a name that ends in a dot or a space.** A small task
+  after T663 (owner, 2026-12-22): they refuse such a folder beforehand, as Delete Folder… does, so
+  the folder beside it is never changed instead. The fault is in `known-limits.md`, "Renaming and
+  moving folders"; the item there goes when the task is done.
+
 - **Tests that leave folders in the temporary folder** (the owner, 2026-12-22, seen at T645). Every
   run of the tests left new folders in `%TEMP%`: about 28,700 since the middle of November, 160,000
   files and 3.8 GB, mostly small catalog databases (`rawstride-index-…`) and generated images. The
-  owner had them removed that day. Proposed: a task after ADR 0035 FO5 so that each test removes its
+  owner had them removed that day. A task after T663 (owner, 2026-12-22): each test removes its
   own folder, also when it fails, except where a test keeps it on purpose; it starts by finding
   which tests leave one, and why. One is known: `retries_a_failed_start_with_the_next_request`
   (`rawstride-metadata`, `worker.rs`) leaves a program file, `…-metadata-late-exiftool-….exe`, at
-  about 5 MB a run (242 of them, 1.2 GB, that day). To decide: when it is done.
+  about 5 MB a run (242 of them, 1.2 GB, that day).
 
 - **The next LibRaw release, and libjpeg-turbo 3.2.1** (release checks for 0.10.0, 2026-12-05,
   and 0.11.0, 2026-12-12; `docs/distribution.md`, "Making a release"). Take the next LibRaw release when it is out: it

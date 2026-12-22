@@ -143,6 +143,7 @@ the owner accepted outright are in ADR 0018 §2.7.)
   Such names come from a NAS or a Mac, for example. Windows drops the dot or the space when the
   path is made absolute (`folder_spelling`); Delete Folder… refuses them beforehand
   (`names_one_folder` in `main.rs`). Seen in the code, not tried (T649's review, 2026-12-22).
+  A task after T663 (owner, 2026-12-22; `backlog.md`, "Technical work").
 
 ## Opening images in another program and in File Explorer
 
