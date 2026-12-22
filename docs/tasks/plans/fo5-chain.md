@@ -93,7 +93,7 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
    - Chain review: `SHGetKnownFolderPath` is in the `Win32_UI_Shell` feature already used;
      `CoTaskMemFree`, which frees its answer, is in `Win32_System_Com`, not used today. T646 uses
      `SHGetFolderPathW` instead, which needs neither, so no new feature is asked for.
-3. **The catalog forgets a deleted folder** (`rawstride-catalog`). The user notices nothing yet. In
+3. **T647. The catalog forgets a deleted folder** (`rawstride-catalog`). The user notices nothing yet. In
    one transaction: the rows of the folder and every folder under it are removed, not marked
    Missing (as K-Q47 for images), with their search rows and thumbnails, and every catalog folder
    that is the folder or lies under it leaves the list (FO-Q44). A catalog folder above it stays.
@@ -158,7 +158,8 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
    - The watches are left out by comparing path text, so a tab on the folder under another spelling
      (a junction, a `subst` drive) keeps its watch; it is ended too, or the delete is refused.
    - The folder's place in the catalog is read before the request, since `catalog_place` needs a
-     folder that exists. The import's list of catalog folders follows the change
+     folder that exists. It is sent as the catalog spells it (T647's cold read): the catalog compares
+     letter case, so another spelling would remove nothing and say nothing. The import's list of catalog folders follows the change
      (`poll_catalog` does it only for `FollowFolderMove`).
    - A change that waited for a closed catalog is dropped if the folder exists again when the
      catalog opens.
