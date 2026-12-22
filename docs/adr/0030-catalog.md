@@ -862,6 +862,31 @@ K10's walkthrough and questions:
   searches the whole catalog.
 - Searching on edits and exports (K-Q62, `backlog.md`).
 
+**Also wanted in K10 (owner, 2026-12-22); nothing more is decided:**
+
+- **Value columns over the catalog:** the wish and its open questions are in `backlog.md`.
+- **A quick collection:** images picked by hand, from any folders, with one key that adds the image or
+  takes it out again. It stays until the user empties it. Unlike a smart collection it is a set of
+  images, not a search.
+
+**The reviewer's proposals for these, not decided:**
+
+- K10 in three parts, each with its own hand check: **K10a** smart collections, **K10b** the quick
+  collection, in the same library section, **K10c** the value columns, whose picks can then be saved
+  as a smart collection.
+- The quick collection is kept in a small file of its own, as the smart collections, not in the
+  catalog: a set picked by hand cannot be rebuilt from the image files (§2, K-Q7).
+- Saving it as an ordinary named collection waits, since RawStride has none (K-Q7).
+
+**Open questions for the quick collection:**
+
+- Which key: B is Auto Exposure by default.
+- Whether an image outside the catalog's folders can be added, and whether it is added from a folder
+  tab too.
+- What marks an image that is in it, and whether a command acts on several marked images at once.
+- What happens to an image in it that is renamed, moved, deleted, missing or on a disk that is not
+  connected.
+
 ## 6. Steps
 
 Each step ends with tests (GR11) and the owner's hand check.
@@ -878,7 +903,7 @@ Each step ends with tests (GR11) and the owner's hand check.
 | **K7** | The drift check and the keyword report | K4 |
 | **K8** | Original and export as one image in a catalog tab (owner, 2026-12-13); the finished picture as the thumbnail, in folder and catalog tabs (owner, 2026-12-14); in three parts K8a–K8c (§5.9) | K6, ADR 0029 P4 |
 | **K9** | Folders \| Catalog: the switch, each mode's tabs, no cap (K-Q124–K-Q133, owner, 2026-12-13) | K8 |
-| **K10** | Smart collections: named saved searches over the catalog, in a library section of their own (owner, 2026-12-14 and 2026-12-21, §5.10); questions and a walkthrough first | K9 |
+| **K10** | Smart collections: named saved searches over the catalog, in a library section of their own (owner, 2026-12-14 and 2026-12-21, §5.10); value columns and a quick collection are wanted here too (owner, 2026-12-22, §5.10); questions and a walkthrough first | K9 |
 
 Order: K0 first, then K1–K7. K5 waits for ADR 0022's filter, so the folder tab and the catalog tab
 share one filter model.
