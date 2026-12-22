@@ -6650,14 +6650,14 @@ impl Loupe {
         }
     }
 
-    /// Why Remove from Catalog… on a folder waits, if it does (T663 point 7).
+    /// Why Remove from Catalog… on a folder waits, if it does (T663 point 7). The index does not hold
+    /// it back (ADR 0030 K-Q178): both write through the same writer, in order, and the index stores
+    /// an image only if its file is on the disk when the batch is handed over.
     fn remove_folder_blocked(&self) -> Option<String> {
         if let Some(reason) = self.folder_blocked() {
             return Some(folder_text(reason));
         }
-        // `running` holds while the index is paused too.
-        let updating = self.catalog_index.running()
-            || self.locate_check.is_some()
+        let updating = self.locate_check.is_some()
             || self.locate_pending.is_some()
             || self.move_volume_check.is_some()
             || self.move_volume_pending.is_some()
@@ -55737,12 +55737,23 @@ mod tests {
 
                             /// Chooses Remove and waits for the write's answer and the new rows.
                             fn remove(&mut self, message: &str) {
+                                self.remove_and_wait(message);
+                                assert!(!self.loupe().catalog_index.running());
+                                self.read_rows();
+                            }
+
+                            /// As `remove`, while an update waits in a read: it still does after.
+                            fn remove_during_update(&mut self, message: &str) {
+                                self.remove_and_wait(message);
+                                assert!(self.loupe().catalog_index.running());
+                                self.read_rows();
+                            }
+
+                            fn remove_and_wait(&mut self, message: &str) {
                                 self.search.click_label("Remove");
                                 assert!(!self.loupe().dialog_open());
                                 self.wait_for_write();
                                 assert_eq!(self.message(), Some(message));
-                                assert!(!self.loupe().catalog_index.running());
-                                self.read_rows();
                             }
 
                             fn message(&self) -> Option<&str> {
@@ -56012,7 +56023,93 @@ mod tests {
                         }
 
                         #[test]
-                        fn the_item_is_greyed_and_remove_refuses_while_the_catalog_is_updated() {
+                        fn a_folder_is_removed_while_an_update_runs_or_is_paused() {
+                            for paused in [false, true] {
+                                let name = format!("missing-folder-update-{paused}");
+                                let Some(mut folders) = Folders::missing(&name) else {
+                                    return;
+                                };
+                                // The read that waits is of the images in `Photos` itself.
+                                block_update(&mut folders, "new.jpg");
+                                if paused {
+                                    folders.loupe().task_action(TaskAction::PauseCatalog);
+                                }
+                                folders.ask("Sommar (not found)", "Sommar", 3);
+                                folders.remove_during_update("3 images removed from the catalog.");
+                                assert_eq!(folders.loupe().catalog_index.paused(), paused);
+                                assert_eq!(folders.rows(), ["Photos", "Sommar 2"]);
+                                assert_eq!(folders.held("Sommar"), [""; 0]);
+                                assert_eq!(folders.held("Sommar 2"), ["d.jpg"]);
+                                assert!(!folders.held("").contains(&"new.jpg".into()));
+
+                                if paused {
+                                    folders.loupe().task_action(TaskAction::ResumeCatalog);
+                                }
+                                end_update(&mut folders);
+                                // The update went on to its end.
+                                assert!(folders.held("").contains(&"new.jpg".into()));
+                                assert_eq!(folders.held("Sommar"), [""; 0]);
+                                assert_eq!(folders.held("Sommar 2"), ["d.jpg"]);
+                            }
+                        }
+
+                        #[test]
+                        fn an_image_being_read_does_not_come_back_with_its_removed_folder() {
+                            let Some(mut folders) = Folders::new("missing-folder-read") else {
+                                return;
+                            };
+                            // After a whole update only the new image is left to read.
+                            folders.loupe().start_catalog_index(None, false);
+                            folders.search.window.finish();
+                            block_update(&mut folders, r"Sommar\new.jpg");
+                            let progress = folders.loupe().catalog_index.progress().unwrap();
+                            assert_eq!((progress.done, progress.total), (0, 1));
+
+                            folders.delete("Sommar");
+                            folders.read_rows();
+                            folders.ask("Sommar (not found)", "Sommar", 3);
+                            folders.remove_during_update("3 images removed from the catalog.");
+                            assert_eq!(folders.held("Sommar"), [""; 0]);
+                            end_update(&mut folders);
+                            assert_eq!(folders.held("Sommar"), [""; 0]);
+                            assert_eq!(folders.held("Sommar 2"), ["d.jpg"]);
+                            folders.read_rows();
+                            assert_eq!(folders.rows(), ["Photos", "Sommar 2"]);
+                        }
+
+                        #[test]
+                        fn remove_removes_when_an_update_starts_while_the_window_is_open() {
+                            let Some(mut folders) = Folders::missing("missing-folder-starts")
+                            else {
+                                return;
+                            };
+                            folders.ask("Sommar (not found)", "Sommar", 3);
+                            block_update(&mut folders, "new.jpg");
+                            folders.remove_during_update("3 images removed from the catalog.");
+                            assert_eq!(folders.held("Sommar"), [""; 0]);
+                            end_update(&mut folders);
+                            assert_eq!(folders.held("Sommar"), [""; 0]);
+                            assert_eq!(folders.held("Sommar 2"), ["d.jpg"]);
+                        }
+
+                        #[test]
+                        fn a_folder_made_again_during_an_update_is_not_removed() {
+                            let Some(mut folders) = Folders::missing("missing-folder-again") else {
+                                return;
+                            };
+                            let before = folders.held("Sommar");
+                            assert_eq!(before.len(), 3);
+                            block_update(&mut folders, "new.jpg");
+                            folders.ask("Sommar (not found)", "Sommar", 3);
+                            std::fs::create_dir(folders.disk_path("Sommar")).unwrap();
+                            folders.assert_refused(&CatalogText::folder_not_known_gone("Sommar"));
+                            assert_eq!(folders.held("Sommar"), before);
+                            end_update(&mut folders);
+                            assert_eq!(folders.held("Sommar"), before);
+                        }
+
+                        #[test]
+                        fn the_item_is_greyed_and_remove_refuses_during_another_change() {
                             let Some(mut folders) = Folders::missing("missing-folder-busy") else {
                                 return;
                             };
@@ -56028,21 +56125,17 @@ mod tests {
                                 assert!(loupe.remove_folder_question.is_none(), "{what}");
                                 folders.close_menu();
                             };
-                            block_update(&mut folders, "new.jpg");
-                            assert_greyed(&mut folders, "updated");
-                            folders.loupe().task_action(TaskAction::PauseCatalog);
-                            assert_greyed(&mut folders, "paused");
-                            folders.loupe().task_action(TaskAction::ResumeCatalog);
-                            end_update(&mut folders);
-
-                            let place = folders.place.clone();
-                            folders.loupe().locate_pending = Some(LocateWrite {
-                                number: u64::MAX,
-                                volume_key: place.volume_key.clone(),
-                                from: place.path.clone(),
-                                folder: folders.disk_path(""),
-                                place,
-                            });
+                            let locate = |folders: &mut Folders| {
+                                let place = folders.place.clone();
+                                folders.loupe().locate_pending = Some(LocateWrite {
+                                    number: u64::MAX,
+                                    volume_key: place.volume_key.clone(),
+                                    from: place.path.clone(),
+                                    folder: folders.disk_path(""),
+                                    place,
+                                });
+                            };
+                            locate(&mut folders);
                             assert_greyed(&mut folders, "located");
                             folders.loupe().locate_pending = None;
                             // Waits for an answer with this number, which no request has.
@@ -56056,15 +56149,8 @@ mod tests {
 
                             folders.read_rows();
                             folders.ask("Sommar (not found)", "Sommar", 3);
-                            block_update(&mut folders, "newer.jpg");
-                            let pending = folders.loupe().catalog.pending_writes();
-                            folders.search.click_label("Remove");
-                            let loupe = folders.loupe();
-                            assert!(loupe.remove_folder_question.is_none());
-                            assert!(loupe.remove_folder_pending.is_none());
-                            assert_eq!(loupe.catalog.pending_writes(), pending);
-                            assert_eq!(folders.message(), Some(catalog_being_updated_text()));
-                            end_update(&mut folders);
+                            locate(&mut folders);
+                            folders.assert_refused(catalog_being_updated_text());
                             assert_eq!(folders.held("Sommar").len(), 3);
                         }
 

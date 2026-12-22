@@ -740,6 +740,11 @@ under the headings below; not asked about again unless seen in use.
   kept until the folder's row is drawn, and each new answer of the library's rows opens its rows
   above again (T626's review, 2026-12-20). Accepted for good, 2026-12-20 (owner, after K9b's hand
   check).
+- **A removed folder that comes back during the same update.** *You notice:* a folder you took out
+  with Remove from Catalog… while the catalog was being updated, and that comes back on the disk
+  before the update ends, has its images in the catalog again only after the next update, and no
+  longer in Last Import. *Details:* the folder is removed at once, without waiting for the update
+  (T666). Accepted for good, 2026-12-22 (owner, ADR 0030 K-Q178).
 
 ### Settings ▸ Catalog
 

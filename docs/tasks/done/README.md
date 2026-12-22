@@ -661,3 +661,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T662](T662-delete-names-images-not-in-the-filmstrip.md) | The delete's question says how many of the images the map's filmstrip does not show, when a box under it is ticked (ADR 0018 B-Q19) |
 | [T663](T663-remove-a-missing-folder-from-the-catalog.md) | A subfolder gone from its connected disk says "(not found)" in the library's Catalog section, and Remove from Catalog… in its right-click menu takes it and its subfolders out of the catalog after a question (ADR 0030 K-Q177) |
 | [T664](T664-refuse-names-ending-in-a-dot-or-space.md) | Rename Folder… and Move Folder To… refuse a folder whose name ends in a dot or a space (ADR 0035 FO-Q55) |
+| [T666](T666-remove-a-missing-folder-during-an-update.md) | Remove from Catalog… on a folder that is not found works also while the catalog is being updated or the update is paused (ADR 0030 K-Q178) |

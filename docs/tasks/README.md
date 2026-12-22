@@ -92,7 +92,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | Task | Title | Status |
 |---|---|---|
 | [T665](T665-tests-remove-their-temporary-folders.md) | The tests remove their folders from the temporary folder | Open |
-| [T666](T666-remove-a-missing-folder-during-an-update.md) | A missing folder can be removed from the catalog while the catalog is being updated | Open |
 
 ## Writing a task (owner and reviewer)
 
