@@ -53,7 +53,7 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
      refuses it; restoring one was not tried;
    - not answered: what `FOF_WANTNUKEWARNING` does when Windows would delete for good. Task 2 does
      not rely on it: its own checks are what keeps a delete from being permanent.
-2. **The folder's contents, the checks and the delete** (`rawstride-metadata`: `recycle.rs` or a
+2. **T646. The folder's contents, the checks and the delete** (`rawstride-metadata`: `recycle.rs` or a
    module beside it, `worker.rs`). The user notices nothing yet. Two parts:
    - *The look before the question:* the number of images, other files and subfolders, the total
      size and some of the other files' names, hidden files counted (FO-Q40), and the refusals of
@@ -91,8 +91,8 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
    - Chain review: the shell's tests of a successful delete use made-up worker answers; the stand-in
      for the Recycle Bin (ADR 0018 §2.6) is not extended to folders.
    - Chain review: `SHGetKnownFolderPath` is in the `Win32_UI_Shell` feature already used;
-     `CoTaskMemFree`, which frees its answer, is in `Win32_System_Com`, not used today: the owner's
-     yes when the task is written (`AGENTS.md` §3).
+     `CoTaskMemFree`, which frees its answer, is in `Win32_System_Com`, not used today. T646 uses
+     `SHGetFolderPathW` instead, which needs neither, so no new feature is asked for.
 3. **The catalog forgets a deleted folder** (`rawstride-catalog`). The user notices nothing yet. In
    one transaction: the rows of the folder and every folder under it are removed, not marked
    Missing (as K-Q47 for images), with their search rows and thumbnails, and every catalog folder
