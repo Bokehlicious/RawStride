@@ -342,7 +342,8 @@ Each step ends with `.\tools\check.ps1`. The check of FO-Q14 comes before FO1.
 - Copying a folder, by a command or by dragging (FO-Q20; copies are made outside RawStride).
 - Deleting a folder: not in FO1–FO4b; a step of its own, FO5 (owner, 2026-12-22, §2.10).
 - Removing a subfolder of a catalog folder from the catalog only (owner, 2026-12-22); a whole
-  catalog folder is removed in Settings.
+  catalog folder is removed in Settings. One exception: a subfolder gone from the disk can be removed
+  (owner, 2026-12-22, ADR 0030 K-Q177).
 - "New Folder…" (FO-Q15).
 - Dragging to or from other programs (File Explorer into RawStride, or out of it).
 - Merging two folders.
