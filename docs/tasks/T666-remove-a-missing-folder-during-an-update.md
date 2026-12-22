@@ -1,4 +1,4 @@
-# T666. A missing folder can be removed from the catalog while the catalog is being updated — Blocked
+# T666. A missing folder can be removed from the catalog while the catalog is being updated — Open
 
 - **Why:** the owner's hand check of T663 (2026-12-22): Remove from Catalog… on a folder that is not
   found was greyed. The catalog is checked at every start (`poll_catalog` in `main.rs`), and T663
@@ -55,3 +55,4 @@
 |---|---|---|
 | 2026-12-22 | Blocked | Added (the owner's hand check of T663). The owner asked for a task where the removal waits for the update; the code shows that it need not wait, so the task removes at once. Waits for its cold read and the owner's yes to that |
 | 2026-12-22 | Blocked | Cold read (a fresh agent): point 3 holds; no order of events was found that puts removed images back. Written in: a removal whose write fails; how the second test waits for the right image; the helper `remove`. Accepted: a folder that is removed and comes back during the same update gets its images back in the catalog at the next check, without their place in Last Import. Waits only for the owner's yes to removing at once |
+| 2026-12-22 | Open | The owner's yes: the folder is removed at once (ADR 0030 K-Q178) |
