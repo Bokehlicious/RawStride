@@ -137,8 +137,7 @@ the owner accepted outright are in ADR 0018 §2.7.)
 - **Delete Folder… can be refused because RawStride itself has a file open.** *You notice:* in two
   rare cases the delete is refused with the text that the folder or a file in it is open in another
   program. Nothing is deleted then, since every item is first opened without sharing. Both are from
-  reading the code (T667's cold read, 2026-12-22), not seen in use; kept here by the owner,
-  2026-12-22.
+  reading the code, not seen in use. (T667's cold read; owner, 2026-12-22.)
   - *A tab opened through a link:* the folder, or a folder in it, is also open in a tab through a
     junction or a folder symbolic link. The tab's watch is ended, but its thumbnail and other image
     reads are not waited for, since `hold_readers` compares the paths as text. Closing that tab first
