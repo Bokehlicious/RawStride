@@ -159,10 +159,10 @@ use rawstride::{
 };
 use rawstride::{
     DeleteBatch, DeleteStep, delete_button_text, delete_cancel_text, delete_confirm_text,
-    delete_failed_text, delete_partly_failed_text, delete_partners_text, delete_refused_text,
-    delete_running_text, delete_title_text, delete_while_moving_text, deleted_text,
-    deletes_failed_text, image_partners, no_rejected_text, plan_delete, ratings_not_ready_text,
-    refuse_unrejected_partners, rejected_images, same_path_key,
+    delete_failed_text, delete_not_in_strip_text, delete_partly_failed_text, delete_partners_text,
+    delete_refused_text, delete_running_text, delete_title_text, delete_while_moving_text,
+    deleted_text, deletes_failed_text, image_partners, no_rejected_text, plan_delete,
+    ratings_not_ready_text, refuse_unrejected_partners, rejected_images, same_path_key,
 };
 use rawstride::{
     EditMarks, EditorFiles, Preserved, ProfileMatch, catalog_matches, catalog_thumbnail_export,
@@ -204,11 +204,12 @@ use rawstride::{
     template_variables_text,
 };
 use rawstride::{
-    KeptView, MapClusters, MapSwitch, PinAfterWrite, cluster_files, has_other_position, map_images,
-    map_switch_text, no_positions_text, only_without_text, others_have_position_text,
-    position_counts_text, position_mark, reading_positions_text, replace_button_text,
-    replace_position_question, set_position_button_text, set_position_for_marked_text,
-    set_position_question, strip_list, write_running_text,
+    KeptView, MapClusters, MapSwitch, PinAfterWrite, TabMap, cluster_files, has_other_position,
+    in_map_area, is_at_place, map_images, map_switch_text, mark_images_here_text,
+    no_images_in_area_text, no_positions_text, only_in_area_text, only_without_text,
+    others_have_position_text, position_counts_text, position_mark, reading_positions_text,
+    replace_button_text, replace_position_question, same_place, set_position_button_text,
+    set_position_for_marked_text, set_position_question, strip_list, write_running_text,
 };
 use rawstride::{
     KeyPress, KeyRefusal, KeySlot, SETTINGS_WINDOW_MIN, add_profile_suffixes,
@@ -2697,6 +2698,27 @@ struct PositionTarget {
     has_other: bool,
 }
 
+/// The map's short right-click menu on a pin or a cluster (ADR 0028 L5-Q4, T660).
+struct MapShortMenu {
+    /// The images of the pin or cluster, as file indexes of the active tab in display order.
+    files: Vec<usize>,
+    /// The latitude and longitude of all of them when they share one place (`same_place`); `None`
+    /// when the point under the pointer is the place.
+    place: Option<(f64, f64)>,
+}
+
+/// The images Set Position for Marked acts on, as file indexes of `tab` in display order (ADR 0028
+/// L5-Q4, T660): the marked images shown in the tab or, when none of them is, the current image if
+/// it is shown.
+fn images_to_place(tab: &Tab) -> Vec<usize> {
+    let marked = tab.selection.marked_in(&tab.visible);
+    if marked.is_empty() && tab.position().is_some() {
+        vec![tab.current]
+    } else {
+        marked
+    }
+}
+
 /// The question of Set Position for Marked (ADR 0028 L5-Q3, T593), kept while it is asked. It is
 /// dropped when another tab becomes active (`tab_catalog_id` and `tab_folder` name the tab it was
 /// asked in, as the delete's confirmation names its own).
@@ -3484,6 +3506,9 @@ struct Loupe {
     /// The confirmation's Cancel gets the focus on the first frame it is shown (ADR 0018 B-Q4):
     /// set when `delete` becomes `Confirming`, cleared when the window is first drawn.
     delete_focus_cancel: bool,
+    /// How many of the confirmation's images the map's filmstrip did not show when the
+    /// confirmation was first drawn (ADR 0018 B-Q19, T662); 0 whenever `delete` is `Idle` again.
+    delete_not_in_strip: usize,
     /// The id of the confirmation's Delete button as last drawn, so Enter deletes only while it
     /// has the focus.
     delete_button: Option<egui::Id>,
@@ -3494,6 +3519,10 @@ struct Loupe {
     /// cells' menu (ADR 0028 L5-Q4, T594): decided at the frame of the right-click and kept while
     /// the menu is open.
     map_pin_menu: bool,
+    /// The map's short right-click menu on a pin or a cluster (ADR 0028 L5-Q4, T660), decided at
+    /// the frame of the right-click and kept while the menu is open; `None` for the other menus.
+    /// `map_menu_point` is then the point under the pointer.
+    map_short_menu: Option<MapShortMenu>,
     /// The last primary click on the map placed an image (ADR 0028 L5-Q5, T595): the second
     /// click of a double click in the same gesture does nothing. Cleared by the next click.
     map_placed_click: bool,
@@ -12065,16 +12094,29 @@ impl Loupe {
             self.map_drag = None;
         }
         self.paint_map_drag(ui.ctx());
+        let mut ticked = false;
         if let Some(tab) = self.tabs.active_mut() {
-            let response = strip
-                .add_enabled_ui(!blocked, |ui| {
-                    map_strip_checkbox(ui, &mut tab.map.only_without)
-                })
+            let [without, in_area] = strip
+                .add_enabled_ui(!blocked, |ui| map_strip_checkboxes(ui, &mut tab.map))
                 .inner;
-            if response.changed() {
-                response.surrender_focus();
-                ui.ctx().request_repaint();
+            // They exclude each other: the one ticked or unticked leaves the other unticked.
+            if without.changed() {
+                tab.map.only_in_area = false;
             }
+            if in_area.changed() {
+                tab.map.only_without = false;
+            }
+            for response in [without, in_area] {
+                if response.changed() {
+                    response.surrender_focus();
+                    ui.ctx().request_repaint();
+                    ticked = true;
+                }
+            }
+        }
+        if ticked {
+            // The new list is scrolled to the current image, whichever box was ticked.
+            self.clear_map_strip_follow();
         }
     }
 
@@ -12141,13 +12183,10 @@ impl Loupe {
                     .pins
                     .binary_search_by_key(&tab.current, |pin| pin.file)
                 && let Some(pin) = images.pins.get(index)
+                && !in_map_area(&view, pin.point)
+                && let Some(moved) = rawstride::view_showing(view, pin.point)
             {
-                let [x, y] = view.to_screen(pin.point);
-                if (!(0.0..=width).contains(&x) || !(0.0..=height).contains(&y))
-                    && let Some(moved) = rawstride::view_showing(view, pin.point)
-                {
-                    changed = moved;
-                }
+                changed = moved;
             }
         }
         let response = map_pointer(ui, rect, enabled, &self.map_covers, &mut changed);
@@ -12330,6 +12369,8 @@ impl Loupe {
         }
         self.map_images = Some(images);
         self.map_clusters = worker;
+        // The buttons below change the next frame's view.
+        let drawn = changed;
         let (show_all, column) = map_controls(ui, rect, enabled, &mut changed);
         let mut covers = vec![column];
         if let Some(placing) = self.placing_image() {
@@ -12369,6 +12410,7 @@ impl Loupe {
         // answer before the next frame's fit (K-Q156).
         self.map_drawn_view = (!show_all).then_some((tab_index, changed));
         if let Some(tab) = self.tabs.active_mut() {
+            tab.map.area = Some(drawn);
             tab.map.followed = tab
                 .visible
                 .binary_search(&tab.current)
@@ -12393,16 +12435,62 @@ impl Loupe {
         }
     }
 
-    /// The map's right-click menu (ADR 0028 L5-Q4, T593, T594). At the frame of a secondary click,
-    /// `hit_pin` decides which menu opens, and the choice is kept while it is open. On a pin, its
-    /// images are marked as a primary click marks them (`click_group` without Ctrl) and the map
-    /// strip cells' menu opens, with Remove Position, whose chosen items go into `commands`; a
-    /// right-click before a cluster build exists counts as off a pin. Off a pin, the menu keeps
-    /// the point under the pointer in `view`, the view drawn this frame, while it is open; its one
-    /// item, Set Position for Marked, is a plain button (a `Command` cannot carry the point),
-    /// greyed with no image marked or a point outside the world. Nothing opens while a dialog is
-    /// open or while an image is placed (T595). Returns the point's latitude and longitude and the
-    /// marked images, in the tab's own form, when Set Position for Marked is chosen.
+    /// The short menu of a right-click on the pin or cluster of the images `files` (ADR 0028
+    /// L5-Q4, T660), when one of `images_to_place` is not one of them; `None` when the map strip
+    /// cells' menu opens.
+    fn short_menu_for(&self, files: &[usize]) -> Option<MapShortMenu> {
+        let tab = self.tabs.active()?;
+        let here: HashSet<usize> = files.iter().copied().collect();
+        if images_to_place(tab)
+            .iter()
+            .all(|index| here.contains(index))
+        {
+            return None;
+        }
+        // A file without a path counts as one whose position is not known.
+        let positions = files.iter().map(|&index| {
+            tab.files
+                .path(index)
+                .map_or(ImagePosition::Unknown, |path| {
+                    tab.image_position_at(index, &path)
+                })
+        });
+        Some(MapShortMenu {
+            place: same_place(positions),
+            files: files.to_vec(),
+        })
+    }
+
+    /// The paths, in the tab's own form, of `images_to_place` without the images already at the
+    /// short menu's place (T660): what Set Position for Marked in the map's open menu writes.
+    fn paths_to_place(&self) -> impl Iterator<Item = PathBuf> {
+        let place = self.map_short_menu.as_ref().and_then(|menu| menu.place);
+        self.tabs.active().into_iter().flat_map(move |tab| {
+            images_to_place(tab).into_iter().filter_map(move |index| {
+                let path = tab.files.path(index)?;
+                let there = place.is_some_and(|(latitude, longitude)| {
+                    is_at_place(tab.image_position_at(index, &path), latitude, longitude)
+                });
+                (!there).then_some(path)
+            })
+        })
+    }
+
+    /// The map's right-click menu (ADR 0028 L5-Q4, T593, T594, T660). At the frame of a secondary
+    /// click, `hit_pin` decides which menu opens, and the choice is kept while it is open. On a pin
+    /// that holds all of `images_to_place` (the marked images, else the current one), its images
+    /// are marked as a primary click marks them (`click_group` without Ctrl) and the map strip
+    /// cells' menu opens, with Remove Position, whose chosen items go into `commands`; a
+    /// right-click before a cluster build exists counts as off a pin. On any other pin the marking
+    /// and the current image are kept and the short menu opens: Set Position for Marked, for the
+    /// pin's place when its images share one (`same_place`) and else for the point, and Mark Images
+    /// Here, which marks the pin's images as a primary click does. Off a pin, the menu keeps the
+    /// point under the pointer in `view`, the view drawn this frame, while it is open; its one item
+    /// is Set Position for Marked. The items are plain buttons (a `Command` cannot carry the
+    /// point); Set Position for Marked is greyed with no image to place or a point outside the
+    /// world. Nothing opens while a dialog is open or while an image is placed (T595). Returns the
+    /// place's latitude and longitude and the images to place, in the tab's own form, when Set
+    /// Position for Marked is chosen.
     fn map_menu(
         &mut self,
         response: &egui::Response,
@@ -12430,10 +12518,16 @@ impl Loupe {
                 _ => None,
             })
             .filter(|files| !files.is_empty());
+        let short = pin_files
+            .as_deref()
+            .and_then(|files| self.short_menu_for(files));
         let open = if !enabled {
             Some(egui::SetOpenCommand::Bool(false))
-        } else if let Some(files) = pin_files {
+        } else if short.is_none()
+            && let Some(files) = pin_files
+        {
             self.map_menu_point = None;
+            self.map_short_menu = None;
             self.map_pin_menu = true;
             self.clear_map_strip_follow();
             self.click_group(&files, false);
@@ -12441,6 +12535,7 @@ impl Loupe {
         } else if let Some(pointer) = clicked_at {
             let at = pointer - rect.min;
             self.map_menu_point = Some(view.to_world_point([f64::from(at.x), f64::from(at.y)]));
+            self.map_short_menu = short;
             self.map_pin_menu = false;
             Some(egui::SetOpenCommand::Bool(true))
         } else if response.secondary_clicked() || response.clicked() {
@@ -12448,11 +12543,21 @@ impl Loupe {
         } else {
             None
         };
-        let inside = self
-            .map_menu_point
-            .is_some_and(|point| (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y));
+        let place = self
+            .map_short_menu
+            .as_ref()
+            .and_then(|menu| menu.place)
+            .or_else(|| {
+                self.map_menu_point
+                    .filter(|point| {
+                        (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y)
+                    })
+                    .map(to_lat_lon)
+                    .map(|place| (place.lat, place.lon))
+            });
         let this = &*self;
         let mut chosen = false;
+        let mut mark_here = false;
         let shown = egui::Popup::context_menu(response)
             .open_memory(open)
             .show(|ui| {
@@ -12461,41 +12566,35 @@ impl Loupe {
                     return;
                 }
                 // Looked at only while the menu is shown, not every frame the map is drawn.
-                let any_marked = this
-                    .tabs
-                    .active()
-                    .is_some_and(|tab| !tab.selection.marked_in(&tab.visible).is_empty());
+                let any_image = this.paths_to_place().next().is_some();
                 let item = ui.add_enabled(
-                    any_marked && inside,
+                    any_image && place.is_some(),
                     egui::Button::new(set_position_for_marked_text()),
                 );
                 if item.clicked() {
                     chosen = true;
                     ui.close();
                 }
+                if this.map_short_menu.is_some() && ui.button(mark_images_here_text()).clicked() {
+                    mark_here = true;
+                    ui.close();
+                }
             });
         if shown.is_none() {
             self.map_pin_menu = false;
         }
-        if shown.is_none() || chosen {
-            let point = self.map_menu_point.take();
-            if chosen && let Some(point) = point {
-                let marked = self
-                    .tabs
-                    .active()
-                    .map(|tab| {
-                        tab.selection
-                            .marked_in(&tab.visible)
-                            .into_iter()
-                            .filter_map(|index| tab.files.path(index))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let place = to_lat_lon(point);
-                return Some((place.lat, place.lon, marked));
+        let placed = place
+            .filter(|_| chosen)
+            .map(|(latitude, longitude)| (latitude, longitude, self.paths_to_place().collect()));
+        if shown.is_none() || chosen || mark_here {
+            self.map_menu_point = None;
+            let short = self.map_short_menu.take();
+            if mark_here && let Some(menu) = short {
+                self.clear_map_strip_follow();
+                self.click_group(&menu.files, false);
             }
         }
-        None
+        placed
     }
 
     fn sheet_status(
@@ -15721,6 +15820,7 @@ impl Loupe {
             if map { tab.visible.len() } else { list.len() },
             map && tab.map.only_without,
         );
+        let only_in_area = map && tab.map.only_in_area;
         let show_edit_marks = self.settings.shell.edit_marks;
         let count = list.len();
         let cwd = std::env::current_dir().ok();
@@ -15857,6 +15957,16 @@ impl Loupe {
             let image = image_area_from(lab.as_ref());
             let marked_width = lab.unwrap_or_default().marked_width;
             painter.rect_filled(rect, 0.0, image.background);
+            if only_in_area && list.is_empty() {
+                let galley = painter.layout(
+                    no_images_in_area_text().to_owned(),
+                    egui::FontId::proportional(18.0),
+                    image_area::TEXT,
+                    width,
+                );
+                let place = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+                painter.galley(place.min, galley, image_area::TEXT);
+            }
             let shown = filmstrip_range(count, offset, width, 0);
             for (position, &index) in shown.clone().zip(list.get(shown).unwrap_or(&[])) {
                 let Some((_, path, marked, mark)) = cell_of(index) else {
@@ -17721,6 +17831,7 @@ impl Loupe {
         self.delete_folders = 0;
         self.delete_ids.clear();
         self.delete_focus_cancel = false;
+        self.delete_not_in_strip = 0;
         self.delete_button = None;
     }
 
@@ -18783,11 +18894,41 @@ impl Loupe {
         ctx.request_repaint();
     }
 
+    /// How many of `images`, resolved paths, the filmstrip under the map does not hold because a
+    /// box under it hides them (ADR 0018 B-Q19, T662). 0 when no box is ticked, when that
+    /// filmstrip is not shown, and for Delete Rejected Images. When the filmstrip's paths cannot
+    /// be resolved every image counts as not shown.
+    fn images_not_in_strip(&self, images: &[PathBuf]) -> usize {
+        let Some(tab) = self.tabs.active().filter(|tab| {
+            tab.mode == ViewMode::Grid
+                && tab.map.shown
+                && (tab.map.only_without || tab.map.only_in_area)
+        }) else {
+            return 0;
+        };
+        if !self.map_strip_shown || self.delete_rejected {
+            return 0;
+        }
+        let list = strip_list(tab);
+        let shown: HashSet<_> =
+            resolve_paths(list.into_iter().filter_map(|index| tab.files.path(index)))
+                .unwrap_or_default()
+                .iter()
+                .map(|path| same_path_key(path))
+                .collect();
+        images
+            .iter()
+            .filter(|image| !shown.contains(&same_path_key(image)))
+            .count()
+    }
+
     /// The confirmation of a delete (T189 point 4), an `egui::Modal` drawn while the step is
     /// `Confirming` and no other dialog is open, and dropped when the active tab is no longer of
-    /// the delete's folder: the question, the refused images and the image files that go along,
-    /// and Delete and Cancel. Cancel has the focus on the first frame (B-Q4); Escape or a click
-    /// outside is Cancel. Cancel → `Idle`; Delete → `Running`.
+    /// the delete's folder: the question, how many of its images the map's filmstrip does not show
+    /// (T662), the refused images and the image files that go along, and Delete and Cancel. Drawn
+    /// after the map, so that number fits the filmstrip on the screen. Cancel has the focus on the
+    /// first frame (B-Q4); Escape or a click outside is Cancel. Cancel → `Idle`; Delete →
+    /// `Running`.
     fn draw_delete_window(&mut self, ctx: &egui::Context) {
         if !matches!(self.delete, DeleteStep::Confirming(_)) || self.other_dialog_open() {
             return;
@@ -18824,11 +18965,19 @@ impl Loupe {
             delete_partners_text(&names, plan.partners.len())
         });
         let focus_cancel = std::mem::take(&mut self.delete_focus_cancel);
+        if focus_cancel {
+            self.delete_not_in_strip = self.images_not_in_strip(&plan.images);
+        }
+        let not_in_strip = delete_not_in_strip_text(self.delete_not_in_strip, plan.images.len());
         let modal = egui::Modal::new(egui::Id::unique("delete-confirmation")).show(ctx, |ui| {
             ui.set_max_width(DELETE_WINDOW_WIDTH);
             ui.heading(delete_title_text());
             ui.add_space(PANEL_ROW_SPACING);
             ui.label(question);
+            if let Some(text) = not_in_strip {
+                ui.add_space(PANEL_ROW_SPACING);
+                ui.label(text);
+            }
             if let Some(text) = refused {
                 ui.add_space(PANEL_ROW_SPACING);
                 ui.label(text);
@@ -24985,8 +25134,33 @@ fn search_waiting(
 
 const FILMSTRIP_HEIGHT: f32 = FILMSTRIP_IMAGE_HEIGHT + FILMSTRIP_LABEL_HEIGHT;
 
-fn map_strip_checkbox(ui: &mut egui::Ui, only_without: &mut bool) -> egui::Response {
-    with_field_border(ui, |ui| ui.checkbox(only_without, only_without_text()))
+/// The two check boxes under the map's filmstrip, `only_without`'s and `only_in_area`'s: side by
+/// side when they fit in the width, otherwise one below the other, where a long text wraps.
+fn map_strip_checkboxes(ui: &mut egui::Ui, map: &mut TabMap) -> [egui::Response; 2] {
+    let draw = |ui: &mut egui::Ui, map: &mut TabMap| {
+        with_field_border(ui, |ui| {
+            [
+                ui.checkbox(&mut map.only_without, only_without_text()),
+                ui.checkbox(&mut map.only_in_area, only_in_area_text()),
+            ]
+        })
+    };
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("map-strip-row")
+            .layout(egui::Layout::left_to_right(egui::Align::Min))
+            .sizing_pass()
+            .invisible(),
+    );
+    draw(&mut row, &mut TabMap::default());
+    // `Align::Min` both here and above: the measured height is the drawn one.
+    let layout = if row.min_rect().width() <= ui.available_width() {
+        egui::Layout::left_to_right(egui::Align::Min)
+    } else {
+        egui::Layout::top_down(egui::Align::Min)
+    };
+    ui.scope_builder(egui::UiBuilder::new().layout(layout), |ui| draw(ui, map))
+        .inner
 }
 
 fn map_strip_top(ui: &mut egui::Ui, rect: egui::Rect) -> Option<f32> {
@@ -24994,7 +25168,7 @@ fn map_strip_top(ui: &mut egui::Ui, rect: egui::Rect) -> Option<f32> {
     if rect.height() < MIN_MAP_HEIGHT + FILMSTRIP_HEIGHT {
         return None;
     }
-    // Measure the actual checkbox, including a label that needs to wrap in a narrow window.
+    // Measure the actual check boxes, as a narrow window lays them out and wraps their labels.
     let mut measure = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("map-strip-measure")
@@ -25003,8 +25177,10 @@ fn map_strip_top(ui: &mut egui::Ui, rect: egui::Rect) -> Option<f32> {
             .sizing_pass()
             .invisible(),
     );
-    let checkbox = measure.add_enabled_ui(true, |ui| map_strip_checkbox(ui, &mut false));
-    let height = FILMSTRIP_HEIGHT + ui.spacing().item_spacing.y + checkbox.response.rect.height();
+    let boxes = measure.add_enabled_ui(true, |ui| {
+        map_strip_checkboxes(ui, &mut TabMap::default());
+    });
+    let height = FILMSTRIP_HEIGHT + ui.spacing().item_spacing.y + boxes.response.rect.height();
     let top = rect.bottom() - height;
     (top - rect.top() >= MIN_MAP_HEIGHT).then_some(top)
 }
@@ -29807,9 +29983,11 @@ fn prepare_loupe(
             delete_folders: 0,
             delete_ids: HashSet::new(),
             delete_focus_cancel: false,
+            delete_not_in_strip: 0,
             delete_button: None,
             map_menu_point: None,
             map_pin_menu: false,
+            map_short_menu: None,
             map_placed_click: false,
             map_drag: None,
             map_covers: Vec::new(),
@@ -37710,6 +37888,7 @@ mod tests {
                 dir: PathBuf,
                 paths: [PathBuf; 2],
                 time: f64,
+                width: f32,
                 height: f32,
                 draw_location: bool,
                 output_commands: Vec<egui::OutputCommand>,
@@ -37914,6 +38093,7 @@ mod tests {
                         dir,
                         paths,
                         time: 0.0,
+                        width: 1000.0,
                         height: 700.0,
                         draw_location: false,
                         output_commands: Vec::new(),
@@ -37938,6 +38118,7 @@ mod tests {
                         loupe,
                         ctx,
                         time,
+                        width,
                         height,
                         draw_location,
                         output_commands,
@@ -37950,7 +38131,7 @@ mod tests {
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
-                                egui::vec2(1000.0, *height),
+                                egui::vec2(*width, *height),
                             )),
                             time: Some(*time),
                             events,
@@ -37977,6 +38158,7 @@ mod tests {
                             }
                             loupe.draw_metadata_window(ctx);
                             loupe.draw_settings_window(ctx);
+                            loupe.draw_delete_window(ctx);
                             loupe.draw_position_question(ctx);
                             loupe.draw_remove_position_question(ctx);
                         },
@@ -40364,7 +40546,14 @@ mod tests {
                 let rect = map_with_marked(&mut window, &[]);
                 let pos = rect.center() + egui::vec2(60.0, -40.0);
 
-                // Greyed with none marked: choosing it does nothing.
+                // Greyed with no image shown, so none marked and no current one (T660): choosing
+                // it does nothing.
+                window.loupe.set_filter(Filter {
+                    stars: StarFilter::Stars(3),
+                    ..Filter::default()
+                });
+                assert!(window.tab().visible.is_empty());
+                window.frame(vec![]);
                 window.wait_for_build();
                 right_click(&mut window, pos);
                 let shapes = window.wait_for_text(SET_POSITION);
@@ -40372,6 +40561,8 @@ mod tests {
                 window.click(item);
                 no_question_or_write(&mut window);
                 egui::Popup::close_all(&window.ctx);
+                window.loupe.set_filter(Filter::default());
+                assert_eq!(window.tab().visible, [0, 1, 2]);
 
                 mark_only(&mut window, &[0, 1]);
                 let place = place_at(&window, rect, pos);
@@ -41057,6 +41248,255 @@ mod tests {
                 assert!(window.loupe.map_menu_point.is_none());
             }
 
+            // --- A right-click on a pin keeps the marking (ADR 0028 L5-Q4, T660) ---
+
+            const MARK_HERE: &str = "Mark Images Here";
+            const DELETE: &str = "Delete to Recycle Bin";
+            /// From a pin's centre to a point beside it, still on the pin (at zoom 4 about 0.4°).
+            const BESIDE: egui::Vec2 = egui::vec2(4.0, 3.0);
+
+            /// Draws frames until the map shows `count` pins and returns their centres from left
+            /// to right.
+            fn until_pins(window: &mut MapWindow, count: usize) -> Vec<egui::Pos2> {
+                let shapes = frames_until(window, "the pins", |_, shapes| {
+                    pin_centres(shapes).len() == count
+                });
+                window.wait_for_build();
+                let mut pins = pin_centres(&shapes);
+                pins.sort_by(|a, b| a.x.total_cmp(&b.x));
+                pins
+            }
+
+            /// Right-clicks `pos` and checks that the short menu opens and stays, with the
+            /// marking and the current image as they were.
+            fn open_short_menu(window: &mut MapWindow, pos: egui::Pos2) {
+                let before = (marked(window), window.tab().current);
+                right_click(window, pos);
+                window.wait_for_text(SET_POSITION);
+                for _ in 0..3 {
+                    let shapes = window.frame(vec![]);
+                    assert!(visible_menu_label(&shapes, SET_POSITION).is_some());
+                    assert!(visible_menu_label(&shapes, MARK_HERE).is_some());
+                    assert!(visible_menu_label(&shapes, DELETE).is_none());
+                    assert!(visible_menu_label(&shapes, "Remove Position").is_none());
+                }
+                assert_eq!((marked(window), window.tab().current), before);
+            }
+
+            #[test]
+            fn a_right_click_beside_a_pins_centre_gives_the_marked_image_the_pins_place() {
+                let mut window = MapWindow::with_journal("short-menu-one");
+                let files = window.photos(2);
+                add_position(&files[1], 5.0, 15.0, false);
+                let pins_file = std::fs::read(&files[1]).unwrap();
+                window.fill_positions(&[None, Some((5.0, 15.0))]);
+                map_with_marked(&mut window, &[0]);
+                let pin = until_pins(&mut window, 1)[0];
+                open_short_menu(&mut window, pin + BESIDE);
+                assert_eq!(marked(&window), [0]);
+                assert_eq!(window.tab().current, 0);
+
+                window.click_text(SET_POSITION);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[0], (5.0, 15.0));
+                assert_eq!(std::fs::read(&files[1]).unwrap(), pins_file);
+                assert_eq!(marked(&window), [0]);
+            }
+
+            #[test]
+            fn a_marked_image_in_the_pin_is_not_counted_and_its_file_is_not_written() {
+                let mut window = MapWindow::with_journal("short-menu-three");
+                let files = window.photos(3);
+                // With an altitude, which a write would remove.
+                add_position(&files[1], 5.0, 15.0, true);
+                let pins_file = std::fs::read(&files[1]).unwrap();
+                window.fill_positions(&[None, Some((5.0, 15.0)), None]);
+                map_with_marked(&mut window, &[0, 1, 2]);
+                let pin = until_pins(&mut window, 1)[0];
+                open_short_menu(&mut window, pin + BESIDE);
+
+                window.click_text(SET_POSITION);
+                window.wait_for_text("Set the position of 2 images?");
+                assert_eq!(window.loupe.position_question.as_ref().unwrap().keep, None);
+                window.click_text("Set Position");
+                until_written(&mut window);
+                assert_written_at(&files[0], (5.0, 15.0));
+                assert_written_at(&files[2], (5.0, 15.0));
+                assert_eq!(std::fs::read(&files[1]).unwrap(), pins_file);
+            }
+
+            #[test]
+            fn marked_images_already_at_the_pins_place_are_left_out_and_greyed_when_alone() {
+                let mut window = MapWindow::with_journal("short-menu-there");
+                // 0.00009° apart, within the tolerance: two pins 34 points apart at zoom 19,
+                // which only the street map reaches.
+                use_street(&mut window);
+                let files = window.photos(3);
+                let there = std::fs::read(&files[0]).unwrap();
+                window.fill_positions(&[Some((0.0003, 10.00009)), Some((0.0003, 10.0)), None]);
+                map_with_marked(&mut window, &[0]);
+                window.set_view(10.0, 19.0);
+                // The left pin is the second image's.
+                let pin = until_pins(&mut window, 2)[0];
+                // The first image marked, then only current.
+                for marks in [&[0][..], &[]] {
+                    mark_only(&mut window, marks);
+                    assert_eq!(window.tab().current, 0);
+                    open_short_menu(&mut window, pin);
+                    // Greyed: choosing it does nothing.
+                    window.click_text(SET_POSITION);
+                    until_written(&mut window);
+                    no_question_or_write(&mut window);
+                    assert_eq!(std::fs::read(&files[0]).unwrap(), there);
+                    egui::Popup::close_all(&window.ctx);
+                    window.frame(vec![]);
+                }
+
+                // With an image elsewhere marked too, that one is one image: written at once.
+                mark_only(&mut window, &[0, 2]);
+                open_short_menu(&mut window, pin);
+                window.click_text(SET_POSITION);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[2], (0.0003, 10.0));
+                assert_eq!(std::fs::read(&files[0]).unwrap(), there);
+            }
+
+            #[test]
+            fn a_cluster_of_different_places_gives_the_point_under_the_pointer() {
+                let mut window = MapWindow::with_journal("short-menu-cluster");
+                let files = window.photos(3);
+                // 23 points apart at zoom 4: one cluster.
+                window.fill_positions(&[None, Some((5.0, 15.0)), Some((5.0, 17.0))]);
+                let rect = map_with_marked(&mut window, &[0]);
+                let centre = until_pins(&mut window, 1)[0];
+                let pos = centre + BESIDE;
+                let place = place_at(&window, rect, pos);
+                assert!((place.1 - place_at(&window, rect, centre).1).abs() > 0.1);
+                open_short_menu(&mut window, pos);
+                window.click_text(SET_POSITION);
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+            }
+
+            #[test]
+            fn mark_images_here_marks_the_clusters_images_and_writes_nothing() {
+                let mut window = MapWindow::with_journal("short-menu-mark");
+                let files = window.photos(3);
+                let read = || -> Vec<Vec<u8>> {
+                    files
+                        .iter()
+                        .map(|file| std::fs::read(file).unwrap())
+                        .collect()
+                };
+                let before = read();
+                window.fill_positions(&[None, Some((0.0, 10.0)), Some((0.0, 10.0))]);
+                map_with_marked(&mut window, &[0]);
+                let pin = until_pins(&mut window, 1)[0];
+                open_short_menu(&mut window, pin);
+
+                window.click_text(MARK_HERE);
+                assert_eq!(marked(&window), [1, 2]);
+                assert_eq!(window.tab().current, 1);
+                no_question_or_write(&mut window);
+                assert!(!egui::Popup::is_any_open(&window.ctx));
+                assert!(window.loupe.map_short_menu.is_none());
+                assert!(window.loupe.map_menu_point.is_none());
+                assert_eq!(read(), before);
+
+                // Now all the marked images are the cluster's: the map strip's menu.
+                right_click(&mut window, pin);
+                let shapes = window.wait_for_text(DELETE);
+                assert!(visible_menu_label(&shapes, MARK_HERE).is_none());
+                assert!(visible_menu_label(&shapes, SET_POSITION).is_none());
+                assert_eq!(marked(&window), [1, 2]);
+            }
+
+            #[test]
+            fn with_only_the_pins_own_images_marked_the_strips_menu_opens() {
+                let mut window = MapWindow::new("short-menu-own");
+                window.photos(3);
+                window.fill_positions(&[None, Some((0.0, 10.0)), Some((0.0, 10.0))]);
+                map_with_marked(&mut window, &[2]);
+                let pin = until_pins(&mut window, 1)[0];
+                right_click(&mut window, pin);
+                let shapes = window.wait_for_text(DELETE);
+                assert!(visible_menu_label(&shapes, "Remove Position").is_some());
+                assert!(visible_menu_label(&shapes, MARK_HERE).is_none());
+                assert!(visible_menu_label(&shapes, SET_POSITION).is_none());
+                assert!(window.loupe.map_short_menu.is_none());
+                assert_eq!(marked(&window), [1, 2]);
+                assert_eq!(window.tab().current, 1);
+            }
+
+            #[test]
+            fn with_no_image_marked_the_current_image_gets_the_pins_place_and_is_not_marked() {
+                let mut window = MapWindow::with_journal("short-menu-current");
+                let files = window.photos(2);
+                add_position(&files[1], 5.0, 15.0, false);
+                let pins_file = std::fs::read(&files[1]).unwrap();
+                window.fill_positions(&[None, Some((5.0, 15.0))]);
+                map_with_marked(&mut window, &[]);
+                assert_eq!(window.tab().current, 0);
+                let pin = until_pins(&mut window, 1)[0];
+                open_short_menu(&mut window, pin + BESIDE);
+
+                window.click_text(SET_POSITION);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[0], (5.0, 15.0));
+                assert_eq!(std::fs::read(&files[1]).unwrap(), pins_file);
+                assert!(marked(&window).is_empty());
+                assert_eq!(window.tab().current, 0);
+            }
+
+            #[test]
+            fn with_no_image_marked_the_current_images_own_pin_opens_the_strips_menu() {
+                let mut window = MapWindow::new("short-menu-current-own");
+                window.fill_positions(&[Some((0.0, 10.0)), None]);
+                map_with_marked(&mut window, &[]);
+                assert_eq!(window.tab().current, 0);
+                let pin = until_pins(&mut window, 1)[0];
+                right_click(&mut window, pin);
+                let shapes = window.wait_for_text(DELETE);
+                assert!(visible_menu_label(&shapes, "Remove Position").is_some());
+                assert!(visible_menu_label(&shapes, MARK_HERE).is_none());
+                assert!(visible_menu_label(&shapes, SET_POSITION).is_none());
+                assert!(window.loupe.map_short_menu.is_none());
+                assert_eq!(window.tab().current, 0);
+            }
+
+            #[test]
+            fn off_a_pin_the_current_image_is_placed_only_when_no_image_is_marked() {
+                let mut window = MapWindow::with_journal("set-position-current");
+                let files = window.photos(3);
+                window.fill_positions(&[None, None, None]);
+                let rect = map_with_marked(&mut window, &[]);
+                assert_eq!(window.tab().current, 0);
+                let first = rect.center() + egui::vec2(60.0, -40.0);
+                let place = place_at(&window, rect, first);
+                set_position_at(&mut window, first);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[0], place);
+                assert!(marked(&window).is_empty());
+                let current_file = std::fs::read(&files[0]).unwrap();
+
+                // An image marked that is not the current one: only the marked one is written.
+                mark_only(&mut window, &[1]);
+                assert_eq!(window.tab().current, 0);
+                let second = first + egui::vec2(-120.0, 60.0);
+                let other = place_at(&window, rect, second);
+                set_position_at(&mut window, second);
+                assert!(window.loupe.position_question.is_none());
+                until_written(&mut window);
+                assert_written_at(&files[1], other);
+                assert_eq!(std::fs::read(&files[0]).unwrap(), current_file);
+                assert_eq!(xmp_gps(&files[2]), (None, None, false));
+                assert_eq!(marked(&window), [1]);
+            }
+
             #[test]
             fn with_only_images_without_a_position_the_written_current_image_leaves_the_strip() {
                 let mut window = MapWindow::with_journal("set-position-strip");
@@ -41072,6 +41512,558 @@ mod tests {
                 assert!(!rawstride::strip_list(window.tab()).contains(&0));
                 assert_eq!(window.tab().current, 1);
                 assert_eq!(marked(&window), [0]);
+            }
+
+            // --- Show only images in the map area (ADR 0028 L3-Q19, T661) ---
+
+            /// The indexes of `photos`' images whose names are painted in the filmstrip.
+            fn strip_names(shapes: &[egui::epaint::ClippedShape]) -> Vec<usize> {
+                (0..12)
+                    .filter(|index| {
+                        visible_menu_label(shapes, &format!("frame-{index}.jpg")).is_some()
+                    })
+                    .collect()
+            }
+
+            /// Drags the map 800 points to the left and returns the shapes of the frame in which
+            /// it moved. In `map_with_marked`'s view that is 70.3° of longitude, from 10° E to
+            /// about 80° E, with about 43° shown on each side.
+            fn drag_map_west(window: &mut MapWindow) -> Vec<egui::epaint::ClippedShape> {
+                let rect = map_rect(&window.frame(vec![]));
+                let start = rect.center() + egui::vec2(400.0, 60.0);
+                let end = start - egui::vec2(800.0, 0.0);
+                window.frame(vec![egui::Event::PointerMoved(start)]);
+                window.frame(vec![pointer_button(start, true)]);
+                let shapes = window.frame(vec![egui::Event::PointerMoved(end)]);
+                window.frame(vec![pointer_button(end, false)]);
+                shapes
+            }
+
+            #[test]
+            fn the_map_area_box_filters_only_the_strip_and_follows_a_drag_and_a_zoom() {
+                let mut window = MapWindow::new("map-area-strip");
+                let files = window.photos(6);
+                window.fill_positions(&[
+                    Some((0.0, 10.0)),
+                    Some((0.0, 30.0)),
+                    Some((0.0, 100.0)),
+                    None,
+                ]);
+                let tab = window.loupe.tabs.active_mut().unwrap();
+                tab.filter_values.mark_in_flight(&files[4..5].to_vec());
+                tab.filter_values.mark_unreadable(&files[5..]);
+                map_with_marked(&mut window, &[]);
+                window.wait_for_build();
+                let shapes = window.frame(vec![]);
+                assert_eq!(strip_names(&shapes), [0, 1, 2, 3, 4, 5]);
+                let pins = pin_centres(&shapes);
+                assert!(!pins.is_empty());
+                let line = window.loupe.next_status.line.clone();
+                assert!(line.contains(&rawstride::reading_positions_text(5, 6)));
+                let work = window.loupe.map_work;
+                assert!(!window.tab().map.only_in_area);
+
+                window.click_text(rawstride::only_in_area_text());
+                assert!(window.tab().map.only_in_area);
+                let shapes = window.frame(vec![]);
+                assert_eq!(strip_names(&shapes), [0, 1]);
+                assert_eq!(pin_centres(&shapes), pins);
+                assert_eq!(window.loupe.next_status.line, line);
+
+                // The strip follows in the frame that moves the map.
+                assert_eq!(strip_names(&drag_map_west(&mut window)), [2]);
+                window.click_text("−");
+                assert_eq!(strip_names(&window.frame(vec![])), [0, 1, 2]);
+                window.click_text("+");
+                assert_eq!(strip_names(&window.frame(vec![])), [2]);
+                assert_eq!(window.loupe.next_status.line, line);
+                assert_eq!(window.tab().visible, [0, 1, 2, 3, 4, 5]);
+                assert_eq!(window.tab().preview_list(false), window.tab().visible);
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(window.loupe.map_work, work, "the pins are not built again");
+            }
+
+            #[test]
+            fn the_current_and_marked_images_that_leave_the_map_area_are_kept_and_the_map_stays() {
+                let mut window = MapWindow::new("map-area-current");
+                window.photos(4);
+                window.fill_positions(&[
+                    Some((0.0, 10.0)),
+                    Some((0.0, 12.0)),
+                    Some((0.0, 60.0)),
+                    Some((0.0, 100.0)),
+                ]);
+                map_with_marked(&mut window, &[0, 1]);
+                window.click_text(rawstride::only_in_area_text());
+                assert_eq!(strip_names(&window.frame(vec![])), [0, 1]);
+                drag_map_west(&mut window);
+                let view = window.tab().map.view;
+                assert!(view.is_some());
+                for _ in 0..3 {
+                    assert_eq!(strip_names(&window.frame(vec![])), [2, 3]);
+                    assert_eq!(window.tab().current, 0);
+                    assert_eq!(marked(&window), [0, 1]);
+                    assert_eq!(window.tab().map.view, view);
+                }
+
+                for current in [2, 3] {
+                    window.key(egui::Key::ArrowRight, false);
+                    window.frame(vec![]);
+                    assert_eq!(window.tab().current, current);
+                    assert_eq!(window.tab().map.view, view);
+                }
+            }
+
+            #[test]
+            fn select_all_home_and_end_use_the_images_in_the_map_area_and_the_map_stays() {
+                let mut window = MapWindow::new("map-area-keys");
+                window.photos(3);
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 100.0)), Some((0.0, 20.0))]);
+                window.loupe.tabs.active_mut().unwrap().current = 1;
+                map_with_marked(&mut window, &[]);
+                window.click_text(rawstride::only_in_area_text());
+                window.frame(vec![]);
+                let view = window.tab().map.view;
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                assert_eq!(marked(&window), [0, 2]);
+                assert_eq!(window.tab().current, 0);
+                window.key(egui::Key::End, false);
+                assert_eq!(window.tab().current, 2);
+                window.key(egui::Key::Home, false);
+                assert_eq!(window.tab().current, 0);
+                window.frame(vec![]);
+                assert_eq!(window.tab().map.view, view);
+            }
+
+            #[test]
+            fn the_two_boxes_under_the_map_exclude_each_other_and_can_both_be_unticked() {
+                let mut window = MapWindow::new("map-area-boxes");
+                window.photos(2);
+                window.fill_positions(&[Some((0.0, 10.0)), None]);
+                map_with_marked(&mut window, &[]);
+                let ticked = |window: &MapWindow| {
+                    let map = &window.tab().map;
+                    (map.only_without, map.only_in_area)
+                };
+                assert_eq!(ticked(&window), (false, false));
+                let without = rawstride::only_without_text();
+                let in_area = rawstride::only_in_area_text();
+                for (text, expected, names) in [
+                    (without, (true, false), vec![1]),
+                    (in_area, (false, true), vec![0]),
+                    (without, (true, false), vec![1]),
+                    (without, (false, false), vec![0, 1]),
+                    (in_area, (false, true), vec![0]),
+                    (in_area, (false, false), vec![0, 1]),
+                ] {
+                    window.click_text(text);
+                    assert_eq!(ticked(&window), expected);
+                    assert_eq!(strip_names(&window.frame(vec![])), names);
+                }
+            }
+
+            #[test]
+            fn both_boxes_are_drawn_whole_and_clickable_below_the_strip_in_a_narrow_window() {
+                let texts = [
+                    rawstride::only_without_text(),
+                    rawstride::only_in_area_text(),
+                ];
+                for width in [1000.0, 400.0, 240.0] {
+                    let mut window = MapWindow::new(&format!("map-area-width-{width}"));
+                    window.photos(1);
+                    window.fill_positions(&[Some((0.0, 10.0))]);
+                    window.width = width;
+                    window.height = 1000.0;
+                    map_with_marked(&mut window, &[]);
+                    // The panels above the map take their heights in the first frames.
+                    for _ in 0..4 {
+                        window.frame(vec![]);
+                    }
+                    let shapes = window.frame(vec![]);
+                    let strip = strip_rect(&shapes);
+                    let screen =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1000.0));
+                    let [without, in_area] = texts.map(|label| {
+                        let (text, clip) = shapes
+                            .iter()
+                            .find_map(|shape| match &shape.shape {
+                                egui::Shape::Text(text) if text.galley.text() == label => {
+                                    Some((text.visual_bounding_rect(), shape.clip_rect))
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| panic!("{label} at {width}"));
+                        assert!(clip.expand(0.5).contains_rect(text), "{label} at {width}");
+                        assert!(screen.contains_rect(text), "{label} at {width}");
+                        assert!(text.top() >= strip.bottom(), "{label} at {width}");
+                        text
+                    });
+                    if width == 1000.0 {
+                        assert!(in_area.left() > without.right());
+                        assert!((in_area.center().y - without.center().y).abs() < 3.0);
+                    } else {
+                        assert!(in_area.top() > without.bottom(), "stacked at {width}");
+                    }
+
+                    window.click(without.center());
+                    assert!(window.tab().map.only_without, "at {width}");
+                    window.click(in_area.center());
+                    assert!(window.tab().map.only_in_area, "at {width}");
+                    assert!(!window.tab().map.only_without, "at {width}");
+                }
+            }
+
+            #[test]
+            fn with_no_image_in_the_map_area_the_strip_says_so_and_the_keys_change_nothing() {
+                let mut window = MapWindow::new("map-area-empty");
+                window.photos(2);
+                window.fill_positions(&[Some((0.0, 100.0)), Some((0.0, 110.0))]);
+                map_with_marked(&mut window, &[1]);
+                let text = rawstride::no_images_in_area_text();
+                let shapes = window.frame(vec![]);
+                let strip = strip_rect(&shapes);
+                assert!(visible_menu_label(&shapes, text).is_none());
+
+                window.click_text(rawstride::only_in_area_text());
+                let shapes = window.frame(vec![]);
+                assert!(strip.contains(visible_menu_label(&shapes, text).unwrap()));
+                assert_eq!(strip_rect(&shapes), strip);
+                assert!(strip_names(&shapes).is_empty());
+                let view = window.tab().map.view;
+                for key in [
+                    egui::Key::ArrowRight,
+                    egui::Key::ArrowDown,
+                    egui::Key::Home,
+                    egui::Key::End,
+                ] {
+                    window.key(key, false);
+                }
+                window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::CTRL);
+                window.frame(vec![]);
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(marked(&window), [1]);
+                assert_eq!(window.tab().map.view, view);
+
+                window.click_text(rawstride::show_all_places_text());
+                let shapes = window.frame(vec![]);
+                assert_eq!(strip_names(&shapes), [0, 1]);
+                assert!(visible_menu_label(&shapes, text).is_none());
+            }
+
+            #[test]
+            fn an_image_written_to_a_place_in_the_map_area_comes_into_the_strip() {
+                let mut window = MapWindow::with_journal("map-area-written");
+                window.photos(3);
+                window.fill_positions(&[None, None, Some((0.0, 100.0))]);
+                let rect = map_with_marked(&mut window, &[1]);
+                window.click_text(rawstride::only_in_area_text());
+                assert!(strip_names(&window.frame(vec![])).is_empty());
+                set_position_at(&mut window, rect.center() + egui::vec2(60.0, -40.0));
+                until_written(&mut window);
+                frames_until(
+                    &mut window,
+                    "the written image in the filmstrip",
+                    |_, shapes| strip_names(shapes) == [1],
+                );
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(marked(&window), [1]);
+            }
+
+            #[test]
+            fn the_map_area_box_is_kept_by_a_reload_and_per_tab_and_the_area_is_the_folders_own() {
+                let mut window = MapWindow::new("map-area-tabs");
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 100.0))]);
+                map_with_marked(&mut window, &[]);
+                window.click_text(rawstride::only_in_area_text());
+                assert_eq!(rawstride::strip_list(window.tab()), [0]);
+                window.key(egui::Key::F5, false);
+                assert!(window.tab().map.only_in_area);
+                // The files hold no position: after the reload no image is in the area.
+                window.wait_for_text(rawstride::no_images_in_area_text());
+                assert!(window.tab().map.only_in_area);
+
+                let other = window.dir.join("Other");
+                window
+                    .loupe
+                    .tabs
+                    .open_new(other.clone(), window.paths.to_vec(), 0)
+                    .unwrap();
+                window.loupe.load_active_tab();
+                assert!(!window.tab().map.only_in_area);
+                assert_eq!(window.tab().map.area, None);
+                window.loupe.tab_action(crate::TabAction::Previous);
+                assert!(window.tab().map.only_in_area);
+                assert!(window.tab().map.area.is_some());
+
+                // Another folder in the same tab: nothing is hidden before its map is drawn.
+                window
+                    .loupe
+                    .tabs
+                    .open_in_active(other, window.paths.to_vec(), 0)
+                    .unwrap();
+                assert!(!window.tab().map.only_in_area);
+                assert_eq!(window.tab().map.area, None);
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 100.0))]);
+                window.loupe.tabs.active_mut().unwrap().map.only_in_area = true;
+                assert_eq!(rawstride::strip_list(window.tab()), [0, 1]);
+            }
+
+            #[test]
+            fn ticking_the_map_area_box_scrolls_the_strip_to_the_current_image() {
+                let mut window = MapWindow::new("map-area-scroll");
+                window.photos(12);
+                window.fill_positions(&[Some((0.0, 10.0)); 12]);
+                let rect = map_with_marked(&mut window, &[]);
+                window.scroll_at(rect.left_bottom() + egui::vec2(364.0, 60.0), -850.0);
+                for _ in 0..40 {
+                    window.frame(vec![]);
+                }
+                assert!(window.loupe.filmstrip_offset > 0.0);
+                window.click_text(rawstride::only_in_area_text());
+                window.frame(vec![]);
+                assert_eq!(window.tab().current, 0);
+                assert_eq!(window.loupe.filmstrip_offset, 0.0);
+            }
+
+            // --- The delete's question names images not in the filmstrip (ADR 0018 B-Q19, T662) ---
+
+            /// Answers the delete under way for the worker: each image is a file of its own of 10
+            /// bytes, except `refused`, which cannot be deleted. Nothing is deleted.
+            fn answer_delete(window: &mut MapWindow, refused: Option<&Path>) {
+                let crate::DeleteStep::Preparing { images, .. } = &window.loupe.delete else {
+                    panic!("expected Delete to prepare its images");
+                };
+                let prepared = images
+                    .iter()
+                    .map(|image| rawstride_metadata::PreparedDelete {
+                        image: image.clone(),
+                        result: if refused == Some(image.as_path()) {
+                            Err(rawstride_metadata::DeleteError {
+                                file: image.clone(),
+                                reason: rawstride_metadata::DeleteRefusal::Card,
+                                left: Vec::new(),
+                                deleted: Vec::new(),
+                            })
+                        } else {
+                            Ok(rawstride_metadata::DeleteGroup {
+                                files: vec![image.clone()],
+                                bytes: 10,
+                                drive: "D:/".into(),
+                                capacity: 1000,
+                            })
+                        },
+                    })
+                    .collect();
+                window
+                    .loupe
+                    .delete_prepared(prepared, 1, &mut crate::VolumeCache::new());
+            }
+
+            /// Waits for the drawn question about `images` images of `answer_delete`, and returns
+            /// the texts between it and the Delete button.
+            fn lines_under_question(window: &mut MapWindow, images: usize) -> Vec<String> {
+                let question = rawstride::delete_confirm_text(images, images, 10 * images as u64);
+                let shapes = window.wait_for_text(&question);
+                shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .skip_while(|text| *text != question)
+                    .skip(1)
+                    .take_while(|text| text != rawstride::delete_button_text())
+                    .collect()
+            }
+
+            /// Marks `indexes` alone, the first of them current: Delete takes the marked images
+            /// only when the current one is among them.
+            fn mark_with_current(window: &mut MapWindow, indexes: &[usize]) {
+                mark_only(window, indexes);
+                window.loupe.tabs.active_mut().unwrap().current = indexes[0];
+            }
+
+            /// Presses Delete, reads the lines under the question about `images` images, and
+            /// closes the question with Escape.
+            fn delete_lines(window: &mut MapWindow, images: usize) -> Vec<String> {
+                window.key(egui::Key::Delete, false);
+                answer_delete(window, None);
+                let lines = lines_under_question(window, images);
+                window.key(egui::Key::Escape, false);
+                assert!(matches!(window.loupe.delete, crate::DeleteStep::Idle));
+                lines
+            }
+
+            #[test]
+            fn the_deletes_question_counts_the_marked_images_outside_the_map_area() {
+                let mut window = MapWindow::new("map-delete-area");
+                let files = window.photos(5);
+                window.fill_positions(&[
+                    Some((0.0, 10.0)),
+                    Some((0.0, 12.0)),
+                    Some((0.0, 100.0)),
+                    Some((0.0, 110.0)),
+                    None,
+                ]);
+                map_with_marked(&mut window, &[0, 2, 3, 4]);
+                window.click_text(rawstride::only_in_area_text());
+                assert_eq!(strip_names(&window.frame(vec![])), [0, 1]);
+
+                // Image 4 is refused: it is not one of the images asked about.
+                window.key(egui::Key::Delete, false);
+                answer_delete(&mut window, Some(&files[4]));
+                assert_eq!(
+                    lines_under_question(&mut window, 3),
+                    [
+                        "2 of the 3 images are not shown in the filmstrip.",
+                        "frame-4.jpg cannot be deleted: the drive is a memory card",
+                    ]
+                );
+                window.click_text(rawstride::delete_cancel_text());
+                window.frame(vec![]);
+                assert!(matches!(window.loupe.delete, crate::DeleteStep::Idle));
+                assert!(files.iter().all(|path| path.is_file()));
+                assert_eq!(marked(&window), [0, 2, 3, 4]);
+
+                // One, all and none of them outside; then the box unticked.
+                for (marks, line) in [
+                    (
+                        [1, 2],
+                        Some("1 of the 2 images is not shown in the filmstrip."),
+                    ),
+                    (
+                        [2, 3],
+                        Some("None of the 2 images is shown in the filmstrip."),
+                    ),
+                    ([0, 1], None),
+                ] {
+                    mark_with_current(&mut window, &marks);
+                    let lines = delete_lines(&mut window, 2);
+                    assert_eq!(lines, Vec::from_iter(line), "{marks:?}");
+                    assert_eq!(marked(&window), marks);
+                }
+                window.click_text(rawstride::only_in_area_text());
+                assert!(!window.tab().map.only_in_area);
+                mark_with_current(&mut window, &[1, 2]);
+                assert!(delete_lines(&mut window, 2).is_empty());
+                assert!(files.iter().all(|path| path.is_file()));
+            }
+
+            #[test]
+            fn the_deletes_question_counts_the_marked_images_with_a_position() {
+                let mut window = MapWindow::new("map-delete-without");
+                let files = window.photos(4);
+                window.fill_positions(&[Some((0.0, 10.0)), None, Some((0.0, 20.0)), None]);
+                map_with_marked(&mut window, &[0, 1, 2]);
+                window.click_text(rawstride::only_without_text());
+                assert_eq!(strip_names(&window.frame(vec![])), [1, 3]);
+                assert_eq!(
+                    delete_lines(&mut window, 3),
+                    ["2 of the 3 images are not shown in the filmstrip."]
+                );
+                assert_eq!(marked(&window), [0, 1, 2]);
+                assert!(files.iter().all(|path| path.is_file()));
+                mark_with_current(&mut window, &[1, 3]);
+                assert!(delete_lines(&mut window, 2).is_empty());
+            }
+
+            #[test]
+            fn the_deletes_question_names_the_current_image_only_beside_the_maps_filmstrip() {
+                let mut window = MapWindow::new("map-delete-current");
+                window.photos(3);
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 12.0)), Some((0.0, 100.0))]);
+                window.loupe.tabs.active_mut().unwrap().current = 2;
+                map_with_marked(&mut window, &[]);
+                window.click_text(rawstride::only_in_area_text());
+                let outside = |window: &MapWindow| {
+                    let tab = window.tab();
+                    tab.map.only_in_area
+                        && tab.current == 2
+                        && !rawstride::strip_list(tab).contains(&2)
+                };
+                assert!(outside(&window));
+                assert_eq!(
+                    delete_lines(&mut window, 1),
+                    ["The image is not shown in the filmstrip."]
+                );
+
+                // A window too low for the filmstrip.
+                window.height = 340.0;
+                window.frame(vec![]);
+                assert!(!window.loupe.map_strip_shown);
+                assert!(outside(&window));
+                assert!(delete_lines(&mut window, 1).is_empty());
+                window.height = 700.0;
+                window.frame(vec![]);
+                assert!(window.loupe.map_strip_shown);
+
+                // The preview opened from the map.
+                window.key(egui::Key::Enter, false);
+                assert_eq!(window.tab().mode, ViewMode::Loupe);
+                assert!(outside(&window));
+                assert!(delete_lines(&mut window, 1).is_empty());
+                window.key(egui::Key::Escape, false);
+                assert_eq!(window.tab().mode, ViewMode::Grid);
+
+                // The contact sheet.
+                window.key(egui::Key::T, false);
+                assert!(!window.tab().map.shown);
+                assert!(outside(&window));
+                assert!(delete_lines(&mut window, 1).is_empty());
+            }
+
+            #[test]
+            fn the_number_fits_the_filmstrip_the_question_is_first_drawn_over_and_stays() {
+                let mut window = MapWindow::new("map-delete-first-frame");
+                window.photos(3);
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 12.0)), Some((0.0, 100.0))]);
+                map_with_marked(&mut window, &[0, 1, 2]);
+                window.click_text(rawstride::only_in_area_text());
+                window.key(egui::Key::Delete, false);
+                assert_eq!(rawstride::strip_list(window.tab()), [0, 1]);
+
+                // The map shows another place in the frame that first draws the question.
+                window.set_view(100.0, 4.0);
+                answer_delete(&mut window, None);
+                let expected = ["2 of the 3 images are not shown in the filmstrip."];
+                assert_eq!(lines_under_question(&mut window, 3), expected);
+                assert_eq!(rawstride::strip_list(window.tab()), [2]);
+
+                window.loupe.tabs.active_mut().unwrap().map.only_in_area = false;
+                for _ in 0..3 {
+                    assert_eq!(lines_under_question(&mut window, 3), expected);
+                }
+                window.key(egui::Key::Escape, false);
+                assert!(matches!(window.loupe.delete, crate::DeleteStep::Idle));
+            }
+
+            #[test]
+            fn delete_rejected_images_does_not_name_images_outside_the_map_area() {
+                let mut window = MapWindow::new("map-delete-rejected");
+                let files = window.photos(3);
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 12.0)), Some((0.0, 100.0))]);
+                map_with_marked(&mut window, &[]);
+                window.click_text(rawstride::only_in_area_text());
+                assert_eq!(rawstride::strip_list(window.tab()), [0, 1]);
+                for path in &files[1..] {
+                    window
+                        .loupe
+                        .metadata
+                        .set_rating(path, rawstride::RatingKey::Reject)
+                        .unwrap();
+                }
+                window.loupe.ratings_read = true;
+                window
+                    .loupe
+                    .run_command(&window.ctx, Command::DeleteRejected);
+                assert!(window.loupe.delete_rejected);
+                answer_delete(&mut window, None);
+                assert!(lines_under_question(&mut window, 2).is_empty());
+                assert!(window.loupe.map_strip_shown);
+                assert!(window.tab().map.only_in_area);
+                window.key(egui::Key::Escape, false);
+                assert!(matches!(window.loupe.delete, crate::DeleteStep::Idle));
+                assert!(files.iter().all(|path| path.is_file()));
             }
 
             // --- Remove Position (ADR 0028 L5, T594) ---
@@ -55663,6 +56655,43 @@ mod tests {
                             matches!(s.window.loupe.delete, DeleteStep::Idle)
                         });
                         assert!(jpeg.is_file());
+                    }
+
+                    #[cfg(windows)]
+                    #[test]
+                    fn a_catalog_tabs_delete_names_the_marked_images_not_in_the_maps_filmstrip() {
+                        let Some(mut search) = SearchWindow::new("catalog-delete-hidden") else {
+                            return;
+                        };
+                        let mut placed = search.record(0);
+                        placed.latitude = Some(20.0);
+                        placed.longitude = Some(40.0);
+                        search.write_changes(vec![Change::Upsert(placed)]);
+                        search.open_kind(CatalogKind::AllPhotos);
+                        assert_eq!(search.tab().visible, [0, 1, 2]);
+                        search.command(Command::SelectAll);
+                        search.window.loupe.tabs.active_mut().unwrap().map.shown = true;
+                        search.click_label(rawstride::only_without_text());
+                        assert!(search.tab().map.only_without);
+                        assert!(search.window.loupe.map_strip_shown);
+                        let placed = search.tab().files.position_of(&search.paths[0]).unwrap();
+                        let strip = rawstride::strip_list(search.tab());
+                        assert!(strip.len() == 2 && !strip.contains(&placed), "{strip:?}");
+
+                        search.click_label("Image");
+                        search.click_label("Delete to Recycle Bin");
+                        search.wait_delete_state("Confirming after the worker's prepare", |s| {
+                            matches!(s.window.loupe.delete, DeleteStep::Confirming(_))
+                        });
+                        let text = "1 of the 3 images is not shown in the filmstrip.";
+                        assert!((0..4).any(|_| search.sees_text(text)));
+                        search.click_label(rawstride::delete_cancel_text());
+                        search.wait_delete_state("Idle after Cancel", |s| {
+                            matches!(s.window.loupe.delete, DeleteStep::Idle)
+                        });
+                        assert!(search.paths.iter().all(|path| path.is_file()));
+                        let tab = search.tab();
+                        assert_eq!(tab.selection.marked_in(&tab.visible), [0, 1, 2]);
                     }
 
                     #[cfg(windows)]

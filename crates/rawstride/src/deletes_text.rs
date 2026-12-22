@@ -31,6 +31,28 @@ pub fn delete_confirm_text(images: usize, files: usize, bytes: u64) -> String {
     }
 }
 
+/// The line under the question: `not_shown` of the question's `images` images are not in the
+/// filmstrip under the map (ADR 0018 B-Q19, T662). `None` when all of them are.
+pub fn delete_not_in_strip_text(not_shown: usize, images: usize) -> Option<String> {
+    if not_shown == 0 {
+        None
+    } else if images == 1 {
+        Some("The image is not shown in the filmstrip.".to_owned())
+    } else if not_shown >= images {
+        Some(format!(
+            "None of the {images} images is shown in the filmstrip."
+        ))
+    } else if not_shown == 1 {
+        Some(format!(
+            "1 of the {images} images is not shown in the filmstrip."
+        ))
+    } else {
+        Some(format!(
+            "{not_shown} of the {images} images are not shown in the filmstrip."
+        ))
+    }
+}
+
 /// The entire delete is refused when it exceeds one drive's capacity (K-Q175).
 pub fn delete_too_large_text(bytes: u64, capacity: u64, drive: &std::path::Path) -> String {
     let size = format_bytes(bytes);
@@ -226,6 +248,41 @@ mod tests {
             "Move 0 images (0 files, 0 B) to the Recycle Bin? You can restore them from the \
              Recycle Bin in Windows."
         );
+    }
+
+    #[test]
+    fn the_images_not_in_the_filmstrip_have_four_templates_and_none_for_zero() {
+        for (not_shown, images, text) in [
+            (0, 1, None),
+            (0, 5, None),
+            (1, 1, Some("The image is not shown in the filmstrip.")),
+            (
+                1,
+                5,
+                Some("1 of the 5 images is not shown in the filmstrip."),
+            ),
+            (
+                3,
+                5,
+                Some("3 of the 5 images are not shown in the filmstrip."),
+            ),
+            (
+                5,
+                5,
+                Some("None of the 5 images is shown in the filmstrip."),
+            ),
+            (
+                2,
+                2,
+                Some("None of the 2 images is shown in the filmstrip."),
+            ),
+        ] {
+            assert_eq!(
+                delete_not_in_strip_text(not_shown, images).as_deref(),
+                text,
+                "{not_shown} of {images}"
+            );
+        }
     }
 
     #[test]

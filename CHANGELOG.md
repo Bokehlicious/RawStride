@@ -32,6 +32,19 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   you release, without a question; Esc cancels the drag, and Ctrl+Z moves the folder back.
 - An "×" at the right end of the preview's top line closes the preview with the mouse, as G does;
   its tooltip names the key.
+- A second box under the map, "Show only images in the map area": the filmstrip holds only the
+  images whose place is seen on the map, and follows when you drag, zoom or resize it. Ticking it
+  unticks "Show only images without a position". Marked images and the current image stay so when
+  they leave the area.
+
+### Changed
+
+- A right-click on a pin or a circle on the map no longer changes the marking when other images are
+  marked: a short menu offers Set Position for Marked, which gives the marked images the pin's
+  place, and Mark Images Here. With no image marked, the current image counts as the marked one,
+  also in the menu off a pin.
+- Delete in the Map view says in its question how many of the images are not shown in the filmstrip
+  under the map, when one of the boxes there is ticked.
 
 ### Fixed
 

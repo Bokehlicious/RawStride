@@ -171,7 +171,7 @@ pub use deletes::{
 };
 pub use deletes_text::{
     delete_button_text, delete_cancel_text, delete_confirm_text, delete_failed_text,
-    delete_partly_failed_text, delete_partners_text, delete_refused_text,
+    delete_not_in_strip_text, delete_partly_failed_text, delete_partners_text, delete_refused_text,
     delete_rejected_confirm_text, delete_running_text, delete_title_text, delete_too_large_text,
     delete_while_moving_text, deleted_text, deletes_failed_text, no_rejected_in_tab_text,
     no_rejected_text, partner_not_rejected_text, ratings_not_ready_text,
@@ -287,16 +287,17 @@ pub use loupe_text::{
 pub use map_clusters::{BuiltClusters, MapClusters};
 pub use map_state::{
     FIT_MARGIN, FIT_MAX_ZOOM, KeptView, MapImages, MapPin, PinAfterWrite, TabMap, cluster_files,
-    fitted_view, has_other_position, images_without_position, map_images, position_mark,
-    shown_view, splitting_zoom, strip_list, view_showing,
+    fitted_view, has_other_position, images_without_position, in_map_area, is_at_place, map_images,
+    position_mark, same_place, shown_view, splitting_zoom, strip_list, view_showing,
 };
 pub use map_text::{
     COPYRIGHT_PAGE_ADDRESS, MapSwitch, copyright_page_hover, has_position_text, map_switch_text,
-    map_tiles_failed_text, no_position_text, no_positions_text, only_without_text,
-    others_have_position_text, position_counts_text, reading_positions_text, replace_button_text,
-    replace_position_question, set_position_button_text, set_position_for_marked_text,
-    set_position_question, show_all_places_hover, show_all_places_text, write_running_text,
-    zoom_in_hover, zoom_in_text, zoom_out_hover, zoom_out_text,
+    map_tiles_failed_text, mark_images_here_text, no_images_in_area_text, no_position_text,
+    no_positions_text, only_in_area_text, only_without_text, others_have_position_text,
+    position_counts_text, reading_positions_text, replace_button_text, replace_position_question,
+    set_position_button_text, set_position_for_marked_text, set_position_question,
+    show_all_places_hover, show_all_places_text, write_running_text, zoom_in_hover, zoom_in_text,
+    zoom_out_hover, zoom_out_text,
 };
 pub use map_tiles::{
     Clock, Fetch, MakeFetch, MapTiles, TileAnswer, TileImage, TileStatus, TileUse, map_tile_folder,

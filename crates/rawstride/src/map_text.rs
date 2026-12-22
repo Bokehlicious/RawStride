@@ -45,6 +45,17 @@ pub fn only_without_text() -> &'static str {
     "Show only images without a position"
 }
 
+/// The check box that leaves only the images seen on the map in its filmstrip (ADR 0028 L3-Q19,
+/// T661).
+pub fn only_in_area_text() -> &'static str {
+    "Show only images in the map area"
+}
+
+/// In the filmstrip's place while that box is ticked and no image is seen on the map (L3-Q19).
+pub fn no_images_in_area_text() -> &'static str {
+    "No images in the map area"
+}
+
 pub fn position_counts_text(with: usize, without: usize) -> String {
     format!("{with} with a position · {without} without")
 }
@@ -75,10 +86,16 @@ pub fn map_tiles_failed_text() -> &'static str {
     "Map tiles could not be fetched"
 }
 
-/// The item of the map's right-click menu that gives the right-clicked place to the marked
-/// images (ADR 0028 L5-Q4).
+/// The item of the map's right-click menus that gives the right-clicked place to the marked
+/// images, or to the current one when none is marked (ADR 0028 L5-Q4, T660).
 pub fn set_position_for_marked_text() -> &'static str {
     "Set Position for Marked"
+}
+
+/// The item of the map's short right-click menu that marks the images of the right-clicked pin
+/// or cluster (ADR 0028 L5-Q4, T660).
+pub fn mark_images_here_text() -> &'static str {
+    "Mark Images Here"
 }
 
 /// The question before the position of `n` images is set (L5-Q3).
@@ -138,6 +155,12 @@ mod tests {
     }
 
     #[test]
+    fn the_map_areas_check_box_and_empty_filmstrip_have_their_english_texts() {
+        assert_eq!(only_in_area_text(), "Show only images in the map area");
+        assert_eq!(no_images_in_area_text(), "No images in the map area");
+    }
+
+    #[test]
     fn map_status_texts_show_positions_counts_and_progress() {
         assert_eq!(no_positions_text(), "No images with a position");
         assert_eq!(
@@ -155,6 +178,7 @@ mod tests {
     #[test]
     fn set_position_for_marked_has_its_english_menu_item_questions_and_buttons() {
         assert_eq!(set_position_for_marked_text(), "Set Position for Marked");
+        assert_eq!(mark_images_here_text(), "Mark Images Here");
         assert_eq!(set_position_question(1), "Set the position of 1 image?");
         assert_eq!(set_position_question(3), "Set the position of 3 images?");
         assert_eq!(

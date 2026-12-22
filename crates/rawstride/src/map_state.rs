@@ -22,6 +22,11 @@ pub struct TabMap {
     pub view: Option<KeptView>,
     /// "Show only images without a position" (§4.6 point 2).
     pub only_without: bool,
+    /// "Show only images in the map area" (L3-Q19, T661); never together with `only_without`.
+    pub only_in_area: bool,
+    /// The view this tab's map was drawn with last, whose rectangle is the map area; `None` until
+    /// the map has been drawn for the tab's folder.
+    pub area: Option<MapView>,
     /// The current image when this tab's map was last drawn.
     pub followed: Option<PathBuf>,
     /// An image with a known position chosen by navigation since the last map frame.
@@ -90,6 +95,30 @@ pub fn has_other_position(known: ImagePosition, latitude: f64, longitude: f64) -
     }
 }
 
+/// Whether an image whose position the map knows as `known` is already at `latitude`,
+/// `longitude` (ADR 0028 L5-Q4, T660): a known position that is not another one
+/// (`has_other_position`).
+pub fn is_at_place(known: ImagePosition, latitude: f64, longitude: f64) -> bool {
+    matches!(known, ImagePosition::At { .. }) && !has_other_position(known, latitude, longitude)
+}
+
+/// The latitude and longitude of the first of `positions`, those of a pin's or a cluster's images
+/// in display order, when every one of them is at that place (`is_at_place`); `None` otherwise,
+/// also with a position not known or no image (ADR 0028 L5-Q4, T660).
+pub fn same_place(positions: impl IntoIterator<Item = ImagePosition>) -> Option<(f64, f64)> {
+    let mut positions = positions.into_iter();
+    let ImagePosition::At {
+        latitude,
+        longitude,
+    } = positions.next()?
+    else {
+        return None;
+    };
+    positions
+        .all(|known| is_at_place(known, latitude, longitude))
+        .then_some((latitude, longitude))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapPin {
     pub file: usize,
@@ -149,7 +178,8 @@ impl Tab {
         position
     }
 
-    fn image_position_at(&self, index: usize, path: &Path) -> ImagePosition {
+    /// `image_position` of the file `index`, whose path is `path`, without a search for its index.
+    pub fn image_position_at(&self, index: usize, path: &Path) -> ImagePosition {
         let position = self.filter_values.position(path);
         if position == ImagePosition::Unknown {
             self.files
@@ -238,9 +268,27 @@ pub fn images_without_position(tab: &Tab) -> Vec<usize> {
         .collect()
 }
 
+/// Whether `point` is seen on the map drawn with `view` (ADR 0028 L3-Q5, L3-Q19): within its
+/// rectangle, the edges included.
+pub fn in_map_area(view: &MapView, point: WorldPoint) -> bool {
+    let [x, y] = view.to_screen(point);
+    (0.0..=view.width).contains(&x) && (0.0..=view.height).contains(&y)
+}
+
+/// The images of the map's filmstrip, in the shown order: all the tab's shown images, or those
+/// that its ticked check box leaves. Until the map has been drawn no image is outside its area.
 pub fn strip_list(tab: &Tab) -> Vec<usize> {
     if tab.map.only_without {
         images_without_position(tab)
+    } else if tab.map.only_in_area
+        && let Some(area) = tab.map.area
+    {
+        visible_positions(tab)
+            .filter_map(|(index, position)| {
+                matches!(position, Position::Pin(point) if in_map_area(&area, point))
+                    .then_some(index)
+            })
+            .collect()
     } else {
         tab.visible.clone()
     }
@@ -472,6 +520,40 @@ mod tests {
     }
 
     #[test]
+    fn a_pins_images_share_the_first_ones_place_within_the_tolerance_only() {
+        let at = |latitude, longitude| ImagePosition::At {
+            latitude,
+            longitude,
+        };
+        let first = at(20.0, 40.0);
+        assert_eq!(same_place([]), None);
+        assert_eq!(same_place([first]), Some((20.0, 40.0)));
+        // The first image's own position, not a mean.
+        let near = [first, at(20.00009, 40.0), at(20.0, 39.99991)];
+        assert_eq!(same_place(near), Some((20.0, 40.0)));
+        // Outside in latitude only, and in longitude only.
+        assert_eq!(same_place([first, first, at(20.0002, 40.0)]), None);
+        assert_eq!(same_place([first, first, at(20.0, 39.9998)]), None);
+        // Measured from the first: the outer two are too far apart when one of them is first.
+        let (low, high) = (at(19.99992, 40.0), at(20.00008, 40.0));
+        assert_eq!(same_place([first, low, high]), Some((20.0, 40.0)));
+        assert_eq!(same_place([low, first, high]), None);
+        for not_known in [
+            ImagePosition::None,
+            ImagePosition::Unknown,
+            ImagePosition::Unreadable,
+        ] {
+            assert_eq!(same_place([not_known]), None);
+            assert_eq!(same_place([not_known, first]), None);
+            assert_eq!(same_place([first, not_known]), None);
+            assert!(!is_at_place(not_known, 20.0, 40.0));
+        }
+        assert!(is_at_place(at(20.00009, 39.99991), 20.0, 40.0));
+        assert!(!is_at_place(at(20.0002, 40.0), 20.0, 40.0));
+        assert!(!is_at_place(at(20.0, 39.9998), 20.0, 40.0));
+    }
+
+    #[test]
     fn a_click_on_clusters_from_an_earlier_list_does_nothing() {
         let mut tabs = Tabs::default();
         tabs.open_in_active("photos".into(), vec!["a.jpg".into(), "b.jpg".into()], 0)
@@ -569,6 +651,77 @@ mod tests {
         assert_eq!(indexes.len(), images.without);
         assert_eq!(strip_list(tab), indexes);
         tab.map.only_without = false;
+        assert_eq!(strip_list(tab), tab.visible);
+    }
+
+    #[test]
+    fn a_point_on_the_edge_is_in_the_map_area_and_one_just_outside_is_not() {
+        // 1024 points of world at zoom 2: the area is 0.375–0.625 by 0.4375–0.5625.
+        let mut view = MapView::new(256.0, 128.0, SOURCE_A_MAX_ZOOM).unwrap();
+        view.zoom = 2.0;
+        let step = 1.0 / 1024.0;
+        for (x, y) in [
+            (0.5, 0.5),
+            (0.375, 0.5),
+            (0.625, 0.5),
+            (0.5, 0.4375),
+            (0.5, 0.5625),
+            (0.375, 0.4375),
+            (0.625, 0.5625),
+        ] {
+            assert!(in_map_area(&view, point(x, y)), "{x}, {y}");
+        }
+        for (x, y) in [
+            (0.375 - step, 0.5),
+            (0.625 + step, 0.5),
+            (0.5, 0.4375 - step),
+            (0.5, 0.5625 + step),
+        ] {
+            assert!(!in_map_area(&view, point(x, y)), "{x}, {y}");
+        }
+    }
+
+    #[test]
+    fn the_strip_lists_only_the_images_in_the_last_drawn_map_area() {
+        let files: Vec<PathBuf> = (0..7).map(|index| format!("{index}.jpg").into()).collect();
+        let mut tabs = Tabs::default();
+        tabs.open_in_active("photos".into(), files.clone(), 0)
+            .unwrap();
+        let tab = tabs.active_mut().unwrap();
+        let at = |longitude| ImagePosition::At {
+            latitude: 0.0,
+            longitude,
+        };
+        let positions = [
+            at(-45.0),
+            at(45.0),
+            at(-46.0),
+            at(46.0),
+            ImagePosition::None,
+            ImagePosition::Unreadable,
+            ImagePosition::Unknown,
+        ];
+        for (path, position) in files.iter().zip(positions) {
+            let values = ImageValues::new(&path.display().to_string());
+            tab.filter_values.record_known(path, values);
+            tab.filter_values.set_known_position(path, position);
+        }
+        tab.map.only_in_area = true;
+        assert_eq!(strip_list(tab), tab.visible, "the map is not drawn yet");
+
+        let mut view = MapView::new(256.0, 128.0, SOURCE_A_MAX_ZOOM).unwrap();
+        view.zoom = 2.0;
+        let change = tab.change_value();
+        tab.map.area = Some(view);
+        assert_eq!(strip_list(tab), [0, 1]);
+        assert_eq!(tab.change_value(), change, "the pins are not built again");
+        // An image that gets a position in the area comes in, and one that loses it leaves.
+        tab.filter_values.set_known_position(&files[6], at(10.0));
+        tab.filter_values
+            .set_known_position(&files[0], ImagePosition::None);
+        assert_eq!(strip_list(tab), [1, 6]);
+
+        tab.map.only_in_area = false;
         assert_eq!(strip_list(tab), tab.visible);
     }
 

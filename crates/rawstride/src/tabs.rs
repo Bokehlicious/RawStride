@@ -146,8 +146,8 @@ impl Tab {
 
     /// `open` on `new_folder` with `files`, for a tab on `folder` that was renamed or moved
     /// (`Tabs::follow_folder_move`), keeping the marking, the anchor, the current image, both
-    /// filters, the view mode and whether the map is shown with its "only without a position"
-    /// option (as F5 does): the images by their part under the folder. On an error the tab is
+    /// filters, the view mode and whether the map is shown with its filmstrip's check boxes (as
+    /// F5 does): the images by their part under the folder. On an error the tab is
     /// unchanged.
     fn reopen_moved(
         &mut self,
@@ -171,9 +171,10 @@ impl Tab {
         let filter = self.filter;
         let meta_filter = std::mem::take(&mut self.meta_filter);
         let mode = self.mode;
-        // A reload like F5 keeps the map shown and its option; the map's other fields hold the
-        // old paths and are reset by `open`.
+        // A reload like F5 keeps the map shown and its options; the map's other fields hold the
+        // old paths and are reset by `open`, as is the area it was drawn with.
         let (map_shown, map_only_without) = (self.map.shown, self.map.only_without);
+        let map_only_in_area = self.map.only_in_area;
 
         if let Err(error) = self.open(new_folder.clone(), files, 0) {
             self.meta_filter = meta_filter;
@@ -201,6 +202,7 @@ impl Tab {
         self.mode = mode;
         self.map.shown = map_shown;
         self.map.only_without = map_only_without;
+        self.map.only_in_area = map_only_in_area;
         // The ratings and metadata of the new paths are read again.
         self.refilter(false, &|_| None, None);
         Ok(())
@@ -4072,6 +4074,33 @@ mod tests {
         // The parent's tab and the tab beside are left.
         assert_eq!(tabs.tabs()[1], parent_before);
         assert_eq!(tabs.tabs()[2], beside_before);
+    }
+
+    #[test]
+    fn a_moved_folders_tab_keeps_the_map_area_check_box_but_not_the_area() {
+        let root = std::env::current_dir().unwrap().join("t661-tabs");
+        let old = root.join("Summer");
+        let new = root.join("Autumn");
+        let mut tabs = Tabs::default();
+        tabs.open_new(old.clone(), in_folder(&old, &["a.arw", "b.arw"]), 1)
+            .unwrap();
+        let tab = tabs.active_mut().unwrap();
+        tab.map.shown = true;
+        tab.map.only_in_area = true;
+        tab.map.area = rawstride_map::MapView::new(256.0, 128.0, 12.0);
+        assert!(tab.map.area.is_some());
+
+        let moved = tabs.follow_folder_move(&old, &new, &|folder| {
+            (folder == new).then(|| in_folder(&new, &["a.arw", "b.arw"]))
+        });
+        assert_eq!(moved.reopened, 1);
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab.folder.as_deref(), Some(new.as_path()));
+        assert!(tab.map.shown);
+        assert!(tab.map.only_in_area);
+        assert!(!tab.map.only_without);
+        assert_eq!(tab.map.area, None);
+        assert_eq!(crate::map_state::strip_list(tab), [0, 1]);
     }
 
     #[test]
