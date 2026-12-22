@@ -182,7 +182,10 @@ pub fn scan(source: &Path) -> io::Result<Vec<Shot>> {
         });
     }
     // Capture order (then folder and name): this is the order of the running number.
-    shots.sort_by(|a, b| (a.time, &a.files[0].path).cmp(&(b.time, &b.files[0].path)));
+    shots.sort_by(|a, b| {
+        let (first_a, first_b) = (a.files.first(), b.files.first());
+        (a.time, first_a.map(|file| &file.path)).cmp(&(b.time, first_b.map(|file| &file.path)))
+    });
     Ok(shots)
 }
 
@@ -533,6 +536,12 @@ fn part_path(target: &Path) -> PathBuf {
     target.with_file_name(name)
 }
 
+/// The first `n` bytes of `buf`, which a read has just filled.
+fn read_part(buf: &[u8], n: usize) -> io::Result<&[u8]> {
+    buf.get(..n)
+        .ok_or_else(|| io::Error::other("a read returned more bytes than the buffer holds"))
+}
+
 /// Copies `src` to `target` through a temporary file, verifies it and renames it into place.
 /// Returns the number of bytes copied. `Interrupted` means cancelled. The copy gets `modified`,
 /// the card file's modification time, as both its modification time and (on Windows) its
@@ -567,8 +576,9 @@ pub fn copy_verified(
             if n == 0 {
                 break;
             }
-            hasher.write(&buf[..n]);
-            out.write_all(&buf[..n])?;
+            let chunk = read_part(&buf, n)?;
+            hasher.write(chunk);
+            out.write_all(chunk)?;
             total += n as u64;
         }
         out.sync_all()?;
@@ -589,7 +599,7 @@ pub fn copy_verified(
             if n == 0 {
                 break;
             }
-            verify.write(&buf[..n]);
+            verify.write(read_part(&buf, n)?);
             back += n as u64;
         }
         if back != total || verify.finish() != hasher.finish() {

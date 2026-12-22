@@ -262,7 +262,7 @@ pub fn clean_segment(seg: &str) -> String {
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit());
+            && stem.as_bytes().get(3).is_some_and(u8::is_ascii_digit));
     if reserved { format!("_{s}") } else { s }
 }
 
@@ -324,5 +324,18 @@ mod tests {
         assert_eq!(clean_segment("CON"), "_CON");
         assert_eq!(clean_segment("com1.txt"), "_com1.txt");
         assert_eq!(clean_segment("COMPANY"), "COMPANY");
+    }
+
+    #[test]
+    fn only_a_port_name_with_a_digit_is_reserved() {
+        for (segment, cleaned) in [
+            ("COM", "COM"),
+            ("COM1", "_COM1"),
+            ("LPT9", "_LPT9"),
+            ("COMX", "COMX"),
+            ("COM10", "COM10"),
+        ] {
+            assert_eq!(clean_segment(segment), cleaned, "{segment}");
+        }
     }
 }
