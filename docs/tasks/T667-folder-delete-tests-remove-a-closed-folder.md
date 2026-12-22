@@ -1,4 +1,4 @@
-# T667. The folder delete's tests remove a folder nothing has open — Open
+# T667. The folder delete's tests remove a folder nothing has open — Ready for review
 
 - **Why:** two tests of T649 (`crates/rawstride/src/main.rs`) have each failed once and passed in an
   unchanged run, both with "The process cannot access the file because it is being used by another
@@ -60,3 +60,4 @@
 |---|---|---|
 | 2026-12-22 | Blocked | Added (the owner's yes 2026-12-22, after the failed CI run). Waits for its cold read |
 | 2026-12-22 | Open | Cold read (a fresh agent; the reviewer checked its main findings in the code). The program is safe: one worker thread does the delete after the earlier reads, and a file still open gives a refusal. Written in: a third test with the same fault; where the wait goes and that it draws no frame; the two known cases that are not a reason to stop; one helper that tries again and fails with the last error. Nothing needed the owner |
+| 2026-12-22 | Ready for review | The cause is confirmed in the code; no other way for the program to have a file open was found. `wait_for_ratings` (the worker's answers only, no frame) in the catalog tests' `window` and before the removal in `closing_after_the_request_…`; `remove_or_fail` (tries again; fails with the folder and the last error) in both `gone` helpers and the four removals made directly after a delete was sent. In `after_gone_the_preview_…` the read stays on its way. No test added, no check changed. Run on Linux: `cargo fmt --all --check`, `git diff --check`, and a clippy type-check of the Windows code with its tests, all without errors. **Not run:** `check.ps1` and the tests, which need Windows, so 0 test runs; the repeated runs are left to the review |

@@ -38878,6 +38878,47 @@ mod tests {
                 }
             }
 
+            /// Waits until the metadata worker has answered the read of `folder`'s ratings, so that
+            /// it has none of its images open. Draws no frame, which could start other work. Call it
+            /// before a later load can make the program forget the read.
+            pub(super) fn wait_for_ratings(loupe: &mut Loupe, folder: &Path) {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !loupe.metadata.ratings_ready() {
+                    let failures = loupe.metadata.poll(&mut loupe.metadata_worker);
+                    assert!(
+                        failures.is_empty(),
+                        "waiting for the ratings of {}: {failures:?}",
+                        folder.display()
+                    );
+                    assert!(
+                        Instant::now() < deadline,
+                        "waiting for the ratings of {}: not answered, {}",
+                        folder.display(),
+                        state(loupe)
+                    );
+                    std::thread::yield_now();
+                }
+            }
+
+            /// Removes `folder` in the delete's place. A file in it can still be open for a moment, in
+            /// a read that the test left on its way or in another program, so a removal that fails is
+            /// tried again; no answer is taken in between the tries. The time limit only stops a
+            /// removal that would never end.
+            pub(super) fn remove_or_fail(folder: &Path) {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while let Err(error) = std::fs::remove_dir_all(folder) {
+                    if matches!(folder.try_exists(), Ok(false)) {
+                        return;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "waiting for the removal of {}: {error}",
+                        folder.display()
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+
             pub(super) fn find(
                 ctx: &egui::Context,
                 loupe: &mut Loupe,
@@ -39026,7 +39067,7 @@ mod tests {
 
                 /// The folder's removal by the test and the answer "gone".
                 fn gone(&mut self) {
-                    std::fs::remove_dir_all(&self.folder).unwrap();
+                    remove_or_fail(&self.folder);
                     self.answer(Ok(Outcome::Gone));
                     self.wait("the delete to end", |l| l.folder_delete.is_none());
                     let folder = self.folder.clone();
@@ -39695,7 +39736,7 @@ mod tests {
                 let mut s = Sheet::new("delete-stopped");
                 s.loupe.library.favourites.add(s.folder.clone());
                 s.sent();
-                std::fs::remove_dir_all(&s.folder).unwrap();
+                remove_or_fail(&s.folder);
                 s.loupe.metadata.stop_worker_for_test();
                 s.loupe.advance_folder_delete(&s.ctx);
                 assert!(s.loupe.folder_delete.is_none());
@@ -39787,7 +39828,7 @@ mod tests {
                 ];
                 s.click("Delete");
                 s.wait("the request", |l| phase(l) == Some(FolderDeletePhase::Sent));
-                std::fs::remove_dir_all(&day).unwrap();
+                remove_or_fail(&day);
                 std::fs::remove_file(s.folder.join("a.jpg")).unwrap();
                 let outcome = Outcome::StillThere {
                     reason: failed(),
@@ -39974,7 +40015,9 @@ mod tests {
                         assert_eq!(s.status(), rawstride::delete_folder_closing_text(&s.folder));
                         assert_eq!(phase(&s.loupe), Some(FolderDeletePhase::Sent));
                         if gone {
-                            std::fs::remove_dir_all(&s.folder).unwrap();
+                            // "Still there" has loaded the tab again.
+                            wait_for_ratings(&mut s.loupe, &s.folder);
+                            remove_or_fail(&s.folder);
                         }
                         s.answer(result);
                         let mut commands = Vec::new();
@@ -40011,7 +40054,7 @@ mod tests {
                 s.loupe.library.favourites.add(s.folder.clone());
                 s.sent();
                 assert!(close(&s.ctx, &mut s.loupe).contains(&ViewportCommand::CancelClose));
-                std::fs::remove_dir_all(&s.folder).unwrap();
+                remove_or_fail(&s.folder);
                 s.answer(Ok(Outcome::Gone));
                 let mut commands = Vec::new();
                 for _ in 0..3 {
@@ -50039,7 +50082,8 @@ mod tests {
                 /// The catalog's part of "Delete Folder…" (ADR 0035 §2.10, T649 points 4 and 7).
                 mod delete_folder {
                     use super::super::super::delete_folder::{
-                        asked, click_label, find, frame, hold_looks, key, phase, sent, wait,
+                        asked, click_label, find, frame, hold_looks, key, phase, remove_or_fail,
+                        sent, wait, wait_for_ratings,
                     };
                     use super::*;
                     use crate::FolderDeletePhase;
@@ -50066,6 +50110,7 @@ mod tests {
                             .open_in_active(folder.clone(), vec![folder.join("image.jpg")], 0)
                             .unwrap();
                         w.loupe.load_active_tab();
+                        wait_for_ratings(&mut w.loupe, &folder);
                         Some((w, folder))
                     }
 
@@ -50082,7 +50127,7 @@ mod tests {
                     }
 
                     fn gone(w: &mut Window, folder: &Path) {
-                        std::fs::remove_dir_all(folder).unwrap();
+                        remove_or_fail(folder);
                         w.loupe
                             .metadata
                             .answer_folder_delete(folder, Ok(Outcome::Gone));
