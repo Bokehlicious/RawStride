@@ -307,16 +307,6 @@ result.
 New ways of working are tried on one task or chain before they become a rule in `README.md` or
 §1–§11. Each says where it is tried and when it is judged; §3 lists them.
 
-- **Issues for outside contributors** (2026-12-05, after pull requests #7, #8 and #11), tried on the
-  reviews from now on. Judged after ten more such issues or on 2027-01-31, whichever is first: if
-  contributors take them and they rarely need rewriting, they move to §9 and §11; otherwise struck.
-  1. A review leftover that is small, not urgent, and needs no camera files, no knowledge of
-     photography, no owner decision, ADR, hand check or change in `tools/` becomes a GitHub issue
-     marked `good first issue`, not a line in `known-limits.md`, and is listed under "Reserved for
-     outside contributors" in `backlog.md`.
-  2. Two or three such issues are kept open; when one is solved, the reviewer proposes the next to
-     the owner (more grow stale against the code). Each text is shown to the owner before it is
-     published.
 - **A walkthrough before the questions** (2026-12-13), tried on ADR 0028 L3–L7. Before a step's
   questions are written, the reviewer writes in Swedish, without technical terms, how a working day
   looks when the step is done, compared with the ADR's sketches; the owner approves it as the
