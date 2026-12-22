@@ -41,6 +41,18 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
    The tests use the real Recycle Bin, so they are `#[ignore]` (ADR 0018 B-Q15) and run by hand.
    Protects the files: only folders the test made itself, never a path from the user. A result that
    breaks FO-Q40 or FO-Q42 goes to the owner before task 2 is written.
+   **T645 showed (2026-12-22, Windows 11 10.0.26300, one run per case; its log has the details):**
+   - the folder went whole, or nothing in it went, in every trial; the order "check first, then one
+     call" stands, and a partial delete is still handled, since one run each proves no rule;
+   - an open file, a watched subfolder and a program's working folder each stop the call, with
+     nothing gone. All three are found beforehand: each file opened for reading and each subfolder
+     for listing, without sharing, one handle at a time, closed before the call;
+   - a junction goes as a link, its target untouched; hidden and read-only files go along without a
+     question and come back with "Restore"; no window was seen;
+   - a path of 260 units or more inside the folder went into the bin with its contents. FO-Q42 still
+     refuses it; restoring one was not tried;
+   - not answered: what `FOF_WANTNUKEWARNING` does when Windows would delete for good. Task 2 does
+     not rely on it: its own checks are what keeps a delete from being permanent.
 2. **The folder's contents, the checks and the delete** (`rawstride-metadata`: `recycle.rs` or a
    module beside it, `worker.rs`). The user notices nothing yet. Two parts:
    - *The look before the question:* the number of images, other files and subfolders, the total

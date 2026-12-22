@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T645](T645-folder-to-recycle-bin-trial.md) | How Windows sends a whole folder to the Recycle Bin: a trial (ADR 0035 FO5) | Open |
 
 ## Writing a task (owner and reviewer)
 

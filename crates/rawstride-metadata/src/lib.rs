@@ -37,6 +37,8 @@ pub mod properties;
 pub mod read;
 pub mod reconcile;
 pub mod recycle;
+#[cfg(all(test, windows))]
+mod recycle_folder;
 pub mod relocate;
 pub mod safe_write;
 pub mod template;
