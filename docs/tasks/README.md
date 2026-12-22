@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T648](T648-what-follows-a-deleted-folder.md) | What follows a deleted folder, and its texts, in plain Rust (ADR 0035 FO5) | Open |
 
 ## Writing a task (owner and reviewer)
 

@@ -42,6 +42,7 @@ mod folder_change;
 mod folder_change_text;
 mod folder_choice;
 mod folder_choice_text;
+mod folder_delete_text;
 mod folder_drag;
 mod folder_drag_text;
 mod grid;
@@ -223,6 +224,16 @@ pub use folder_choice::{FolderTarget, folder_targets};
 #[cfg(windows)]
 pub use folder_choice_text::folder_target_reason;
 pub use folder_choice_text::{FolderChoiceText, move_folder_text};
+pub use folder_delete_text::{
+    delete_folder_catalog_wait_text, delete_folder_changed_text, delete_folder_closing_text,
+    delete_folder_counting_text, delete_folder_import_running_text, delete_folder_links_text,
+    delete_folder_menu_text, delete_folder_names_text, delete_folder_path_text,
+    delete_folder_running_text, delete_folder_title_text, import_folder_deleting_text,
+};
+#[cfg(windows)]
+pub use folder_delete_text::{
+    delete_folder_question_text, delete_folder_refused_text, delete_folder_result_text,
+};
 pub use folder_drag::{DragButton, DragFrame, DragRow, FolderDrag, FolderDragEvent};
 pub use grid::{
     DEFAULT_THUMBNAIL_SIZE, GridKeyAction, LoupeKeyAction, MAX_THUMBNAIL_SIZE, MIN_THUMBNAIL_SIZE,
@@ -367,8 +378,8 @@ pub use tab_files::{
     CatalogEntry, CatalogFolder, CatalogIdentity, FileList, TabFiles, TooManyFiles,
 };
 pub use tabs::{
-    FolderTabsMoved, LibraryMode, SortFollow, Tab, Tabs, ViewMode, inside_lexically,
-    same_absolute_folder, same_folder,
+    FolderTabsDeleted, FolderTabsMoved, LibraryMode, SortFollow, Tab, Tabs, ViewMode,
+    inside_lexically, same_absolute_folder, same_folder,
 };
 pub use tasks::{
     ClockTime, ImportRow, ImportStep, MAX_ERRORS, PendingWrite, TaskError, Tasks,

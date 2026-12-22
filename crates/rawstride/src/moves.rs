@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use rawstride_metadata::{Moved, Rating};
 
 use crate::deletes::same_path_key;
-use crate::folder_change::{followed_path, part_under};
+use crate::folder_change::{at_or_under, followed_path, part_under};
 
 /// The folder name rejected images are moved to, in the image's own folder (not translated).
 pub const REJECTED_FOLDER: &str = "_rejected";
@@ -326,28 +326,49 @@ impl UndoMoves {
     /// never a folder (T639).
     pub fn forget_deleted(&mut self, deleted: &[PathBuf]) {
         let deleted: HashSet<_> = deleted.iter().map(|file| same_path_key(file)).collect();
-        for step in self.steps.iter_mut().filter_map(|step| match step {
-            UndoStep::Images(images) => Some(images),
-            UndoStep::Folder(_) => None,
-        }) {
-            let mut froms = HashSet::new();
-            step.retain(|entry| {
-                let gone = entry
-                    .moved
-                    .iter()
-                    .any(|moved| deleted.contains(&same_path_key(&moved.to)));
-                if gone {
-                    froms.extend(entry.moved.iter().map(|moved| same_path_key(&moved.from)));
-                }
-                !gone
-            });
-            step.retain(|entry| {
-                !(entry.moved.is_empty() && froms.contains(&same_path_key(&entry.image)))
-            });
-        }
-        self.steps.retain(|step| match step {
-            UndoStep::Images(images) => !images.is_empty(),
-            UndoStep::Folder(_) => true,
+        self.forget(
+            |moved| deleted.contains(&same_path_key(&moved.to)),
+            |_| false,
+        );
+    }
+
+    /// Forgets what a deleted folder makes impossible to undo (ADR 0035 §2.10, FO-Q41;
+    /// `folder_change::at_or_under`). An image leaves its step when one of its files is in
+    /// `folder` now or would go back into it, with the partners that have no move of their own
+    /// (as in `forget_deleted`); a step left empty is dropped. A folder step is dropped when the
+    /// folder it moved is in `folder` now, or would go back into it or to its name. The other
+    /// steps keep their order.
+    pub fn folder_deleted(&mut self, folder: &Path) {
+        self.forget(
+            |moved| at_or_under(&moved.to, folder) || at_or_under(&moved.from, folder),
+            |step| at_or_under(&step.new, folder) || at_or_under(&step.old, folder),
+        );
+    }
+
+    /// Drops every image with a move that `move_gone` names, then a partner's entry with no moves
+    /// of its own whose image is a `Moved::from` of an entry dropped in the same step, the steps
+    /// left empty, and the folder steps that `folder_gone` names.
+    fn forget(
+        &mut self,
+        move_gone: impl Fn(&Moved) -> bool,
+        folder_gone: impl Fn(&FolderStep) -> bool,
+    ) {
+        self.steps.retain_mut(|step| match step {
+            UndoStep::Images(images) => {
+                let mut froms = HashSet::new();
+                images.retain(|entry| {
+                    let gone = entry.moved.iter().any(&move_gone);
+                    if gone {
+                        froms.extend(entry.moved.iter().map(|moved| same_path_key(&moved.from)));
+                    }
+                    !gone
+                });
+                images.retain(|entry| {
+                    !(entry.moved.is_empty() && froms.contains(&same_path_key(&entry.image)))
+                });
+                !images.is_empty()
+            }
+            UndoStep::Folder(step) => !folder_gone(step),
         });
     }
 
@@ -1034,5 +1055,120 @@ mod tests {
             PathBuf::from("D:/x/_rejected/IMG_001.JPG"),
         ]);
         assert!(undo.is_empty());
+    }
+
+    /// The image `name` moved from `from` to `to`, with its sidecar.
+    fn moved_image(from: &Path, to: &Path, name: &str) -> MovedImage {
+        let one = |name: &str| Moved {
+            from: from.join(name),
+            to: to.join(name),
+        };
+        MovedImage {
+            image: from.join(name),
+            moved: vec![one(name), one(&format!("{name}.xmp"))],
+            restore: None,
+        }
+    }
+
+    fn all_steps(undo: &UndoMoves) -> Vec<UndoStep> {
+        undo.steps.iter().cloned().collect()
+    }
+
+    #[test]
+    fn folder_deleted_drops_the_images_in_it_or_going_back_into_it() {
+        let root = std::env::current_dir().unwrap().join("fo5-undo");
+        let sommar = root.join("Sommar");
+        let upper = root.join("SOMMAR");
+        let beside = root.join("Sommar 2");
+        let partner = |folder: &Path| MovedImage {
+            image: folder.join("p.JPG"),
+            moved: Vec::new(),
+            restore: Some(Rating::default()),
+        };
+        // A RAW that moved its JPG along, whose entry has no move of its own.
+        let pair = |folder: &Path| {
+            let to = folder.join("_rejected");
+            let mut raw = moved_image(folder, &to, "p.ARW");
+            raw.moved.push(Moved {
+                from: folder.join("P.jpg"),
+                to: to.join("P.jpg"),
+            });
+            raw
+        };
+        let outside = moved_image(&beside, &beside.join("_rejected"), "a.ARW");
+        let mut undo = UndoMoves::default();
+        // Images inside, in a subfolder in another case, and outside.
+        undo.push(vec![
+            moved_image(&sommar, &sommar.join("_rejected"), "a.ARW"),
+            outside.clone(),
+            moved_image(
+                &upper.join("Dag 1"),
+                &upper.join("Dag 1").join("_picked"),
+                "b.ARW",
+            ),
+        ]);
+        // Every image inside: the step goes.
+        undo.push(vec![moved_image(&sommar, &sommar.join("_picked"), "c.ARW")]);
+        // The file is outside but would go back into the folder, and the other way round.
+        undo.push(vec![
+            moved_image(&sommar, &root.join("Elsewhere"), "d.ARW"),
+            moved_image(&root.join("Elsewhere"), &sommar, "e.ARW"),
+            outside.clone(),
+        ]);
+        // A partner leaves with its RAW; the pair beside stays.
+        undo.push(vec![
+            pair(&sommar),
+            partner(&sommar),
+            pair(&beside),
+            partner(&beside),
+        ]);
+
+        undo.folder_deleted(&sommar);
+        assert_eq!(
+            all_steps(&undo),
+            [
+                UndoStep::Images(vec![outside.clone()]),
+                UndoStep::Images(vec![outside]),
+                UndoStep::Images(vec![pair(&beside), partner(&beside)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn folder_deleted_drops_the_folder_steps_it_makes_impossible() {
+        let root = std::env::current_dir().unwrap().join("fo5-undo");
+        let sommar = root.join("Sommar");
+        let upper = root.join("SOMMAR");
+        let beside = root.join("Sommar 2");
+        let archive = root.join("Archive");
+        let step = |old: &Path, new: &Path| folder_step(old, new, FolderStepKind::Move);
+        let gone = [
+            // It is the deleted folder, or lies in it.
+            step(&root.join("Before"), &upper),
+            step(&archive.join("Dag 1"), &sommar.join("Dag 1")),
+            // It would go back into the deleted folder, or to its name.
+            step(&upper.join("Dag 2"), &archive.join("Dag 2")),
+            step(&sommar, &archive.join("Sommar")),
+        ];
+        let kept = [
+            step(&beside, &archive.join("Sommar 2")),
+            step(&archive.join("Sommar 3"), &beside.join("Sommar")),
+            // The parent of the deleted folder was renamed: it can still be renamed back.
+            step(&root.with_file_name("fo5-before"), &root),
+        ];
+        let image = UndoStep::Images(vec![moved_image(&beside, &archive, "a.ARW")]);
+        let mut undo = UndoMoves::default();
+        undo.push_folder(gone[0].clone());
+        undo.push_folder(kept[0].clone());
+        undo.push_folder(gone[1].clone());
+        undo.push_step(image.clone());
+        undo.push_folder(kept[1].clone());
+        undo.push_folder(gone[2].clone());
+        undo.push_folder(gone[3].clone());
+        undo.push_folder(kept[2].clone());
+
+        undo.folder_deleted(&sommar);
+        let [first, second, third] = kept.map(UndoStep::Folder);
+        assert_eq!(all_steps(&undo), [first, image, second, third]);
     }
 }

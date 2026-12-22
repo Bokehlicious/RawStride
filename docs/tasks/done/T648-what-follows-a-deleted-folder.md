@@ -1,4 +1,4 @@
-# T648. What follows a deleted folder, and its texts, in plain Rust — Open
+# T648. What follows a deleted folder, and its texts, in plain Rust — Done
 
 - **Why:** ADR 0035 step FO5 (§2.10), the fourth task of `docs/tasks/plans/fo5-chain.md`. When a
   folder has gone to the Recycle Bin, nothing RawStride keeps may still point into it. The last task
@@ -80,3 +80,5 @@
 | 2026-12-22 | Blocked | Added (ADR 0035 FO5, chain task 4). Waits for its cold read |
 | 2026-12-22 | Open | Cold read (a fresh agent): nothing stops the task. Written in: images shown as not connected leave too, without today's disk-reading function; the menu item names no folder; a partial delete never says the rest is in the Recycle Bin; a folder still there but empty; a wording for every `DeleteRefusal`; which texts wait for the last task. The question names the folder by its name, as the owner approved in §2.10 |
 | 2026-12-22 | Open | The owner decided: the folder's full path on a line of its own under the question (FO-Q52, ADR 0035 §2.10). Written into point 6 |
+| 2026-12-22 | Ready for review | All six points and their tests: `folder_deleted` in `Tabs`, `FolderList` and `UndoMoves`, and `folder_delete_text.rs`. 22 new tests. `check.ps1` all OK: 5086 passed, 0 failed, 169 ignored. Mode: ordinary. PW_TESTDATA: set. Tested state: HEAD ad203532f1d99e797bdf87f02d7e0f29f84a979e. Tested state: files 563d37d82dcfcfe2b54fb0634351e449d7821a530a6e20af09f488c0a25e8d0b. Tested state: unchanged during the run |
+| 2026-12-22 | Done | Review: approved, nothing sent back. The change was read against every point and test of the task; today's image delete keeps its behaviour, its two parts now shared (`Tab::drop_catalog_files`, `UndoMoves::forget`). The reviewer's `check.ps1` all OK (5086 passed, 0 failed, 169 ignored), same `Tested state` as the row above, no code warnings. Only the named files changed. The owner's decision FO-Q52 is in ADR 0035. Left: nothing. CHANGELOG: none (the user notices nothing yet) |

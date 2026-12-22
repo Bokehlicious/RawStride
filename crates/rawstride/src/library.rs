@@ -601,6 +601,20 @@ impl FolderList {
         true
     }
 
+    /// Removes `folder`, which is gone from the disk, and every folder under it (ADR 0035 §2.10;
+    /// `folder_change::at_or_under`); the others keep their order. The disk is not read. Returns
+    /// whether the list changed.
+    pub fn folder_deleted(&mut self, folder: &Path) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| !at_or_under(&entry.path, folder));
+        if self.entries.len() == before {
+            return false;
+        }
+        self.set_names();
+        true
+    }
+
     /// Looks again whether each folder exists.
     pub fn check_folders(&mut self) {
         for entry in &mut self.entries {
@@ -1281,5 +1295,35 @@ mod tests {
             FolderList::from_paths(&[new.clone(), root.join("Other"), old.clone()], None);
         assert!(favourites.folder_moved(&old, &new));
         assert_eq!(favourites.paths(), [new, root.join("Other")]);
+    }
+
+    #[test]
+    fn a_deleted_folder_leaves_the_favourites_and_recent_folders() {
+        let root = std::env::current_dir().unwrap().join("fo5-library");
+        let sommar = root.join("Sommar");
+        let paths = [
+            root.join("Vinter"),
+            sommar.clone(),
+            root.join("Sommar 2"),
+            root.join("SOMMAR").join("Dag 1"),
+            root.clone(),
+        ];
+        for limit in [None, Some(RECENT_LIMIT)] {
+            let mut list = FolderList::from_paths(&paths, limit);
+            assert!(!list.folder_deleted(&root.join("Höst")));
+            assert_eq!(list.paths(), paths);
+            assert!(list.folder_deleted(&sommar));
+            assert_eq!(
+                list.paths(),
+                [root.join("Vinter"), root.join("Sommar 2"), root.clone()]
+            );
+            let names: Vec<&str> = list
+                .entries()
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect();
+            assert_eq!(names, ["Vinter", "Sommar 2", "fo5-library"]);
+            assert!(!list.folder_deleted(&sommar));
+        }
     }
 }

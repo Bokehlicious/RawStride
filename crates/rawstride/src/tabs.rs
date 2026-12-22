@@ -7,6 +7,7 @@ use rawstride_metadata::Rating;
 
 use crate::catalog_tab::{CatalogFiles, CatalogKind, CatalogSearch, folder_labels};
 use crate::catalog_text::catalog_tab_title_text;
+use crate::catalog_volumes::CatalogPlace;
 use crate::deletes::same_path_key;
 use crate::filter::Filter;
 use crate::filter_values::{ExifSummary, ImagePosition, TabValues};
@@ -421,6 +422,63 @@ impl Tab {
         Ok(Some(FollowMerge { changed, renamed }))
     }
 
+    /// Takes the images `gone` (the tab's own paths) out of a catalog tab: the marking and the
+    /// anchor of the others stay, and a current image that left is followed by the next one, or
+    /// the last when none comes after.
+    fn drop_catalog_files(
+        &mut self,
+        gone: &HashSet<PathBuf>,
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) {
+        let mut next = 0;
+        let positions: Vec<_> = self
+            .files
+            .paths()
+            .map(|file| {
+                (!gone.contains(&file)).then(|| {
+                    let index = next;
+                    next += 1;
+                    index
+                })
+            })
+            .collect();
+        let new_index = |old: usize| positions.get(old).copied().flatten();
+        let mut selection = Selection::default();
+        if let Some(anchor) = self.selection.anchor().and_then(new_index) {
+            selection.click(anchor);
+        }
+        let marked: Vec<_> = (0..self.files.len())
+            .filter(|&index| self.selection.is_marked(index))
+            .filter_map(new_index)
+            .collect();
+        selection.all(&marked);
+        let current = new_index(self.current);
+        let keep = current.filter(|_| self.position().is_some());
+        self.current = current
+            .or_else(|| {
+                positions
+                    .iter()
+                    .skip(self.current.saturating_add(1))
+                    .find_map(|index| *index)
+            })
+            .or_else(|| next.checked_sub(1))
+            .unwrap_or_default();
+
+        self.files.keep(|file| !gone.contains(file));
+        self.unread.retain(|file| self.files.contains(file));
+        self.filter_values.retain(&self.files);
+        self.selection = selection;
+        self.refilter(ratings_ready, rating_of, keep);
+        if let Some(catalog) = &mut self.catalog {
+            catalog.details.retain(|path, _| !gone.contains(path));
+            catalog.written.retain(|path| !gone.contains(path));
+            catalog.links.retain(|path, _| !gone.contains(path));
+            catalog.missing.retain(|path| !gone.contains(path));
+            catalog.labels = folder_labels(&self.files);
+        }
+    }
+
     /// The number of files available to show before filtering.
     pub fn shown_total(&self) -> usize {
         self.files.len().saturating_sub(self.exports_hidden.len())
@@ -494,6 +552,18 @@ pub struct FolderTabsMoved {
     /// The new folders whose tab could not be opened again (no listing, or too many files); those
     /// tabs are left as they were.
     pub failed: Vec<PathBuf>,
+}
+
+/// What `Tabs::folder_deleted` did (ADR 0035 §2.10).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderTabsDeleted {
+    /// The search ids of the catalog tabs that were closed.
+    pub closed: Vec<u64>,
+    /// The search ids of the catalog tabs that lost images and ask the catalog again.
+    pub following: Vec<u64>,
+    /// The shown set's active tab was closed (another tab or an empty one has its place) or lost
+    /// images.
+    pub active: bool,
 }
 
 /// What `Tab::follow_sort` did.
@@ -826,52 +896,7 @@ impl Tabs {
                 }
             }
             if !gone.is_empty() {
-                let mut next = 0;
-                let positions: Vec<_> = tab
-                    .files
-                    .paths()
-                    .map(|file| {
-                        (!gone.contains(&file)).then(|| {
-                            let index = next;
-                            next += 1;
-                            index
-                        })
-                    })
-                    .collect();
-                let new_index = |old: usize| positions.get(old).copied().flatten();
-                let mut selection = Selection::default();
-                if let Some(anchor) = tab.selection.anchor().and_then(new_index) {
-                    selection.click(anchor);
-                }
-                let marked: Vec<_> = (0..tab.files.len())
-                    .filter(|&index| tab.selection.is_marked(index))
-                    .filter_map(new_index)
-                    .collect();
-                selection.all(&marked);
-                let current = new_index(tab.current);
-                let keep = current.filter(|_| tab.position().is_some());
-                tab.current = current
-                    .or_else(|| {
-                        positions
-                            .iter()
-                            .skip(tab.current.saturating_add(1))
-                            .find_map(|index| *index)
-                    })
-                    .or_else(|| next.checked_sub(1))
-                    .unwrap_or_default();
-
-                tab.files.keep(|file| !gone.contains(file));
-                tab.unread.retain(|file| tab.files.contains(file));
-                tab.filter_values.retain(&tab.files);
-                tab.selection = selection;
-                tab.refilter(ratings_ready, rating_of, keep);
-                if let Some(catalog) = &mut tab.catalog {
-                    catalog.details.retain(|path, _| !gone.contains(path));
-                    catalog.written.retain(|path| !gone.contains(path));
-                    catalog.links.retain(|path, _| !gone.contains(path));
-                    catalog.missing.retain(|path| !gone.contains(path));
-                    catalog.labels = folder_labels(&tab.files);
-                }
+                tab.drop_catalog_files(&gone, ratings_ready, rating_of);
                 active_changed |= is_active;
             }
         }
@@ -1067,6 +1092,85 @@ impl Tabs {
             }
         }
         ids
+    }
+
+    /// Makes both sets forget `folder`, which is gone from the disk (ADR 0035 §2.10), without
+    /// reading the disk. `place` is the folder's place in the catalog, read before it went;
+    /// `None` when it has none.
+    ///
+    /// - A folder tab on `folder` or a folder under it (`folder_change::at_or_under`) is closed,
+    ///   and so is a catalog tab opened on a folder at or under `place` (`in_place`). The active
+    ///   tab stays active; when it is closed, the tab that then has its place is active, as after
+    ///   `close_active`. A set that loses its last tab keeps one empty tab.
+    /// - The images in the folder leave the other catalog tabs as deleted images do
+    ///   (`Tab::drop_catalog_files`), also those shown as not connected. Each tab that held one
+    ///   follows again and throws away an answer on its way (`CatalogSearch::follow_after_drop`);
+    ///   the shell throws away the answers it holds for the ids returned.
+    ///
+    /// With a place, a tab's image is found by its place in the catalog alone: its shown path can
+    /// be from before a rename that the tab's next answer brings. Without one, it is found by its
+    /// path, and an image shown as not connected, whose path is no path on a disk, is left.
+    pub fn folder_deleted(
+        &mut self,
+        folder: &Path,
+        place: Option<&CatalogPlace>,
+        ratings_ready: bool,
+        rating_of: &dyn Fn(&Path) -> Option<Rating>,
+    ) -> FolderTabsDeleted {
+        let mut deleted = FolderTabsDeleted::default();
+        let mut closes = |tab: &Tab| {
+            let Some(search) = &tab.catalog else {
+                return tab
+                    .folder
+                    .as_deref()
+                    .is_some_and(|open| at_or_under(open, folder));
+            };
+            let close = match &search.kind {
+                CatalogKind::Folder {
+                    volume_key, folder, ..
+                } => place.is_some_and(|place| in_place(volume_key, folder, place)),
+                _ => false,
+            };
+            if close {
+                deleted.closed.push(search.id);
+            }
+            close
+        };
+        let active_closed = close_tabs(&mut self.tabs, &mut self.active, &mut closes);
+        close_tabs(&mut self.hidden, &mut self.hidden_active, &mut closes);
+        deleted.active = active_closed;
+
+        for (is_active, tab) in self.tabs_all_mut_with_active() {
+            if tab.catalog.is_none() {
+                continue;
+            }
+            let mut folders: HashMap<&Path, bool> = HashMap::new();
+            let gone: HashSet<PathBuf> = (0..tab.files.len())
+                .filter(|&index| {
+                    let Some(shown) = tab.files.folder(index) else {
+                        return false;
+                    };
+                    *folders.entry(shown).or_insert_with(|| {
+                        match (tab.files.catalog_folder(index), place) {
+                            (Some(own), Some(place)) => in_place(&own.volume_key, &own.path, place),
+                            (Some(own), None) if !own.connected => false,
+                            _ => at_or_under(shown, folder),
+                        }
+                    })
+                })
+                .filter_map(|index| tab.files.path(index))
+                .collect();
+            if gone.is_empty() {
+                continue;
+            }
+            tab.drop_catalog_files(&gone, ratings_ready, rating_of);
+            if let Some(search) = &mut tab.catalog {
+                search.follow_after_drop();
+                deleted.following.push(search.id);
+            }
+            deleted.active |= is_active;
+        }
+        deleted
     }
 
     /// Remembers the current image of the active tab.
@@ -1433,6 +1537,50 @@ impl Tabs {
             })
             .collect()
     }
+}
+
+/// Whether the catalog folder `path` of the volume `volume_key` is the folder at `place` or lies
+/// under it: whole parts of the path, without regard to letter case, as `at_or_under` compares
+/// paths on a disk. The root of a disk (an empty `place.path`) is never a deleted folder.
+fn in_place(volume_key: &str, path: &str, place: &CatalogPlace) -> bool {
+    if volume_key != place.volume_key || place.path.is_empty() {
+        return false;
+    }
+    let mut parts = path.split('\\');
+    place.path.split('\\').all(|deleted| {
+        parts
+            .next()
+            .is_some_and(|part| part.to_lowercase() == deleted.to_lowercase())
+    })
+}
+
+/// Closes the tabs of one set that `closes` names, asked once for each in order, and keeps the
+/// active tab active, or gives its place to the tab after it (the last when none is). A set left
+/// without tabs gets one empty tab. Returns whether the active tab was closed.
+fn close_tabs(
+    tabs: &mut Vec<Tab>,
+    active: &mut usize,
+    closes: &mut dyn FnMut(&Tab) -> bool,
+) -> bool {
+    let mut index = 0;
+    let mut closed_before = 0;
+    let mut active_closed = false;
+    tabs.retain(|tab| {
+        let close = closes(tab);
+        if close && index < *active {
+            closed_before += 1;
+        }
+        active_closed |= close && index == *active;
+        index += 1;
+        !close
+    });
+    if tabs.is_empty() {
+        tabs.push(Tab::default());
+    }
+    *active = active
+        .saturating_sub(closed_before)
+        .min(tabs.len().saturating_sub(1));
+    active_closed
 }
 
 /// The one key of a folder after a folder change (`Tabs::folders_after_move`,
@@ -4024,5 +4172,420 @@ mod tests {
             "the tab with a file under the folder follows again"
         );
         assert!(!due(&tabs, ids[1]), "the tab without one is left");
+    }
+
+    // --- a deleted folder (ADR 0035 §2.10, T648) ---
+
+    fn deleted_root() -> PathBuf {
+        std::env::current_dir().unwrap().join("fo5-tabs")
+    }
+
+    fn place(volume_key: &str, path: &str) -> CatalogPlace {
+        CatalogPlace {
+            volume_key: volume_key.into(),
+            label: None,
+            letter: 'D',
+            path: path.into(),
+        }
+    }
+
+    fn forget(tabs: &mut Tabs, folder: &Path, place: Option<&CatalogPlace>) -> FolderTabsDeleted {
+        tabs.folder_deleted(folder, place, true, &|_| None)
+    }
+
+    /// Opens a tab on each folder in the shown set, whose tab is empty before.
+    fn open_folders(tabs: &mut Tabs, folders: &[PathBuf]) {
+        for folder in folders {
+            tabs.open_new(folder.clone(), in_folder(folder, &["a.arw"]), 0)
+                .unwrap();
+        }
+    }
+
+    fn open_kind(tabs: &mut Tabs, kind: CatalogKind, hits: CatalogFiles) -> u64 {
+        tabs.open_catalog(
+            kind,
+            Filter::default(),
+            MetaFilter::default(),
+            SortOrder::default(),
+            hits,
+            (0, 0),
+        )
+        .unwrap();
+        tabs.active_catalog_id().unwrap()
+    }
+
+    fn open_place(tabs: &mut Tabs, volume_key: &str, folder: &str) -> u64 {
+        let kind = CatalogKind::Folder {
+            volume_key: volume_key.into(),
+            folder: folder.into(),
+            name: folder.into(),
+        };
+        open_kind(tabs, kind, CatalogFiles::default())
+    }
+
+    fn open_folder_paths(tabs: &[&Tab]) -> Vec<Option<PathBuf>> {
+        tabs.iter().map(|tab| tab.folder.clone()).collect()
+    }
+
+    fn catalog_ids(tabs: &[&Tab]) -> Vec<u64> {
+        tabs.iter()
+            .filter_map(|tab| Some(tab.catalog.as_ref()?.id))
+            .collect()
+    }
+
+    /// Hits as (connected, volume, folder, name), a connected one shown on drive D.
+    fn placed_hits(rows: &[(bool, &str, &str, &str)]) -> CatalogFiles {
+        let files =
+            catalog_files_at_for_test(rows.iter().map(|&(connected, volume, folder, name)| {
+                let path = if connected {
+                    crate::folder_on_letter('D', folder).join(name)
+                } else {
+                    crate::catalog_tab::offline_image_path(volume, folder, name)
+                };
+                (path, volume, folder, connected, CatalogEntry::default())
+            }));
+        CatalogFiles {
+            files,
+            ..CatalogFiles::default()
+        }
+    }
+
+    fn follow_is_due(tabs: &Tabs, id: u64) -> bool {
+        tabs.catalog_tab_by_id(id)
+            .and_then(|tab| tab.catalog.as_ref())
+            .is_some_and(|search| search.follow_due)
+    }
+
+    #[test]
+    fn folder_tabs_in_a_deleted_folder_are_closed_in_both_sets_and_no_other() {
+        let root = deleted_root();
+        let sommar = root.join("Sommar");
+        let kept = [
+            root.clone(),
+            root.join("Sommar 2"),
+            root.join("Sommar 2").join("Dag 1"),
+            root.join("Vinter"),
+        ];
+        let gone = [sommar.join("Dag 1"), root.join("SOMMAR").join("dag 2")];
+        let mut tabs = Tabs::default();
+        for _ in 0..2 {
+            open_folders(&mut tabs, &kept[..2]);
+            open_folders(&mut tabs, &gone);
+            open_folders(&mut tabs, std::slice::from_ref(&sommar));
+            open_folders(&mut tabs, &kept[2..]);
+            tabs.switch_mode();
+        }
+        assert_eq!(tabs.tabs().len(), 7);
+
+        let deleted = forget(&mut tabs, &sommar, None);
+        assert_eq!(deleted, FolderTabsDeleted::default());
+        let expected: Vec<_> = kept.iter().cloned().map(Some).collect();
+        assert_eq!(
+            open_folder_paths(&tabs.tabs().iter().collect::<Vec<_>>()),
+            expected
+        );
+        assert_eq!(open_folder_paths(&hidden(&tabs)), expected);
+        assert_eq!(tabs.active_index(), 3, "Vinter stays active");
+        tabs.switch_mode();
+        assert_eq!(tabs.active_index(), 3);
+    }
+
+    #[test]
+    fn the_active_tab_stays_or_gives_its_place_to_the_tab_after_it() {
+        let root = deleted_root();
+        let sommar = root.join("Sommar");
+        let folders = [
+            root.join("A"),
+            sommar.clone(),
+            sommar.join("Dag 1"),
+            root.join("B"),
+            sommar.join("Dag 2"),
+        ];
+        // The active tab, whether it closes, and the folder active afterwards.
+        for (active, closed, after) in [
+            (0, false, "A"),
+            (1, true, "B"),
+            (2, true, "B"),
+            (3, false, "B"),
+            (4, true, "B"),
+        ] {
+            let mut tabs = Tabs::default();
+            // The hidden set has the same tabs with another one active.
+            open_folders(&mut tabs, &folders);
+            assert!(tabs.activate(0));
+            tabs.switch_mode();
+            open_folders(&mut tabs, &folders);
+            assert!(tabs.activate(active));
+
+            let deleted = forget(&mut tabs, &sommar, None);
+            assert_eq!(deleted.active, closed, "tab {active}");
+            assert_eq!(tabs.tabs().len(), 2);
+            assert_eq!(tabs.active().unwrap().folder, Some(root.join(after)));
+            tabs.switch_mode();
+            assert_eq!(tabs.active().unwrap().folder, Some(root.join("A")));
+        }
+    }
+
+    #[test]
+    fn a_set_that_loses_its_last_tab_keeps_one_empty_tab() {
+        let sommar = deleted_root().join("Sommar");
+        let mut tabs = Tabs::default();
+        open_folders(&mut tabs, &[sommar.join("Dag 1"), sommar.clone()]);
+        tabs.switch_mode();
+        let id = open_place(&mut tabs, "disk", r"Foto\Sommar");
+
+        let deleted = forget(&mut tabs, &sommar, Some(&place("disk", r"Foto\Sommar")));
+        assert_eq!(
+            deleted,
+            FolderTabsDeleted {
+                closed: vec![id],
+                following: Vec::new(),
+                active: true,
+            }
+        );
+        for _ in 0..2 {
+            assert_eq!(tabs.tabs(), [Tab::default()]);
+            assert_eq!(tabs.active_index(), 0);
+            tabs.switch_mode();
+        }
+
+        // An empty tab is not closed.
+        assert_eq!(
+            forget(&mut tabs, &sommar, None),
+            FolderTabsDeleted::default()
+        );
+    }
+
+    #[test]
+    fn catalog_tabs_opened_in_a_deleted_folder_are_closed_by_its_place() {
+        let sommar = deleted_root().join("Sommar");
+        let mut tabs = Tabs::default();
+        let mut kept = Vec::new();
+        let mut gone = Vec::new();
+        for _ in 0..2 {
+            let mut kept_here = Vec::new();
+            for (volume, folder, closes) in [
+                ("disk", "", false),
+                ("disk", r"Foto\Sommar", true),
+                ("disk", "Foto", false),
+                ("disk", r"foto\SOMMAR\Dag 1", true),
+                ("disk", r"Foto\Sommar 2", false),
+                ("disk", r"Sommar", false),
+                ("disk", r"Annat\Foto\Sommar", false),
+                ("other", r"Foto\Sommar", false),
+            ] {
+                let id = open_place(&mut tabs, volume, folder);
+                if closes { &mut gone } else { &mut kept_here }.push(id);
+            }
+            kept.push(kept_here);
+            tabs.switch_mode();
+        }
+
+        // Without a place in the catalog, and with a disk's root as the place, none is closed.
+        let before = tabs.clone();
+        for place in [None, Some(place("disk", ""))] {
+            assert_eq!(
+                forget(&mut tabs, &sommar, place.as_ref()),
+                FolderTabsDeleted::default()
+            );
+            assert_eq!(tabs, before);
+        }
+
+        let deleted = forget(&mut tabs, &sommar, Some(&place("disk", r"Foto\Sommar")));
+        assert_eq!(
+            deleted,
+            FolderTabsDeleted {
+                closed: gone,
+                following: Vec::new(),
+                active: false,
+            }
+        );
+        assert_eq!(
+            catalog_ids(&tabs.tabs().iter().collect::<Vec<_>>()),
+            kept[0]
+        );
+        assert_eq!(catalog_ids(&hidden(&tabs)), kept[1]);
+    }
+
+    #[test]
+    fn images_in_a_deleted_folder_leave_the_other_catalog_tabs() {
+        let sommar = crate::folder_on_letter('D', r"Foto\Sommar");
+        let rows = [
+            (true, "disk", "Foto", "a"),
+            (true, "disk", r"Foto\Sommar", "b"),
+            (true, "disk", r"Foto\Sommar 2", "c"),
+            (true, "disk", r"foto\SOMMAR\Dag 1", "d"),
+            // Shown as not connected: found by the place, and only on its own disk.
+            (false, "disk", r"Foto\Sommar\Dag 2", "e"),
+            (false, "other", r"Foto\Sommar", "f"),
+            (true, "disk", "Vinter", "g"),
+        ];
+        let mut tabs = Tabs::default();
+        let hidden_id = open_kind(&mut tabs, CatalogKind::LastImport, placed_hits(&rows));
+        tabs.switch_mode();
+        let without = open_kind(&mut tabs, CatalogKind::Undated, placed_hits(&rows[5..]));
+        let above = CatalogKind::Folder {
+            volume_key: "disk".into(),
+            folder: "Foto".into(),
+            name: "Foto".into(),
+        };
+        let above = open_kind(&mut tabs, above, placed_hits(&rows));
+        let all = open_kind(&mut tabs, CatalogKind::AllPhotos, placed_hits(&rows));
+        let tab = tabs.active_mut().unwrap();
+        seed_catalog_hits(tab);
+        // b is current; the marked images are on both sides of it, d leaves too.
+        tab.current = 1;
+        tab.selection.click(0);
+        tab.selection.all(&[0, 1, 3, 6]);
+        let without_before = tabs.catalog_tab_by_id(without).unwrap().clone();
+
+        let deleted = forget(&mut tabs, &sommar, Some(&place("disk", r"Foto\Sommar")));
+        assert_eq!(
+            deleted,
+            FolderTabsDeleted {
+                closed: Vec::new(),
+                following: vec![above, all, hidden_id],
+                active: true,
+            }
+        );
+        for id in [above, all, hidden_id] {
+            let tab = tabs.catalog_tab_by_id(id).unwrap();
+            assert_eq!(tab_names(tab), ["a", "c", "f", "g"]);
+            assert!(follow_is_due(&tabs, id));
+        }
+        let tab = tabs.active().unwrap();
+        assert_eq!(tab.current, 1, "c comes after b");
+        assert_eq!(tab.selection.marked_in(&tab.visible), [0, 3]);
+        assert_eq!(tab.selection.anchor(), Some(0));
+        let search = tab.catalog.as_ref().unwrap();
+        assert_eq!(search.details.len(), 4);
+        assert!(!search.details.contains_key(&sommar.join("b")));
+        assert!(tab.filter_values.values(&sommar.join("b")).is_none());
+
+        assert_eq!(tabs.catalog_tab_by_id(without).unwrap(), &without_before);
+        assert!(!follow_is_due(&tabs, without));
+    }
+
+    #[test]
+    fn the_last_image_is_current_when_none_comes_after_the_deleted_one() {
+        let sommar = crate::folder_on_letter('D', r"Foto\Sommar");
+        let at = place("disk", r"Foto\Sommar");
+        let mut tabs = Tabs::default();
+        open_kind(
+            &mut tabs,
+            CatalogKind::AllPhotos,
+            placed_hits(&[
+                (true, "disk", "Foto", "a"),
+                (true, "disk", "Foto", "b"),
+                (true, "disk", r"Foto\Sommar", "c"),
+                (true, "disk", r"Foto\Sommar", "d"),
+            ]),
+        );
+        tabs.set_current(2);
+        assert!(forget(&mut tabs, &sommar, Some(&at)).active);
+        let tab = tabs.active().unwrap();
+        assert_eq!(
+            (tab_names(tab), tab.current),
+            (vec!["a".into(), "b".into()], 1)
+        );
+
+        // A current image that stays is still current.
+        tabs.set_current(0);
+        let vinter = open_kind(
+            &mut tabs,
+            CatalogKind::AllPhotos,
+            placed_hits(&[
+                (true, "disk", r"Foto\Sommar", "c"),
+                (true, "disk", "Vinter", "e"),
+                (true, "disk", "Vinter", "f"),
+            ]),
+        );
+        tabs.set_current(2);
+        assert_eq!(forget(&mut tabs, &sommar, Some(&at)).following, [vinter]);
+        let tab = tabs.active().unwrap();
+        assert_eq!(
+            (tab_names(tab), tab.current),
+            (vec!["e".into(), "f".into()], 1)
+        );
+
+        // A tab left without images stays, empty.
+        let only = open_kind(
+            &mut tabs,
+            CatalogKind::AllPhotos,
+            placed_hits(&[(true, "disk", r"Foto\Sommar", "c")]),
+        );
+        assert_eq!(forget(&mut tabs, &sommar, Some(&at)).following, [only]);
+        let tab = tabs.catalog_tab_by_id(only).unwrap();
+        assert_eq!((tab.files.len(), tab.current), (0, 0));
+    }
+
+    #[test]
+    fn without_a_place_a_connected_image_is_found_by_its_path() {
+        let sommar = crate::folder_on_letter('D', r"Foto\Sommar");
+        let mut tabs = Tabs::default();
+        let id = open_kind(
+            &mut tabs,
+            CatalogKind::AllPhotos,
+            placed_hits(&[
+                (true, "disk", r"Foto\SOMMAR", "a"),
+                (true, "disk", r"Foto\Sommar 2", "b"),
+                (false, "disk", r"Foto\Sommar", "c"),
+            ]),
+        );
+        assert_eq!(forget(&mut tabs, &sommar, None).following, [id]);
+        assert_eq!(tab_names(tabs.active().unwrap()), ["b", "c"]);
+    }
+
+    /// The tab shows the path from before a rename until its next answer: another folder deleted
+    /// at the old path takes nothing, and the renamed folder deleted takes the image.
+    #[test]
+    fn an_image_shown_at_its_folders_old_path_is_found_by_its_place() {
+        let mut tabs = Tabs::default();
+        let id = open_kind(
+            &mut tabs,
+            CatalogKind::AllPhotos,
+            placed_hits(&[(true, "disk", r"Foto\Sommar", "a")]),
+        );
+        tabs.catalog_folder_moved("disk", r"Foto\Sommar", r"Foto\Vinter");
+        let old = crate::folder_on_letter('D', r"Foto\Sommar");
+        let new = crate::folder_on_letter('D', r"Foto\Vinter");
+        assert_eq!(
+            forget(&mut tabs, &old, Some(&place("disk", r"Foto\Sommar"))),
+            FolderTabsDeleted::default()
+        );
+        assert_eq!(
+            forget(&mut tabs, &new, Some(&place("disk", r"Foto\Vinter"))).following,
+            [id]
+        );
+        assert!(tabs.active().unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn a_follow_answer_read_before_the_folder_was_deleted_is_thrown_away() {
+        let sommar = crate::folder_on_letter('D', r"Foto\Sommar");
+        let now = std::time::Instant::now();
+        let mut tabs = Tabs::default();
+        let without = open_kind(
+            &mut tabs,
+            CatalogKind::AllPhotos,
+            placed_hits(&[(true, "disk", r"Foto\Sommar 2", "a")]),
+        );
+        let with = open_kind(
+            &mut tabs,
+            CatalogKind::AllPhotos,
+            placed_hits(&[(true, "disk", r"Foto\Sommar", "a")]),
+        );
+        for (_, search) in tabs.catalog_tabs_mut() {
+            search.follow_changed();
+            search.follow_sending();
+        }
+        let at = place("disk", r"Foto\Sommar");
+        assert_eq!(forget(&mut tabs, &sommar, Some(&at)).following, [with]);
+        for (id, stale) in [(with, true), (without, false)] {
+            let tab = tabs.catalog_tab_by_id_mut(id).unwrap();
+            let search = tab.catalog.as_mut().unwrap();
+            assert_eq!(search.follow_thrown_away(now), stale);
+            assert_eq!(search.follow_due, stale, "asked again");
+        }
     }
 }
