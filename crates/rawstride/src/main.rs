@@ -258,7 +258,13 @@ use rawstride_map::{
     CLUSTER_MAX_ZOOM, SOURCE_A_MAX_ZOOM, TileCache, TileSource, TileTheme, WorldPoint, to_lat_lon,
 };
 #[cfg(windows)]
-use rawstride_metadata::{FolderAction, FolderChangeKind, folder::Refusal};
+use rawstride_metadata::{
+    FolderAction, FolderChangeKind,
+    folder::Refusal,
+    folder_delete::{Kind, Look, Outcome},
+};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Starts the street map's tile worker (ADR 0028 L9, T590): [`MapTiles::start`] in the program,
 /// a fake network in the tests.
@@ -2511,16 +2517,277 @@ impl FolderRun {
 
 #[cfg(windows)]
 fn check_folder_cwd(old: &Path, cwd: &Path) -> Result<(), String> {
-    if at_or_under(cwd, old)
-        || cwd
-            .canonicalize()
-            .ok()
-            .zip(old.canonicalize().ok())
-            .is_some_and(|(cwd, source)| at_or_under(&cwd, &source))
-    {
+    if folder_holds_cwd(old, cwd) {
         return Err(folder_text(FolderText::StartedInside(old)));
     }
     Ok(())
+}
+
+/// Whether RawStride's current folder `cwd` is `folder` or lies in it, also by another spelling.
+#[cfg(windows)]
+fn folder_holds_cwd(folder: &Path, cwd: &Path) -> bool {
+    at_or_under(cwd, folder)
+        || cwd
+            .canonicalize()
+            .ok()
+            .zip(folder.canonicalize().ok())
+            .is_some_and(|(cwd, source)| at_or_under(&cwd, &source))
+}
+
+/// Where the delete of a folder to the Recycle Bin is (ADR 0035 §2.10, T649).
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FolderDeletePhase {
+    /// The window counts; the writes waiting for the folder are answered first.
+    Preparing,
+    /// The window counts on its own thread.
+    Counting,
+    /// The window asks.
+    Asking,
+    /// Delete was chosen; the window waits for catalog work on the folder's disk.
+    Catalog,
+    // From here on the folder is locked and there is no window.
+    Writes,
+    Readers(Instant),
+    Watches(Instant),
+    Sent,
+    /// The folder is gone, and what RawStride keeps follows: the number of the catalog's change
+    /// that is not answered yet.
+    Following(Option<u64>),
+}
+
+#[cfg(windows)]
+impl FolderDeletePhase {
+    fn window(self) -> bool {
+        matches!(
+            self,
+            Self::Preparing | Self::Counting | Self::Asking | Self::Catalog
+        )
+    }
+
+    /// Whether the request is on its way or what follows it is not done (FO-Q51).
+    fn sent(self) -> bool {
+        matches!(self, Self::Sent | Self::Following(_))
+    }
+}
+
+/// The count of a folder's contents on its own thread; dropping it stops the count.
+#[cfg(windows)]
+struct FolderLook {
+    cancel: Arc<AtomicBool>,
+    answer: std::sync::mpsc::Receiver<FolderLookAnswer>,
+}
+
+#[cfg(windows)]
+type FolderLookAnswer = Result<Look, rawstride_metadata::folder_delete::Refused>;
+
+#[cfg(windows)]
+impl FolderLook {
+    fn start(folder: PathBuf) -> std::io::Result<Self> {
+        let (send, answer) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        std::thread::Builder::new()
+            .name("folder-delete-count".into())
+            .spawn(move || {
+                // Without its data folder RawStride cannot tell that the folder is not it: the
+                // empty path is refused.
+                let data = raw_stride_folder().unwrap_or_default();
+                let look = rawstride_metadata::folder_delete::look(
+                    &folder,
+                    &image_extensions(),
+                    &data,
+                    &stop,
+                );
+                // The window may have been closed.
+                let _ = send.send(look);
+            })?;
+        Ok(Self { cancel, answer })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for FolderLook {
+    fn drop(&mut self) {
+        self.cancel.store(true, Relaxed);
+    }
+}
+
+/// Catalog work asked for in a catalog folder that is, holds or lies in the folder being deleted,
+/// kept until the delete has ended (ADR 0035 §2.10, T649 point 4).
+#[cfg(windows)]
+#[derive(Debug)]
+enum CatalogWork {
+    Index {
+        roots: Vec<RootRow>,
+        full: bool,
+    },
+    Imported {
+        root: IndexRoot,
+        files: Vec<(String, PathBuf)>,
+        number: i64,
+    },
+    Written {
+        root: IndexRoot,
+        files: Vec<(String, PathBuf)>,
+    },
+    Folder {
+        root: IndexRoot,
+        folder: String,
+    },
+}
+
+/// The delete of a folder, from the menu item until everything has followed (T649).
+#[cfg(windows)]
+struct FolderDelete {
+    /// The folder with its spelling on the disk.
+    folder: PathBuf,
+    /// The folder with no link on the way to it.
+    resolved: PathBuf,
+    phase: FolderDeletePhase,
+    counting: Option<FolderLook>,
+    /// What the window shows, and what the request is sent with.
+    look: Option<Look>,
+    /// The contents were no longer those shown, so the question is asked again (FO-Q46).
+    changed: bool,
+    focus_cancel: bool,
+    delete_button: Option<egui::Id>,
+    /// Whether an open tab's folder is or lies in the folder by another spelling; `None` when the
+    /// disk could not say.
+    aliases: HashMap<PathBuf, Option<bool>>,
+    /// The folder under each spelling RawStride knows, with its place in the catalog; read just
+    /// before the request, while the folder exists.
+    spellings: Vec<(PathBuf, Option<CatalogPlace>)>,
+    catalog_work: Vec<CatalogWork>,
+    /// Whether every part has followed so far (FO-Q54).
+    all_followed: bool,
+}
+
+#[cfg(windows)]
+impl FolderDelete {
+    fn new(folder: PathBuf) -> Self {
+        Self {
+            resolved: folder
+                .canonicalize()
+                .map_or_else(|_| folder.clone(), plain_path),
+            folder,
+            phase: FolderDeletePhase::Preparing,
+            counting: None,
+            look: None,
+            changed: false,
+            focus_cancel: true,
+            delete_button: None,
+            aliases: HashMap::new(),
+            spellings: Vec::new(),
+            catalog_work: Vec::new(),
+            all_followed: true,
+        }
+    }
+
+    fn locked(&self) -> bool {
+        !self.phase.window()
+    }
+
+    /// Whether `path` is the folder, holds it or lies in it.
+    fn touches(&self, path: &Path) -> bool {
+        [&self.folder, &self.resolved]
+            .into_iter()
+            .any(|folder| at_or_under(path, folder) || at_or_under(folder, path))
+    }
+
+    /// Whether the watch of a tab's folder `open` must end: it is at or under the folder by any
+    /// spelling, or the disk cannot say that it is not.
+    fn reaches(&mut self, open: &Path) -> bool {
+        if at_or_under(open, &self.folder) {
+            return true;
+        }
+        let resolved = &self.resolved;
+        self.aliases
+            .entry(open.to_owned())
+            .or_insert_with(|| {
+                open.canonicalize()
+                    .ok()
+                    .map(|path| at_or_under(&plain_path(path), resolved))
+            })
+            .unwrap_or(true)
+    }
+
+    fn read_spellings(&mut self) {
+        let mut spellings = vec![(self.folder.clone(), catalog_place(&self.folder).ok())];
+        if !at_or_under(&self.resolved, &self.folder) {
+            spellings.push((self.resolved.clone(), catalog_place(&self.resolved).ok()));
+        }
+        spellings.extend(
+            self.aliases
+                .iter()
+                .filter(|(_, inside)| **inside == Some(true))
+                .map(|(open, _)| (open.clone(), None)),
+        );
+        self.spellings = spellings;
+    }
+}
+
+/// A path from `canonicalize` as the rest of the program writes it: `\\?\D:\Photos` is `D:\Photos`.
+#[cfg(windows)]
+fn plain_path(path: PathBuf) -> PathBuf {
+    let plain = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|text| !text.starts_with(r"UNC\"))
+        .map(PathBuf::from);
+    plain.unwrap_or(path)
+}
+
+/// Whether the catalog's folder `path` is `folder` or lies in it, without regard to case.
+#[cfg(windows)]
+fn catalog_path_under(path: &str, folder: &str) -> bool {
+    let mut parts = path.split('\\');
+    !folder.is_empty()
+        && folder.split('\\').all(|name| {
+            parts
+                .next()
+                .is_some_and(|part| part.to_lowercase() == name.to_lowercase())
+        })
+}
+
+/// Whether Windows reads no name in `folder`, as the user chose it, as another folder's (the rule of
+/// `is_plain_path`). `.` and `..` are no names: a relative folder can have them.
+#[cfg(windows)]
+fn names_one_folder(folder: &Path) -> bool {
+    use std::path::Component::{CurDir, ParentDir};
+    let Ok(cwd) = std::env::current_dir() else {
+        return false;
+    };
+    let names: PathBuf = cwd
+        .join(folder)
+        .components()
+        .filter(|part| !matches!(part, CurDir | ParentDir))
+        .collect();
+    rawstride_metadata::recycle::is_plain_path(&names)
+}
+
+/// Whether `folder`, deleted while the catalog was closed, is known to be gone still: its parent, on
+/// the same volume, can be read and does not hold it. A drive that is not connected, or another
+/// one on its letter, says nothing about the folder.
+#[cfg(windows)]
+fn known_gone(folder: &Path, volume_key: &str) -> bool {
+    let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else {
+        return false;
+    };
+    let name = name.to_string_lossy().to_lowercase();
+    catalog_place(parent).is_ok_and(|place| place.volume_key == volume_key)
+        && std::fs::read_dir(parent).is_ok_and(|mut entries| {
+            entries.all(|entry| {
+                entry.is_ok_and(|entry| entry.file_name().to_string_lossy().to_lowercase() != name)
+            })
+        })
+}
+
+/// The folders the import of `form` writes to.
+#[cfg(windows)]
+fn import_targets(form: &ImportForm) -> impl Iterator<Item = &Path> {
+    let import = running_import(form);
+    std::iter::once(import.destination).chain(import.backup)
 }
 
 fn running_import(form: &ImportForm) -> rawstride::RunningImport<'_> {
@@ -2539,6 +2806,8 @@ fn folder_items(
         Some(LibraryAction::Rename(folder.to_owned()))
     } else if folder_item(ui, Command::MoveFolderTo, reason) {
         Some(LibraryAction::MoveFolder(folder.to_owned()))
+    } else if folder_item(ui, Command::DeleteFolder, reason) {
+        Some(LibraryAction::DeleteFolder(folder.to_owned()))
     } else {
         None
     }
@@ -3465,6 +3734,18 @@ struct Loupe {
     message: Option<String>,
     catalog_unavailable_shown: Option<String>,
     folder_run: Option<FolderRun>,
+    /// The delete of a folder to the Recycle Bin (ADR 0035 §2.10, T649); one at a time.
+    #[cfg(windows)]
+    folder_delete: Option<FolderDelete>,
+    /// Closing RawStride waits for the folder's delete (FO-Q51).
+    #[cfg(windows)]
+    close_after_delete: bool,
+    /// The requests a test's deletes would have sent: none reaches the worker (T649).
+    #[cfg(all(test, windows))]
+    folder_deletes_sent: Vec<Look>,
+    /// While set, a count does not read the disk: the test answers it.
+    #[cfg(all(test, windows))]
+    folder_looks_held: Option<Vec<std::sync::mpsc::Sender<FolderLookAnswer>>>,
     folder_drag: Option<LibraryDrag>,
     folder_choice: Option<FolderChoice>,
     chosen_folder: Option<PathBuf>,
@@ -5078,11 +5359,16 @@ impl Loupe {
                     .roots
                     .into_iter()
                     .filter(|root| {
-                        !was_open
-                            || !was_enabled
-                            || !stored.iter().any(|old| {
-                                old.volume_key == root.volume_key && old.path == root.path
-                            })
+                        let known = stored
+                            .iter()
+                            .any(|old| old.volume_key == root.volume_key && old.path == root.path);
+                        // `catalog_opened` has just sent the removal of a deleted folder's catalog
+                        // folders, so they are not looked for (T649).
+                        #[cfg(windows)]
+                        if known && !was_open && self.removal_sent(&root.volume_key, &root.path) {
+                            return false;
+                        }
+                        !was_open || !was_enabled || !known
                     })
                     .map(|root| RootRow {
                         volume_key: root.volume_key,
@@ -5140,11 +5426,18 @@ impl Loupe {
             },
         };
         let mut connected = Vec::new();
+        #[cfg(windows)]
+        let mut kept = Vec::new();
         for root in roots {
             let state = root_state(&root.volume_key, &root.path, &drives, Path::is_dir);
             let (RootState::Connected(letter) | RootState::NotFound(letter)) = state else {
                 continue;
             };
+            #[cfg(windows)]
+            if self.catalog_folder_locked(letter, &root.path) {
+                kept.push(root);
+                continue;
+            }
             let root = IndexRoot {
                 volume_key: root.volume_key,
                 label: root.label,
@@ -5156,6 +5449,10 @@ impl Loupe {
             } else {
                 self.add_catalog_index_notice(IndexNotice::RootNotFound { root });
             }
+        }
+        #[cfg(windows)]
+        if !kept.is_empty() {
+            self.keep_catalog_work(CatalogWork::Index { roots: kept, full });
         }
         if !self.catalog_index.counting() {
             self.catalog_index.resume_indexing();
@@ -5776,6 +6073,11 @@ impl Loupe {
             }
         }
         for (root, files) in reads {
+            #[cfg(windows)]
+            if self.catalog_folder_locked(root.letter, &root.path) {
+                self.keep_catalog_work(CatalogWork::Written { root, files });
+                continue;
+            }
             self.catalog_index.add_written(root, files);
         }
     }
@@ -6044,6 +6346,11 @@ impl Loupe {
             })
             .collect();
         for (root, folder) in checks {
+            #[cfg(windows)]
+            if self.catalog_folder_locked(root.letter, &root.path) {
+                self.keep_catalog_work(CatalogWork::Folder { root, folder });
+                continue;
+            }
             self.catalog_index.check_folder(root, folder);
         }
     }
@@ -6088,13 +6395,21 @@ impl Loupe {
         for (number, result) in writes.batches {
             if let Some((new, change)) = self.folder_catalog.remove(&number) {
                 self.catalog_places = None;
+                let removed = matches!(change, CatalogChange::RemoveFolder { .. });
                 if let Err(error) = &result {
                     // This batch has its own human-readable error below. Do not report it
                     // again as a general write failure or stop unrelated indexing.
                     if let Some(index) = writes.errors.iter().position(|other| other == error) {
                         writes.errors.remove(index);
                     }
-                    self.folder_catalog_error(&new, error);
+                    if removed {
+                        self.catalog_kept_folder(&new, error);
+                    } else {
+                        self.folder_catalog_error(&new, error);
+                    }
+                } else if removed {
+                    self.refresh_import_catalog_roots();
+                    self.drop_removed_roots_from_draft();
                 } else if let CatalogChange::FollowFolderMove {
                     volume_key,
                     from,
@@ -6118,7 +6433,9 @@ impl Loupe {
                     self.refresh_import_catalog_roots();
                     images_changed = true;
                 }
-                self.catalog_folders_changed(vec![new]);
+                if !removed {
+                    self.catalog_folders_changed(vec![new]);
+                }
             }
             // An import that stays in Catalog: Last Import once its `BeginImport` is in, while
             // Catalog is shown; after an error it is not opened (ADR 0030 K-Q129, T622). Checked
@@ -6634,8 +6951,16 @@ impl Loupe {
     }
 
     fn catalog_opened(&mut self) {
-        for (new, change) in std::mem::take(&mut self.deferred_folder_changes) {
-            self.send_folder_follow(new, change);
+        for (folder, change) in std::mem::take(&mut self.deferred_folder_changes) {
+            if let CatalogChange::RemoveFolder { volume_key, path } = change {
+                // It can have been restored while the catalog was closed. When that cannot be
+                // known the rows stay, and the check of the catalog folder decides (T649).
+                if known_gone(&folder, &volume_key) {
+                    self.send_folder_removal(&folder, vec![(volume_key, path)]);
+                }
+            } else {
+                self.send_folder_follow(folder, change);
+            }
         }
         self.catalog
             .start_thumbnail_reader(self.monitor_profile.profile.clone(), self.thumb_generation);
@@ -9039,6 +9364,24 @@ impl Loupe {
             self.message = Some(reason);
             return;
         }
+        #[cfg(windows)]
+        if let Some(folder) = self.locked_for_delete()
+            && let Some(dialog) = &self.import_dialog
+        {
+            let form = dialog.form();
+            let reason = if rawstride::import_uses_folder(folder, import_targets(form)) {
+                Some(rawstride::import_into_deleting_text(folder))
+            } else if rawstride::import_uses_folder(folder, [Path::new(form.source.trim())]) {
+                Some(rawstride::import_folder_deleting_text(folder))
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                self.import_submit_error = Some(reason.clone());
+                self.message = Some(reason);
+                return;
+            }
+        }
         let request = self.import_dialog.as_mut().and_then(ImportDialog::start);
         let Some(DialogRequest::Run { form }) = request else {
             return;
@@ -9106,6 +9449,10 @@ impl Loupe {
         let mut wanted = self.tabs.folders_to_watch(self.ejecting_drive.as_deref());
         if let Some(old) = self.changing_folder() {
             wanted.retain(|folder| !at_or_under(folder, old));
+        }
+        #[cfg(windows)]
+        if let Some(run) = self.folder_delete.as_mut().filter(|run| run.locked()) {
+            wanted.retain(|folder| !run.reaches(folder));
         }
         #[cfg(test)]
         self.watches_started.retain(|path| wanted.contains(path));
@@ -9919,6 +10266,15 @@ impl Loupe {
                 };
                 if let Some(number) = number {
                     for (root, files) in groups {
+                        #[cfg(windows)]
+                        if self.catalog_folder_locked(root.letter, &root.path) {
+                            self.keep_catalog_work(CatalogWork::Imported {
+                                root,
+                                files,
+                                number,
+                            });
+                            continue;
+                        }
                         self.catalog_index.add_files(root, files, number);
                     }
                 }
@@ -14421,6 +14777,7 @@ impl Loupe {
     fn dialog_open(&self) -> bool {
         self.other_dialog_open()
             || self.folder_run.as_ref().is_some_and(FolderRun::window)
+            || self.folder_delete_window()
             || matches!(self.delete, DeleteStep::Confirming(_))
             || self.remove_missing_question.is_some()
             || self.move_volume_question.is_some()
@@ -16336,7 +16693,7 @@ impl Loupe {
     fn folder_blocked(&self) -> Option<FolderText<'static>> {
         if self.moves.busy() {
             Some(FolderText::ImagesMoving)
-        } else if self.delete.busy() {
+        } else if self.delete.busy() || self.folder_deleting() {
             Some(FolderText::Deleting)
         } else if self.folder_run.is_some() {
             Some(FolderText::Busy)
@@ -16363,13 +16720,50 @@ impl Loupe {
             .as_ref()
             .filter(|run| !run.window())
             .map(|run| run.old.as_path())
+            .or_else(|| self.locked_for_delete())
+    }
+
+    /// Whether a folder is being deleted, from the menu item until everything has followed.
+    fn folder_deleting(&self) -> bool {
+        #[cfg(windows)]
+        return self.folder_delete.is_some();
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// Whether the delete of a folder has its window open: it counts, asks or waits.
+    fn folder_delete_window(&self) -> bool {
+        #[cfg(windows)]
+        return self.folder_delete.as_ref().is_some_and(|run| !run.locked());
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// The folder being deleted, once its window has closed.
+    fn locked_for_delete(&self) -> Option<&Path> {
+        #[cfg(windows)]
+        return self
+            .folder_delete
+            .as_ref()
+            .filter(|run| run.locked())
+            .map(|run| run.folder.as_path());
+        #[cfg(not(windows))]
+        None
+    }
+
+    fn change_refuses_text(&self, reason: FolderText<'_>) -> String {
+        if self.locked_for_delete().is_some() {
+            rawstride::delete_folder_blocks_text(reason)
+        } else {
+            folder_text(reason)
+        }
     }
 
     fn refuse_during_change(&mut self, reason: FolderText<'_>) -> bool {
         if self.changing_folder().is_none() {
             return false;
         }
-        self.message = Some(folder_text(reason));
+        self.message = Some(self.change_refuses_text(reason));
         true
     }
 
@@ -16377,7 +16771,7 @@ impl Loupe {
         if let Some(old) = self.changing_folder()
             && paths.into_iter().any(|path| at_or_under(path, old))
         {
-            self.message = Some(folder_text(FolderText::Writing));
+            self.message = Some(self.change_refuses_text(FolderText::Writing));
             return true;
         }
         false
@@ -16642,24 +17036,28 @@ impl Loupe {
     }
 
     #[cfg(windows)]
-    fn before_folder(&mut self, old: &Path, action: &FolderAction) -> rawstride::BeforeChange {
+    fn busy_catalog_folders(&mut self, old: &Path) -> Vec<PathBuf> {
         // Quiet checks and post-write reads do not identify their disk in progress.
         let busy = self.catalog_index.running()
             || self.catalog_index.needs_poll()
             || self.catalog_index.progress().is_some();
-        let roots: Vec<_> = if busy {
-            self.catalog_places()
-                .map(|places| {
-                    places
-                        .roots
-                        .iter()
-                        .map(|root| folder_on_letter(root.letter, &root.path))
-                        .collect()
-                })
-                .unwrap_or_else(|| vec![old.to_owned()])
-        } else {
-            Vec::new()
-        };
+        if !busy {
+            return Vec::new();
+        }
+        self.catalog_places()
+            .map(|places| {
+                places
+                    .roots
+                    .iter()
+                    .map(|root| folder_on_letter(root.letter, &root.path))
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![old.to_owned()])
+    }
+
+    #[cfg(windows)]
+    fn before_folder(&mut self, old: &Path, action: &FolderAction) -> rawstride::BeforeChange {
+        let roots = self.busy_catalog_folders(old);
         let import = self
             .import_dialog
             .as_ref()
@@ -16798,24 +17196,7 @@ impl Loupe {
             Editing => Ok(Some(Editing)),
             Catalog => Ok(Some(Writes)),
             Writes => {
-                if self.catalog_detail_states.values().any(|state| {
-                    state.commands.iter().any(|(action, command)| {
-                        matches!(action, CatalogCommand::Rate(_) | CatalogCommand::Turn(_))
-                            && command.paths.iter().any(|path| at_or_under(path, old))
-                    })
-                }) {
-                    return Ok(Some(Writes));
-                }
-                let mut pending = false;
-                self.metadata
-                    .for_each_pending_write(|path| pending |= at_or_under(path, old));
-                if pending
-                    || self
-                        .metadata
-                        .waiting_orientations()
-                        .iter()
-                        .any(|path| at_or_under(path, old))
-                {
+                if self.folder_writes_waiting(old) {
                     return Ok(Some(Writes));
                 }
                 self.hold_readers(old);
@@ -16899,6 +17280,26 @@ impl Loupe {
                 Ok(None)
             }
         }
+    }
+
+    /// Whether a write in `folder` waits to be sent or answered.
+    #[cfg(windows)]
+    fn folder_writes_waiting(&self, folder: &Path) -> bool {
+        let command_waits = self.catalog_detail_states.values().any(|state| {
+            state.commands.iter().any(|(action, command)| {
+                matches!(action, CatalogCommand::Rate(_) | CatalogCommand::Turn(_))
+                    && command.paths.iter().any(|path| at_or_under(path, folder))
+            })
+        });
+        let mut pending = command_waits;
+        self.metadata
+            .for_each_pending_write(|path| pending |= at_or_under(path, folder));
+        pending
+            || self
+                .metadata
+                .waiting_orientations()
+                .iter()
+                .any(|path| at_or_under(path, folder))
     }
 
     /// The checks of `before_change` and what follows it (ADR 0035 §2.5, T638 point 1, T639
@@ -16997,15 +17398,7 @@ impl Loupe {
             self.catalog_follow_deferred.remove(&id);
         }
         self.metadata.forget_folder_reads(old);
-        self.capture_reads
-            .capture_in_flight
-            .retain(|p| !at_or_under(p, old));
-        self.capture_reads
-            .capture_reasked
-            .retain(|p| !at_or_under(p, old));
-        self.capture_reads
-            .discard
-            .retain(|p, _| !at_or_under(p, old));
+        self.forget_folder_captures(old);
         if moved.active
             && !self.load_tab(false)
             && let Some(error) = &self.message
@@ -17068,6 +17461,14 @@ impl Loupe {
         }));
     }
 
+    #[cfg(windows)]
+    fn forget_folder_captures(&mut self, folder: &Path) {
+        let reads = &mut self.capture_reads;
+        reads.capture_in_flight.retain(|p| !at_or_under(p, folder));
+        reads.capture_reasked.retain(|p| !at_or_under(p, folder));
+        reads.discard.retain(|p, _| !at_or_under(p, folder));
+    }
+
     fn follow_folder_in_catalog(&mut self, old: &Path, new: &Path) {
         // A folder outside the kinds of volumes the catalog supports needs no follow.
         let Ok(place) = catalog_place(new) else {
@@ -17100,6 +17501,824 @@ impl Loupe {
         let text = rawstride::catalog_not_followed_text(new, error)
             .unwrap_or_else(|| catalog_write_error_text(error));
         self.tasks.add_error(&text, ClockTime::now());
+    }
+
+    /// "Delete Folder…" (ADR 0035 §2.10, T649): what refuses it at once is said in the status line;
+    /// otherwise its window opens and counts what the folder holds.
+    #[cfg(windows)]
+    fn open_folder_delete(&mut self, folder: &Path) {
+        if self.dialog_open() || self.folder_blocked().is_some() {
+            return;
+        }
+        use rawstride_metadata::folder_delete::{Reason, Refused};
+        let refused =
+            |reason| rawstride::delete_folder_refused_text(folder, &Refused { reason, item: None });
+        // Before `folder_spelling`, which makes the path absolute: Windows then drops a dot or a
+        // space at the end of a name, and `Summer.` would become its neighbour `Summer`.
+        if !names_one_folder(folder) {
+            self.folder_error(refused(Reason::InvalidPath));
+            return;
+        }
+        let Some(folder) = rawstride::folder_spelling(folder) else {
+            self.folder_error(refused(Reason::Folder(Refusal::Missing)));
+            return;
+        };
+        if let Err(reason) = self.folder_delete_allowed(&folder) {
+            self.folder_error(reason);
+            return;
+        }
+        self.folder_delete = Some(FolderDelete::new(folder));
+    }
+
+    /// What refuses the delete before the question and again before the request: a running import
+    /// that uses the folder (FO-Q50), or RawStride started in it.
+    #[cfg(windows)]
+    fn folder_delete_allowed(&self, folder: &Path) -> Result<(), String> {
+        let importing =
+            if let Some(dialog) = self.import_dialog.as_ref().filter(|dialog| dialog.cancel()) {
+                let form = dialog.form();
+                let source = Path::new(form.source.trim());
+                rawstride::import_uses_folder(folder, import_targets(form).chain([source]))
+            } else {
+                rawstride::import_uses_folder(folder, self.import_destination.as_deref())
+            };
+        if importing {
+            return Err(rawstride::delete_folder_import_running_text(folder));
+        }
+        if std::env::current_dir().is_ok_and(|cwd| folder_holds_cwd(folder, &cwd)) {
+            return Err(rawstride::delete_folder_started_inside_text(folder));
+        }
+        Ok(())
+    }
+
+    /// Whether the delete waits: for catalog work on the folder's disk, or for an image move or
+    /// delete begun by a rating key while it waited.
+    #[cfg(windows)]
+    fn folder_delete_waits(&mut self, folder: &Path) -> bool {
+        if self.moves.busy() || self.delete.busy() {
+            return true;
+        }
+        let busy = self.busy_catalog_folders(folder);
+        self.folder_delete
+            .as_ref()
+            .is_some_and(|run| busy.iter().any(|root| run.touches(root)))
+    }
+
+    /// Whether the delete's window is shown this frame: it waits for the other dialogs.
+    #[cfg(windows)]
+    fn folder_delete_shown(&self) -> bool {
+        self.folder_delete_window()
+            && !self.other_dialog_open()
+            && self.remove_missing_question.is_none()
+            && self.move_volume_question.is_none()
+    }
+
+    /// The window of a folder's delete (T649 point 2), as `draw_delete_window`: it counts with
+    /// Delete greyed, then asks, and after Delete waits for catalog work with Cancel alone. Cancel
+    /// has the focus when it opens and each time it asks again; Escape or a click outside is
+    /// Cancel.
+    #[cfg(windows)]
+    fn draw_folder_delete(&mut self, ctx: &egui::Context) {
+        if !self.folder_delete_shown() {
+            return;
+        }
+        let Some(run) = &mut self.folder_delete else {
+            return;
+        };
+        let folder = &run.folder;
+        let mut lines = Vec::new();
+        match (run.phase, &run.look) {
+            (FolderDeletePhase::Catalog, _) => {
+                lines.push(rawstride::delete_folder_catalog_wait_text(folder));
+            }
+            (FolderDeletePhase::Asking, Some(look)) => {
+                if run.changed {
+                    lines.push(rawstride::delete_folder_changed_text(folder));
+                }
+                lines.push(rawstride::delete_folder_question_text(look));
+                lines.push(rawstride::delete_folder_path_text(folder));
+                lines.extend(rawstride::delete_folder_links_text(folder, look.links));
+                lines.extend(rawstride::delete_folder_names_text(
+                    folder,
+                    &look.names,
+                    look.other_files,
+                ));
+            }
+            _ => lines.push(rawstride::delete_folder_counting_text(folder)),
+        }
+        let phase = run.phase;
+        let focus_cancel = std::mem::take(&mut run.focus_cancel);
+        let modal = egui::Modal::new(egui::Id::unique("folder-delete")).show(ctx, |ui| {
+            ui.set_max_width(DELETE_WINDOW_WIDTH);
+            ui.heading(rawstride::delete_folder_title_text());
+            for line in lines {
+                ui.add_space(PANEL_ROW_SPACING);
+                ui.label(line);
+            }
+            ui.add_space(PANEL_ROW_SPACING);
+            ui.horizontal(|ui| {
+                let delete = (phase != FolderDeletePhase::Catalog).then(|| {
+                    ui.push_id("folder-delete-delete", |ui| {
+                        ui.add_enabled(
+                            phase == FolderDeletePhase::Asking,
+                            egui::Button::new(delete_button_text()),
+                        )
+                    })
+                    .inner
+                });
+                let cancel = ui
+                    .push_id("folder-delete-cancel", |ui| ui.button(delete_cancel_text()))
+                    .inner;
+                if focus_cancel {
+                    cancel.request_focus();
+                }
+                (delete, cancel.clicked())
+            })
+            .inner
+        });
+        let should_close = modal.should_close();
+        let (delete, cancel) = modal.inner;
+        run.delete_button = delete.as_ref().map(|button| button.id);
+        if delete.is_some_and(|button| button.clicked()) {
+            run.phase = FolderDeletePhase::Catalog;
+            self.advance_folder_delete(ctx);
+        } else if cancel || should_close {
+            self.finish_folder_delete(None);
+        } else if phase != FolderDeletePhase::Asking {
+            ctx.request_repaint_after(MOVE_POLL_INTERVAL);
+        }
+    }
+
+    /// One step per frame, in the order of `folder_step`. Every way out goes through
+    /// `unlock_folder_delete`, so no hold or missing watch is left behind.
+    #[cfg(windows)]
+    fn advance_folder_delete(&mut self, ctx: &egui::Context) {
+        use FolderDeletePhase::*;
+        let Some(run) = &self.folder_delete else {
+            return;
+        };
+        let (phase, folder) = (run.phase, run.folder.clone());
+        if phase == Asking {
+            return;
+        }
+        ctx.request_repaint_after(MOVE_POLL_INTERVAL);
+        let next = match self.folder_delete_step(ctx, &folder, phase) {
+            Ok(next) => next,
+            Err(reason) => {
+                self.folder_error(reason);
+                None
+            }
+        };
+        let Some(next) = next else {
+            let gone = matches!(phase, Following(_));
+            let close = std::mem::take(&mut self.close_after_delete);
+            let followed = self.finish_folder_delete(gone.then_some(&folder));
+            // Only a folder that is gone, with everything followed, closes RawStride (FO-Q54).
+            if close && gone && followed {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        };
+        if let Some(run) = &mut self.folder_delete {
+            run.phase = next;
+        }
+        if phase.window() && !next.window() {
+            self.message = Some(rawstride::delete_folder_running_text(&folder));
+        } else if !phase.window() && next.window() {
+            self.close_after_delete = false;
+            if next == Catalog {
+                self.message = None;
+            }
+            self.unlock_folder_delete(None);
+        }
+        self.follow_tab_folders();
+    }
+
+    /// Ends the delete; `gone` is the folder when it is deleted. Returns whether every part
+    /// followed.
+    #[cfg(windows)]
+    fn finish_folder_delete(&mut self, gone: Option<&Path>) -> bool {
+        // The phase no longer locks the folder, so the work kept is not kept again.
+        let Some(run) = &mut self.folder_delete else {
+            return true;
+        };
+        let locked = run.locked();
+        let followed = run.all_followed;
+        run.phase = FolderDeletePhase::Asking;
+        if locked {
+            self.unlock_folder_delete(gone);
+        }
+        self.folder_delete = None;
+        followed
+    }
+
+    /// The readers and the watches of the folder come back, and the catalog work that was kept
+    /// starts. Call it with the run in a phase of its window.
+    #[cfg(windows)]
+    fn unlock_folder_delete(&mut self, gone: Option<&Path>) {
+        self.release_readers();
+        let work = self.folder_delete.as_mut().map(|run| {
+            run.aliases.clear();
+            std::mem::take(&mut run.catalog_work)
+        });
+        self.follow_tab_folders();
+        self.start_kept_catalog_work(work.unwrap_or_default(), gone);
+    }
+
+    #[cfg(windows)]
+    fn folder_delete_step(
+        &mut self,
+        ctx: &egui::Context,
+        folder: &Path,
+        phase: FolderDeletePhase,
+    ) -> Result<Option<FolderDeletePhase>, String> {
+        use FolderDeletePhase::*;
+        match phase {
+            // RawStride's own sidecars must not make the contents differ from those counted.
+            Preparing => {
+                if self.folder_writes_waiting(folder) {
+                    return Ok(Some(Preparing));
+                }
+                self.folder_delete_allowed(folder)?;
+                let counting = self
+                    .count_folder(folder)
+                    .map_err(|_| rawstride::delete_folder_count_stopped_text(folder))?;
+                if let Some(run) = &mut self.folder_delete {
+                    run.counting = Some(counting);
+                }
+                Ok(Some(Counting))
+            }
+            Counting => {
+                let Some(run) = &mut self.folder_delete else {
+                    return Ok(None);
+                };
+                let answer = run
+                    .counting
+                    .as_ref()
+                    .map(|counting| counting.answer.try_recv());
+                match answer {
+                    Some(Ok(Ok(look))) => {
+                        run.counting = None;
+                        run.look = Some(look);
+                        run.focus_cancel = true;
+                        Ok(Some(Asking))
+                    }
+                    Some(Ok(Err(refused))) => {
+                        Err(rawstride::delete_folder_refused_text(folder, &refused))
+                    }
+                    Some(Err(TryRecvError::Empty)) => Ok(Some(Counting)),
+                    Some(Err(TryRecvError::Disconnected)) | None => {
+                        Err(rawstride::delete_folder_count_stopped_text(folder))
+                    }
+                }
+            }
+            Asking => Ok(Some(Asking)),
+            Catalog => {
+                self.folder_delete_allowed(folder)?;
+                Ok(Some(if self.folder_delete_waits(folder) {
+                    Catalog
+                } else {
+                    Writes
+                }))
+            }
+            Writes => {
+                if self.folder_writes_waiting(folder) {
+                    return Ok(Some(Writes));
+                }
+                self.hold_readers(folder);
+                Ok(Some(Readers(Instant::now())))
+            }
+            Readers(start) => {
+                if !self.readers_busy() {
+                    return Ok(Some(Watches(Instant::now())));
+                }
+                if start.elapsed() >= self.folder_timeout {
+                    return Err(rawstride::delete_folder_reading_text(folder));
+                }
+                Ok(Some(phase))
+            }
+            Watches(start) => {
+                if !self.folder_watcher.wait_until_applied(Duration::ZERO) {
+                    if start.elapsed() >= self.folder_timeout {
+                        return Err(rawstride::delete_folder_watching_text(folder));
+                    }
+                    return Ok(Some(phase));
+                }
+                self.folder_delete_allowed(folder)?;
+                if self.folder_delete_waits(folder) {
+                    return Ok(Some(Catalog));
+                }
+                let Some(look) = self.folder_delete.as_mut().and_then(|run| {
+                    run.read_spellings();
+                    run.look.clone()
+                }) else {
+                    return Ok(None);
+                };
+                match self.send_folder_delete(look) {
+                    Ok(()) => Ok(Some(Sent)),
+                    Err(rawstride_metadata::SubmitError::QueueFull) => Ok(Some(phase)),
+                    // Nothing was sent, so nothing is deleted.
+                    Err(error) => {
+                        let refused = rawstride_metadata::folder_delete::Refused {
+                            reason: rawstride_metadata::folder_delete::Reason::Folder(
+                                Refusal::Other(metadata::submit_error(error)),
+                            ),
+                            item: None,
+                        };
+                        Err(rawstride::delete_folder_refused_text(folder, &refused))
+                    }
+                }
+            }
+            Sent => {
+                let outcome = match self.metadata.take_folder_delete_answer() {
+                    Ok(None) => return Ok(Some(Sent)),
+                    Ok(Some(Ok(outcome))) => outcome,
+                    Ok(Some(Err(refused))) => {
+                        return Err(rawstride::delete_folder_refused_text(folder, &refused));
+                    }
+                    // The disk is not asked what a worker that stopped had done (FO-Q53).
+                    Err(_) => Outcome::Unknown { reason: None },
+                };
+                let text = rawstride::delete_folder_result_text(folder, &outcome);
+                match outcome {
+                    Outcome::Gone => Ok(Some(Following(self.folder_gone(ctx, folder, text)))),
+                    Outcome::Differs(look) => {
+                        self.message = Some(text);
+                        if let Some(run) = &mut self.folder_delete {
+                            run.look = Some(*look);
+                            run.changed = true;
+                            run.focus_cancel = true;
+                        }
+                        Ok(Some(Asking))
+                    }
+                    Outcome::StillThere { missing, .. } => {
+                        if !missing.is_empty() {
+                            self.folder_partly_gone(ctx, folder, &missing);
+                        }
+                        Err(text)
+                    }
+                    Outcome::Unknown { .. } => Err(text),
+                }
+            }
+            Following(number) => Ok(number
+                .is_some_and(|number| self.folder_catalog.contains_key(&number))
+                .then_some(phase)),
+        }
+    }
+
+    #[cfg(windows)]
+    fn count_folder(&mut self, folder: &Path) -> std::io::Result<FolderLook> {
+        #[cfg(test)]
+        if let Some(held) = &mut self.folder_looks_held {
+            let (send, answer) = std::sync::mpsc::channel();
+            held.push(send);
+            return Ok(FolderLook {
+                cancel: Arc::new(AtomicBool::new(false)),
+                answer,
+            });
+        }
+        FolderLook::start(folder.to_owned())
+    }
+
+    /// Sends the request with the contents the user answered to. A test's request is only noted:
+    /// no test may reach the Recycle Bin (T649).
+    #[cfg(windows)]
+    fn send_folder_delete(&mut self, look: Look) -> Result<(), rawstride_metadata::SubmitError> {
+        #[cfg(test)]
+        {
+            self.folder_deletes_sent.push(look);
+            Ok(())
+        }
+        #[cfg(not(test))]
+        self.metadata_worker.delete_folder(look).map(|_| ())
+    }
+
+    /// The folder is in the Recycle Bin (T649 point 6): what RawStride keeps for it goes, each part
+    /// also when another fails. The import's paths stay (FO-Q48). Returns the number of the
+    /// catalog's change, when one was sent.
+    #[cfg(windows)]
+    fn folder_gone(&mut self, ctx: &egui::Context, folder: &Path, text: String) -> Option<u64> {
+        let spellings = self
+            .folder_delete
+            .as_ref()
+            .map(|run| run.spellings.clone())
+            .unwrap_or_default();
+        self.close_deleted_folders(&spellings);
+        self.follow_sort(ctx);
+        for (path, _) in &spellings {
+            self.library.favourites.folder_deleted(path);
+            self.library.recent.folder_deleted(path);
+            self.moves.undo.folder_deleted(path);
+        }
+        // Set before the parts that can fail: their errors take its place.
+        self.message = Some(text);
+        if let Some(path) = &self.settings_path
+            && let Err(error) =
+                save_settings_with_library(path, &self.settings, &self.library.saved())
+        {
+            self.folder_error(rawstride::delete_folder_save_failed_text(
+                folder,
+                &error.to_string(),
+            ));
+            self.folder_part_failed();
+        }
+        self.library_action(LibraryAction::Refresh);
+        let places: Vec<(String, String)> = spellings
+            .into_iter()
+            .filter_map(|(_, place)| place)
+            .map(|place| (place.volume_key, place.path))
+            .collect();
+        if places.is_empty() {
+            // On a kind of drive the catalog does not support.
+            return None;
+        }
+        if self.catalog.state() == &CatalogState::Open {
+            return self.send_folder_removal(folder, places);
+        }
+        for (volume_key, path) in places {
+            self.deferred_folder_changes.push((
+                folder.to_owned(),
+                CatalogChange::RemoveFolder { volume_key, path },
+            ));
+        }
+        None
+    }
+
+    /// Notes that a part did not follow, so a held-back close is dropped (FO-Q54).
+    #[cfg(windows)]
+    fn folder_part_failed(&mut self) {
+        if let Some(run) = &mut self.folder_delete {
+            run.all_followed = false;
+        }
+    }
+
+    /// The folder is still there without some of what it held (T649 point 5): the tabs on a
+    /// subfolder that is gone are closed, the others on the folder and under it listed again, the
+    /// images gone forgotten, and the catalog folders it touches checked once the delete has ended.
+    #[cfg(windows)]
+    fn folder_partly_gone(&mut self, ctx: &egui::Context, folder: &Path, missing: &[PathBuf]) {
+        let Some(run) = &self.folder_delete else {
+            return;
+        };
+        let gone: HashSet<&Path> = missing.iter().map(PathBuf::as_path).collect();
+        // The outermost folders that are gone. A tab can be open on a link to a folder too.
+        let mut closed: Vec<(PathBuf, Option<CatalogPlace>)> = Vec::new();
+        let place = run.spellings.first().and_then(|(_, place)| place.as_ref());
+        let mut folders: Vec<&Path> = run
+            .look
+            .iter()
+            .flat_map(|look| &look.items)
+            .filter(|item| item.kind != Kind::File)
+            .map(|item| item.path.as_path())
+            .filter(|path| gone.contains(folder.join(path).as_path()))
+            .collect();
+        folders.sort_by_key(|path| path.components().count());
+        for path in folders {
+            let full = folder.join(path);
+            if closed.iter().any(|(outer, _)| at_or_under(&full, outer)) {
+                continue;
+            }
+            let place = place.map(|place| CatalogPlace {
+                path: Path::new(&place.path).join(path).display().to_string(),
+                ..place.clone()
+            });
+            closed.push((full, place));
+        }
+        self.close_deleted_folders(&closed);
+        self.metadata.forget_deleted(missing);
+        let mut open: Vec<PathBuf> = Vec::new();
+        for tab in self.tabs.tabs_all() {
+            if let Some(tab_folder) = &tab.folder
+                && at_or_under(tab_folder, folder)
+                && !open.contains(tab_folder)
+            {
+                open.push(tab_folder.clone());
+            }
+        }
+        for error in self.relist_tabs(ctx, &open) {
+            self.tasks.add_error(error.text(), ClockTime::now());
+        }
+        let roots = self.catalog_folders_touching(folder);
+        if !roots.is_empty() {
+            self.keep_catalog_work(CatalogWork::Index { roots, full: false });
+        }
+    }
+
+    /// The connected catalog folders that are, hold or lie in the folder being deleted.
+    #[cfg(windows)]
+    fn catalog_folders_touching(&mut self, folder: &Path) -> Vec<RootRow> {
+        if self.catalog.state() != &CatalogState::Open {
+            return Vec::new();
+        }
+        self.catalog_places()
+            .map(|places| {
+                places
+                    .roots
+                    .iter()
+                    .filter(|root| {
+                        let path = folder_on_letter(root.letter, &root.path);
+                        at_or_under(&path, folder) || at_or_under(folder, &path)
+                    })
+                    .map(|root| RootRow {
+                        volume_key: root.volume_key.clone(),
+                        label: root.label.clone(),
+                        last_letter: Some(root.letter),
+                        last_seen: None,
+                        path: root.path.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Both sets of tabs forget `folders`, which are gone from the disk, and so does what is kept
+    /// for their images; the active tab is loaded when it was closed or lost images.
+    #[cfg(windows)]
+    fn close_deleted_folders(&mut self, folders: &[(PathBuf, Option<CatalogPlace>)]) {
+        let active_search = |tabs: &Tabs| {
+            tabs.active()
+                .and_then(|tab| tab.catalog.as_ref())
+                .map(|search| search.id)
+        };
+        let before = active_search(&self.tabs);
+        let ready = self.ratings_ready();
+        let cwd = std::env::current_dir().ok();
+        let mut active = false;
+        let mut closed = Vec::new();
+        let mut following = Vec::new();
+        {
+            let rating_of = tab_rating(&self.metadata, cwd.as_deref());
+            for (folder, place) in folders {
+                let deleted = self
+                    .tabs
+                    .folder_deleted(folder, place.as_ref(), ready, &rating_of);
+                active |= deleted.active;
+                closed.extend(deleted.closed);
+                following.extend(deleted.following);
+            }
+        }
+        for id in closed {
+            self.catalog_follow_deferred.remove(&id);
+            self.catalog_query_deferred.remove(&id);
+        }
+        for id in following {
+            self.catalog_follow_deferred.remove(&id);
+            // The user's own query is still wanted: it is asked again.
+            if self.catalog_query_deferred.contains_key(&id)
+                && let Some(search) = self
+                    .tabs
+                    .catalog_tab_by_id_mut(id)
+                    .and_then(|tab| tab.catalog.as_mut())
+            {
+                Self::queue_catalog_query(
+                    search,
+                    &mut self.catalog_query_deferred,
+                    &mut self.catalog_query_dirty,
+                );
+            }
+        }
+        for (folder, _) in folders {
+            self.metadata.forget_folder(folder);
+            self.forget_folder_captures(folder);
+        }
+        self.retain_added_files();
+        if !active {
+            return;
+        }
+        // An image that is gone can no longer give a capture time that the sort waits for.
+        self.capture_read_arrived = true;
+        if before.is_some() && before == active_search(&self.tabs) {
+            self.active_reordered();
+        } else {
+            self.load_library_mode_tab();
+        }
+    }
+
+    /// Sends the removal of `folder`, which is gone from the disk, for each spelling the catalog has
+    /// of its `places` (volume key and path): the catalog compares letter case and says nothing when
+    /// no row matches (T649 point 7). Its catalog folders are forgotten by the index first. Returns
+    /// the change's number.
+    #[cfg(windows)]
+    fn send_folder_removal(&mut self, folder: &Path, places: Vec<(String, String)>) -> Option<u64> {
+        let sent = self
+            .catalog_spellings(&places)
+            .and_then(|(changes, roots)| {
+                for (volume_key, path) in &roots {
+                    self.catalog_index.forget_root(volume_key, path);
+                }
+                let first = changes.first().cloned();
+                self.catalog.write(changes).map(|number| (number, first))
+            });
+        match sent {
+            Ok((number, Some(first))) => {
+                self.folder_catalog
+                    .insert(number, (folder.to_owned(), first));
+                Some(number)
+            }
+            Ok((_, None)) => None,
+            Err(error) => {
+                self.catalog_kept_folder(folder, &error);
+                None
+            }
+        }
+    }
+
+    /// Whether the catalog folder `path` goes with a deleted folder whose removal is under way.
+    #[cfg(windows)]
+    fn removal_sent(&self, volume_key: &str, path: &str) -> bool {
+        self.folder_catalog.values().any(|(_, change)| {
+            matches!(change, CatalogChange::RemoveFolder { volume_key: key, path: folder }
+                if key == volume_key && catalog_path_under(path, folder))
+        })
+    }
+
+    /// The changes that remove `places` in every letter case the catalog has them in, and the
+    /// catalog folders at or under them, as the catalog spells them.
+    #[cfg(windows)]
+    #[expect(clippy::type_complexity)]
+    fn catalog_spellings(
+        &self,
+        places: &[(String, String)],
+    ) -> Result<(Vec<CatalogChange>, Vec<(String, String)>), CatalogError> {
+        let roots: Vec<(String, String)> = self
+            .catalog
+            .roots()?
+            .into_iter()
+            .map(|root| (root.volume_key, root.path))
+            .collect();
+        let folders = match self.catalog.path() {
+            Some(path) => rawstride_catalog::Reader::open(path)?.library()?.folders,
+            None => Vec::new(),
+        };
+        let mut spellings: Vec<(String, String)> = Vec::new();
+        let mut inside = Vec::new();
+        for (volume_key, path) in places {
+            let depth = path.split('\\').count();
+            let mut add = |path: String| {
+                let spelling = (volume_key.clone(), path);
+                if !spellings.contains(&spelling) {
+                    spellings.push(spelling);
+                }
+            };
+            add(path.clone());
+            for (index, (key, found)) in roots.iter().chain(&folders).enumerate() {
+                if key != volume_key || !catalog_path_under(found, path) {
+                    continue;
+                }
+                add(found.split('\\').take(depth).collect::<Vec<_>>().join("\\"));
+                if index < roots.len() {
+                    inside.push((key.clone(), found.clone()));
+                }
+            }
+        }
+        let changes = spellings
+            .into_iter()
+            .map(|(volume_key, path)| CatalogChange::RemoveFolder { volume_key, path })
+            .collect();
+        Ok((changes, inside))
+    }
+
+    /// The catalog's change for a deleted folder failed: the user is told, and the catalog folders
+    /// it touches are checked, which finds its images gone.
+    #[cfg(windows)]
+    fn catalog_kept_folder(&mut self, folder: &Path, error: &CatalogError) {
+        self.folder_error(rawstride::delete_folder_catalog_failed_text(folder, error));
+        self.folder_part_failed();
+        self.catalog_places = None;
+        let mut roots = self.catalog.roots().unwrap_or_default();
+        roots.retain(|root| {
+            root.last_letter.is_some_and(|letter| {
+                let path = folder_on_letter(letter, &root.path);
+                at_or_under(&path, folder) || at_or_under(folder, &path)
+            })
+        });
+        if !roots.is_empty() {
+            self.start_catalog_index(Some(roots), false);
+        }
+    }
+
+    /// Settings' page Catalog, open while a folder was deleted, no longer lists the catalog folders
+    /// that went with it; the user's other changes on the page stay.
+    #[cfg(windows)]
+    fn drop_removed_roots_from_draft(&mut self) {
+        let (Some(draft), Ok(roots)) = (&mut self.settings_catalog, self.catalog.roots()) else {
+            return;
+        };
+        let stored = |volume_key: &str, path: &str| {
+            roots
+                .iter()
+                .any(|root| root.volume_key == volume_key && root.path == path)
+        };
+        let before = self.settings_catalog_stored.len();
+        for old in &self.settings_catalog_stored {
+            if !stored(&old.volume_key, &old.path) {
+                draft
+                    .roots
+                    .retain(|root| root.volume_key != old.volume_key || root.path != old.path);
+            }
+        }
+        self.settings_catalog_stored
+            .retain(|root| stored(&root.volume_key, &root.path));
+        if self.settings_catalog_stored.len() != before {
+            self.refresh_catalog_page();
+        }
+    }
+
+    /// Whether catalog work on the catalog folder `path` on `letter` must wait for the delete.
+    #[cfg(windows)]
+    fn catalog_folder_locked(&self, letter: char, path: &str) -> bool {
+        self.folder_delete
+            .as_ref()
+            .is_some_and(|run| run.locked() && run.touches(&folder_on_letter(letter, path)))
+    }
+
+    #[cfg(windows)]
+    fn keep_catalog_work(&mut self, work: CatalogWork) {
+        if let Some(run) = &mut self.folder_delete {
+            run.catalog_work.push(work);
+        }
+    }
+
+    /// Starts the catalog work kept during a delete, without what went with the folder `gone`. A
+    /// catalog closed meanwhile checks all its folders when it opens.
+    #[cfg(windows)]
+    fn start_kept_catalog_work(&mut self, work: Vec<CatalogWork>, gone: Option<&Path>) {
+        if work.is_empty() || self.catalog.state() != &CatalogState::Open {
+            return;
+        }
+        let stored = match self.catalog.roots() {
+            Ok(roots) => roots,
+            Err(error) => {
+                self.tasks
+                    .add_error(&catalog_error_text(&error), ClockTime::now());
+                return;
+            }
+        };
+        let known = |volume_key: &str, path: &str| {
+            stored
+                .iter()
+                .any(|root| root.volume_key == volume_key && root.path == path)
+        };
+        let left = |path: &Path| gone.is_none_or(|gone| !at_or_under(path, gone));
+        let mut index: Vec<RootRow> = Vec::new();
+        let mut index_full = false;
+        for work in work {
+            match work {
+                CatalogWork::Index { roots, full } => {
+                    index_full |= full;
+                    for root in roots {
+                        if known(&root.volume_key, &root.path) && !index.contains(&root) {
+                            index.push(root);
+                        }
+                    }
+                }
+                CatalogWork::Imported {
+                    root,
+                    mut files,
+                    number,
+                } => {
+                    files.retain(|(_, path)| left(path));
+                    if known(&root.volume_key, &root.path) {
+                        self.catalog_index.add_files(root, files, number);
+                    }
+                }
+                CatalogWork::Written { root, mut files } => {
+                    files.retain(|(_, path)| left(path));
+                    if known(&root.volume_key, &root.path) {
+                        self.catalog_index.add_written(root, files);
+                    }
+                }
+                CatalogWork::Folder { root, folder } => {
+                    if known(&root.volume_key, &root.path)
+                        && left(&folder_on_letter(root.letter, &folder))
+                    {
+                        self.catalog_index.check_folder(root, folder);
+                    }
+                }
+            }
+        }
+        if !index.is_empty() {
+            self.start_catalog_index(Some(index), index_full);
+        }
+    }
+
+    /// Closing RawStride waits from the request until everything has followed, and says why
+    /// (FO-Q51); before the request, closing drops the delete.
+    #[cfg(windows)]
+    fn hold_close_for_delete(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|input| input.viewport().close_requested()) {
+            return;
+        }
+        let Some(run) = &self.folder_delete else {
+            return;
+        };
+        if run.phase.sent() {
+            self.message = Some(rawstride::delete_folder_closing_text(&run.folder));
+            self.close_after_delete = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        } else {
+            self.finish_folder_delete(None);
+        }
     }
 
     /// P or Image ▸ Move to Picked (ADR 0017 §2.6, U9-Q6, T174): with the setting on, the key's
@@ -19558,7 +20777,9 @@ impl Loupe {
             Command::UpdateCatalog | Command::ReadCatalogAgain => {
                 self.catalog.state() == &CatalogState::Open && !self.catalog_index.counting()
             }
-            Command::RenameFolder | Command::MoveFolderTo => self.file_rename_reason().is_none(),
+            Command::RenameFolder | Command::MoveFolderTo | Command::DeleteFolder => {
+                self.file_rename_reason().is_none()
+            }
             Command::CloseTab
             | Command::NextTab
             | Command::PreviousTab
@@ -19728,13 +20949,13 @@ impl Loupe {
             }
             Command::Import => self.open_import(),
             Command::MetadataTemplate => self.open_template_window(None, false),
-            Command::RenameFolder | Command::MoveFolderTo => {
+            Command::RenameFolder | Command::MoveFolderTo | Command::DeleteFolder => {
                 if let Some(folder) = self.tabs.active().and_then(|tab| tab.folder.clone()) {
-                    if command == Command::RenameFolder {
-                        self.open_rename(folder);
-                    } else {
-                        self.library_action(LibraryAction::MoveFolder(folder));
-                    }
+                    self.library_action(match command {
+                        Command::RenameFolder => LibraryAction::Rename(folder),
+                        Command::MoveFolderTo => LibraryAction::MoveFolder(folder),
+                        _ => LibraryAction::DeleteFolder(folder),
+                    });
                 }
             }
             Command::CloseTab => self.tab_action(TabAction::Close),
@@ -20422,7 +21643,10 @@ impl Loupe {
         {
             return;
         }
-        if matches!(item.command, Command::RenameFolder | Command::MoveFolderTo) {
+        if matches!(
+            item.command,
+            Command::RenameFolder | Command::MoveFolderTo | Command::DeleteFolder
+        ) {
             if folder_item(ui, item.command, self.file_rename_reason()) {
                 commands.push(item.command);
             }
@@ -20861,6 +22085,12 @@ impl Loupe {
                 #[cfg(not(windows))]
                 let _ = folder;
             }
+            LibraryAction::DeleteFolder(folder) => {
+                #[cfg(windows)]
+                self.open_folder_delete(&folder);
+                #[cfg(not(windows))]
+                let _ = folder;
+            }
             LibraryAction::AddFavourite(folder) => {
                 if self.library.favourites.add(folder) {
                     self.save_library();
@@ -21212,14 +22442,12 @@ impl Loupe {
         }
     }
 
-    fn draw(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>, filmstrip_drawn: bool) {
-        let ctx = ui.ctx().clone();
-        if self.in_preview() && !filmstrip_drawn {
-            self.note_catalog_rows(&[]);
-        }
+    /// What the metadata worker has answered since the last frame, and the file operations that
+    /// follow it. Run by every frame, and while the window is hidden for a folder's delete (T649).
+    fn follow_metadata(&mut self, ctx: &egui::Context) {
         let failures = self.metadata.poll(&mut self.metadata_worker);
         // The embedded orientations read for turns that waited for them (T237).
-        self.follow_embedded_reads(&ctx);
+        self.follow_embedded_reads(ctx);
         // The XMP orientations read with the ratings, and the turns, go to the view and the
         // thumbnails (T232, T237).
         self.follow_orientations();
@@ -21266,7 +22494,7 @@ impl Loupe {
             }
         }
         // Set Position for Marked's batch: its progress and its end (ADR 0028 L5-Q9, T593).
-        self.finish_position_batch(&ctx);
+        self.finish_position_batch(ctx);
         // Every failure also goes to the Tasks area's error list (U5-Q5).
         if !failures.is_empty() {
             let now = ClockTime::now();
@@ -21283,13 +22511,24 @@ impl Loupe {
             );
         }
         // The moves to subfolders and their undo follow the answers and are sent (T174).
-        self.follow_moves(&ctx);
+        self.follow_moves(ctx);
         // The delete to the Recycle Bin follows its answers and is sent (ADR 0018 B4, T189).
-        self.follow_deletes(&ctx);
+        self.follow_deletes(ctx);
         let writes = std::mem::take(&mut self.own_writes);
         self.catalog_after_write(writes);
         #[cfg(windows)]
-        self.advance_folder(&ctx);
+        {
+            self.advance_folder(ctx);
+            self.advance_folder_delete(ctx);
+        }
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>, filmstrip_drawn: bool) {
+        let ctx = ui.ctx().clone();
+        if self.in_preview() && !filmstrip_drawn {
+            self.note_catalog_rows(&[]);
+        }
+        self.follow_metadata(&ctx);
         // "Open in {name}" starts its program once the images' writes are done (ADR 0019 §2.4,
         // T202).
         self.follow_open(&ctx);
@@ -21319,6 +22558,7 @@ impl Loupe {
             && self.filter_window.is_none()
             && self.capture_window.is_none()
             && !matches!(self.delete, DeleteStep::Confirming(_))
+            && !self.folder_delete_window()
             && !matches!(self.open, OpenStep::Confirming(_))
             && self.capture_summary.is_none()
             && self.remove_missing_question.is_none()
@@ -21435,14 +22675,34 @@ impl Loupe {
             if self.folder_choice.is_some() {
                 continue;
             }
-            if let Some(run) = self.folder_run.as_ref().filter(|run| run.window()) {
+            // The window of a folder's delete takes every key while it counts or asks, as the
+            // confirmation of an image delete does below (T649 point 2).
+            #[cfg(windows)]
+            if self.folder_delete_shown()
+                && let Some(run) = &self.folder_delete
+                && run.phase != FolderDeletePhase::Catalog
+            {
+                let delete_focused = run
+                    .delete_button
+                    .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
+                if key == egui::Key::Escape || (key == egui::Key::Enter && !delete_focused) {
+                    self.finish_folder_delete(None);
+                }
+                continue;
+            }
+            #[cfg(windows)]
+            let delete_waits = self.folder_delete_shown();
+            #[cfg(not(windows))]
+            let delete_waits = false;
+            let renaming = self.folder_run.as_ref().filter(|run| run.window());
+            if delete_waits || renaming.is_some() {
                 // While waiting there is no text field. Ratings remain available (FO-Q30).
                 let view = if self.in_preview() {
                     KeyView::Preview
                 } else {
                     KeyView::Sheet
                 };
-                if run.phase == FolderPhase::Catalog
+                if renaming.is_none_or(|run| run.phase == FolderPhase::Catalog)
                     && let Some(action) = self.key_map.action_of(
                         KeyChord {
                             key,
@@ -26502,6 +27762,7 @@ enum LibraryAction {
     },
     Rename(PathBuf),
     MoveFolder(PathBuf),
+    DeleteFolder(PathBuf),
     AddFavourite(PathBuf),
     RemoveFavourite(PathBuf),
     ClearRecent,
@@ -29032,6 +30293,19 @@ mod part_timing {
 }
 
 impl eframe::App for Loupe {
+    /// Runs before every `ui`, and alone while the window is minimized or covered, where eframe
+    /// closes the program unless `CancelClose` is sent here (T649 point 4).
+    #[cfg(windows)]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.hold_close_for_delete(ctx);
+        let hidden = ctx.input(|input| input.viewport().visible() == Some(false));
+        if hidden && self.folder_delete.is_some() {
+            self.poll_folder_watcher();
+            self.poll_catalog();
+            self.follow_metadata(ctx);
+        }
+    }
+
     /// The main window (ADR 0017 §2.1, T109): the menu bar, the command bar, the status bar, the
     /// side columns and, in the middle, the folder tabs with the contact sheet or the loupe.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -29171,6 +30445,8 @@ impl eframe::App for Loupe {
         #[cfg(windows)]
         self.start_chosen_move(&ctx);
         self.draw_delete_window(&ctx);
+        #[cfg(windows)]
+        self.draw_folder_delete(&ctx);
         self.draw_position_question(&ctx);
         self.draw_remove_position_question(&ctx);
         self.draw_remove_missing_question(&ctx);
@@ -29963,6 +31239,14 @@ fn prepare_loupe(
             message: None,
             catalog_unavailable_shown: None,
             folder_run: None,
+            #[cfg(windows)]
+            folder_delete: None,
+            #[cfg(windows)]
+            close_after_delete: false,
+            #[cfg(all(test, windows))]
+            folder_deletes_sent: Vec::new(),
+            #[cfg(all(test, windows))]
+            folder_looks_held: None,
             folder_drag: None,
             folder_choice: None,
             chosen_folder: None,
@@ -37118,6 +38402,1314 @@ mod tests {
                     Some(rawstride::refusal_text(&w.source, &Refusal::Missing))
                 );
                 w.finish();
+            }
+        }
+
+        /// "Delete Folder…" (ADR 0035 §2.10, T649). No request reaches the worker: it goes to
+        /// `folder_deletes_sent`, and the test gives the answer. A folder that is "gone" is removed
+        /// by the test itself first.
+        #[cfg(windows)]
+        mod delete_folder {
+            use super::*;
+            use crate::{FolderDeletePhase, FolderText};
+            use egui::PointerButton::{Primary, Secondary};
+            use egui::{Key, Modifiers, ViewportCommand, ViewportEvent, ViewportId};
+            use rawstride_metadata::DeleteRefusal;
+            use rawstride_metadata::folder_delete::{Item, Kind, Look, Outcome, Reason, Refused};
+            use std::sync::{Arc, Condvar, Mutex};
+
+            pub(super) type Texts = Vec<egui::epaint::ClippedShape>;
+
+            fn screen(events: Vec<egui::Event>) -> egui::RawInput {
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 650.0),
+                    )),
+                    events,
+                    ..Default::default()
+                }
+            }
+
+            fn asks_to_close(input: &mut egui::RawInput) {
+                input
+                    .viewports
+                    .entry(ViewportId::ROOT)
+                    .or_default()
+                    .events
+                    .push(ViewportEvent::Close);
+            }
+
+            /// One frame: `App::logic` and the steps of `App::ui` that bear on T649, in its order.
+            /// Gives what was drawn and the commands to the window.
+            fn frame_with(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                input: egui::RawInput,
+            ) -> (Texts, Vec<ViewportCommand>) {
+                let mut app_frame = eframe::Frame::_new_kittest();
+                let mut commands = Vec::new();
+                let mut output = ctx.run_ui(input, |ui| {
+                    let ctx = ui.ctx().clone();
+                    eframe::App::logic(loupe, &ctx, &mut app_frame);
+                    loupe.poll_folder_watcher();
+                    loupe.follow_disk_changes(&ctx);
+                    loupe.follow_tab_folders();
+                    loupe.poll_catalog();
+                    loupe.poll_catalog_queries();
+                    let blocked = loupe.dialog_open();
+                    if loupe.in_preview() {
+                        loupe.draw_preview(ui, blocked, &mut commands);
+                    } else {
+                        egui::Panel::top("menu-bar").show(ui, |ui| {
+                            ui.add_enabled_ui(!blocked, |ui| {
+                                loupe.draw_menu_bar(ui, &mut commands, &mut None, &mut None);
+                            });
+                        });
+                        egui::CentralPanel::default()
+                            .show(ui, |ui| loupe.draw(ui, &mut commands, false));
+                    }
+                    loupe.draw_folder_delete(&ctx);
+                });
+                for command in commands {
+                    loupe.run_command(ctx, command);
+                }
+                loupe.send_catalog_queries(ctx);
+                loupe.follow_tab_folders();
+                output.textures_delta.clear();
+                let sent = output
+                    .viewport_output
+                    .remove(&ViewportId::ROOT)
+                    .map(|viewport| viewport.commands)
+                    .unwrap_or_default();
+                (output.shapes, sent)
+            }
+
+            pub(super) fn frame(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                events: Vec<egui::Event>,
+            ) -> Texts {
+                frame_with(ctx, loupe, screen(events)).0
+            }
+
+            /// The user closes the window in this frame.
+            fn close(ctx: &egui::Context, loupe: &mut Loupe) -> Vec<ViewportCommand> {
+                let mut input = screen(Vec::new());
+                asks_to_close(&mut input);
+                frame_with(ctx, loupe, input).1
+            }
+
+            /// What eframe runs for a minimized window: `App::logic` alone.
+            fn minimized(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                closes: bool,
+            ) -> Vec<ViewportCommand> {
+                let mut input = screen(Vec::new());
+                input
+                    .viewports
+                    .entry(ViewportId::ROOT)
+                    .or_default()
+                    .minimized = Some(true);
+                if closes {
+                    asks_to_close(&mut input);
+                }
+                let mut app_frame = eframe::Frame::_new_kittest();
+                let mut output =
+                    ctx.run_logic(&input, |ctx| eframe::App::logic(loupe, ctx, &mut app_frame));
+                output
+                    .viewport_commands
+                    .remove(&ViewportId::ROOT)
+                    .unwrap_or_default()
+            }
+
+            pub(super) fn phase(loupe: &Loupe) -> Option<FolderDeletePhase> {
+                loupe.folder_delete.as_ref().map(|run| run.phase)
+            }
+
+            fn state(loupe: &Loupe) -> String {
+                format!(
+                    "phase {:?}, status {:?}, watches {:?}, writes {}, readers busy {}, catalog \
+                     changes {}, errors {:?}",
+                    phase(loupe),
+                    loupe.message,
+                    loupe.watches_started,
+                    loupe.metadata.pending_writes(),
+                    loupe.readers_busy(),
+                    loupe.folder_catalog.len(),
+                    loupe.tasks.errors().collect::<Vec<_>>()
+                )
+            }
+
+            /// Draws frames until `ready`; the limit only stops a hang.
+            pub(super) fn wait(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                what: &str,
+                ready: impl Fn(&Loupe) -> bool,
+            ) {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !ready(loupe) {
+                    frame(ctx, loupe, Vec::new());
+                    assert!(
+                        Instant::now() < deadline,
+                        "waiting for {what}: {}",
+                        state(loupe)
+                    );
+                    std::thread::yield_now();
+                }
+            }
+
+            pub(super) fn find(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                label: &str,
+            ) -> Option<egui::Pos2> {
+                // A window spends its first frame measuring its size.
+                (0..4).find_map(|_| visible_menu_label(&frame(ctx, loupe, Vec::new()), label))
+            }
+
+            fn click_with(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                label: &str,
+                button: egui::PointerButton,
+            ) {
+                let pos = find(ctx, loupe, label)
+                    .unwrap_or_else(|| panic!("missing {label}: {}", state(loupe)));
+                for pressed in [true, false] {
+                    frame(
+                        ctx,
+                        loupe,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            }
+
+            pub(super) fn click_label(ctx: &egui::Context, loupe: &mut Loupe, label: &str) {
+                click_with(ctx, loupe, label, Primary);
+            }
+
+            pub(super) fn key(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+                key: Key,
+                modifiers: Modifiers,
+            ) {
+                let events = [true, false].map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                });
+                frame(ctx, loupe, events.into());
+            }
+
+            /// Makes the loupe answer counts only when the test does.
+            pub(super) fn hold_looks(ctx: &egui::Context, loupe: &mut Loupe) {
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
+                loupe.folder_looks_held = Some(Vec::new());
+                loupe.folder_timeout = Duration::from_secs(120);
+            }
+
+            pub(super) struct Sheet {
+                pub ctx: egui::Context,
+                pub loupe: Loupe,
+                pub folder: PathBuf,
+            }
+
+            impl Sheet {
+                /// A contact sheet on a folder of its own, its watch started.
+                fn new(name: &str) -> Self {
+                    let folder = rawstride::folder_spelling(&super::folder(name, &[])).unwrap();
+                    let ctx = egui::Context::default();
+                    let journal = crate::Journal::open(&folder.with_file_name("journal")).unwrap();
+                    let (mut loupe, _) = contact_sheet_with_journal(&ctx, &folder, Some(journal));
+                    hold_looks(&ctx, &mut loupe);
+                    loupe.load_active_tab();
+                    let watched = folder.clone();
+                    wait(&ctx, &mut loupe, "the first watch and ratings", |l| {
+                        l.watches_started.contains(&watched) && l.metadata.ratings_ready()
+                    });
+                    Self { ctx, loupe, folder }
+                }
+
+                fn wait(&mut self, what: &str, ready: impl Fn(&Loupe) -> bool) {
+                    wait(&self.ctx, &mut self.loupe, what, ready);
+                }
+
+                fn click(&mut self, label: &str) {
+                    click_label(&self.ctx, &mut self.loupe, label);
+                }
+
+                fn key(&mut self, key: Key) {
+                    self::key(&self.ctx, &mut self.loupe, key, Modifiers::NONE);
+                }
+
+                fn shows(&mut self, text: &str) -> bool {
+                    find(&self.ctx, &mut self.loupe, text).is_some()
+                }
+
+                fn look(&self) -> Look {
+                    look(&self.folder)
+                }
+
+                /// Asked, Delete clicked and the request noted.
+                fn sent(&mut self) {
+                    sent(&self.ctx, &mut self.loupe, &self.folder);
+                }
+
+                fn answer(&mut self, result: Result<Outcome, Refused>) {
+                    self.loupe
+                        .metadata
+                        .answer_folder_delete(&self.folder, result);
+                }
+
+                /// Every hold has ended and the folder's watch has started again.
+                fn assert_back(&mut self) {
+                    let folder = self.folder.clone();
+                    self.wait("the folder's watch to start again", |l| {
+                        l.watches_started.contains(&folder)
+                    });
+                    assert_eq!(self.loupe.changing_folder(), None);
+                    assert_reads_again(&mut self.loupe, &folder);
+                }
+
+                /// As `assert_back`, for a delete that ended before the watcher's thread had to end
+                /// the watch. It can then be the same watch, which gives no new `Started`: a file
+                /// that comes in shows that it lives.
+                fn assert_still_watched(&mut self) {
+                    let folder = self.folder.clone();
+                    assert_eq!(self.loupe.changing_folder(), None);
+                    assert_eq!(self.loupe.watched_folders, std::slice::from_ref(&folder));
+                    std::fs::write(folder.join("new.jpg"), "x").unwrap();
+                    self.wait("the watch to see a new file", |l| {
+                        l.tabs.active().is_some_and(|tab| tab.files.len() == 3)
+                    });
+                    assert_reads_again(&mut self.loupe, &folder);
+                }
+
+                /// The folder's removal by the test and the answer "gone".
+                fn gone(&mut self) {
+                    std::fs::remove_dir_all(&self.folder).unwrap();
+                    self.answer(Ok(Outcome::Gone));
+                    self.wait("the delete to end", |l| l.folder_delete.is_none());
+                    let folder = self.folder.clone();
+                    assert_reads_again(&mut self.loupe, &folder);
+                }
+
+                fn status(&self) -> &str {
+                    self.loupe.message.as_deref().unwrap_or_default()
+                }
+
+                fn in_tasks(&self, text: &str) -> bool {
+                    self.loupe.tasks.errors().any(|error| error.text == text)
+                }
+            }
+
+            impl Drop for Sheet {
+                fn drop(&mut self) {
+                    remove_folder(&self.folder);
+                }
+            }
+
+            /// A read asked for in `folder` would stay deferred if a hold were still set.
+            fn assert_reads_again(loupe: &mut Loupe, folder: &Path) {
+                let probe = folder.join("probe.jpg");
+                assert!(loupe.capture_reader.request(probe.clone()));
+                let deadline = Instant::now() + Duration::from_secs(60);
+                loop {
+                    if let Some(answer) = loupe.capture_reader.try_recv()
+                        && answer.path == probe
+                    {
+                        return;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "waiting for the capture reader to read {probe:?} again: {}",
+                        state(loupe)
+                    );
+                    std::thread::yield_now();
+                }
+            }
+
+            pub(super) fn look(folder: &Path) -> Look {
+                Look {
+                    folder: folder.to_owned(),
+                    images: 2,
+                    other_files: 1,
+                    subfolders: 1,
+                    links: 1,
+                    bytes: 2048,
+                    names: vec!["notes.txt".into()],
+                    items: vec![Item {
+                        path: "a.jpg".into(),
+                        kind: Kind::File,
+                        bytes: 1024,
+                        written: None,
+                    }],
+                    ..Look::default()
+                }
+            }
+
+            /// The count the test holds back is asked for: its answer goes through the sender.
+            pub(super) fn counting(
+                ctx: &egui::Context,
+                loupe: &mut Loupe,
+            ) -> std::sync::mpsc::Sender<crate::FolderLookAnswer> {
+                wait(ctx, loupe, "the count to start", |l| {
+                    phase(l) == Some(FolderDeletePhase::Counting)
+                });
+                let held = loupe.folder_looks_held.as_mut().unwrap();
+                assert_eq!(held.len(), 1);
+                held.remove(0)
+            }
+
+            pub(super) fn asked(ctx: &egui::Context, loupe: &mut Loupe, folder: &Path) {
+                loupe.library_action(crate::LibraryAction::DeleteFolder(folder.to_owned()));
+                counting(ctx, loupe).send(Ok(look(folder))).unwrap();
+                wait(ctx, loupe, "the question", |l| {
+                    phase(l) == Some(FolderDeletePhase::Asking)
+                });
+                assert!(loupe.folder_deletes_sent.is_empty());
+            }
+
+            pub(super) fn sent(ctx: &egui::Context, loupe: &mut Loupe, folder: &Path) {
+                asked(ctx, loupe, folder);
+                click_label(ctx, loupe, "Delete");
+                wait(ctx, loupe, "the request", |l| {
+                    phase(l) == Some(FolderDeletePhase::Sent)
+                });
+                assert_eq!(loupe.folder_deletes_sent, [look(folder)]);
+                assert_eq!(
+                    loupe.message,
+                    Some(rawstride::delete_folder_running_text(folder))
+                );
+            }
+
+            pub(super) fn assert_open(loupe: &Loupe, folder: &Path) {
+                let run = loupe.folder_delete.as_ref().unwrap();
+                assert_eq!(run.folder, rawstride::folder_spelling(folder).unwrap());
+                assert!(loupe.folder_deletes_sent.is_empty());
+            }
+
+            /// An import dialog whose preview can be started; hidden, so it is no open dialog.
+            fn import_ready(loupe: &mut Loupe, form: crate::ImportForm) {
+                let mut dialog = ImportDialog::new(form);
+                assert!(
+                    dialog
+                        .tick(Instant::now() + Duration::from_secs(1))
+                        .is_some()
+                );
+                dialog.sent(1);
+                dialog.apply(&ImportEvent::Previewed {
+                    id: 1,
+                    result: Ok(rawstride::Preview {
+                        shots: 1,
+                        files_to_copy: 1,
+                        bytes_to_copy: 1,
+                        present: 0,
+                        renamed: 0,
+                        no_exif: 0,
+                        items_total: 1,
+                        lines: Vec::new(),
+                        earlier: 0,
+                        register_note: None,
+                    }),
+                });
+                assert!(dialog.can_start());
+                loupe.import_dialog = Some(dialog);
+                loupe.import_hidden = true;
+            }
+
+            fn text(path: &Path) -> String {
+                path.display().to_string()
+            }
+
+            fn junction(link: &Path, target: &Path) {
+                let made = std::process::Command::new("cmd")
+                    .args(["/d", "/c", "mklink", "/j"])
+                    .arg(link)
+                    .arg(target)
+                    .output()
+                    .unwrap();
+                assert!(made.status.success(), "{made:?}");
+            }
+
+            fn refused(reason: Reason) -> Result<Outcome, Refused> {
+                Err(Refused { reason, item: None })
+            }
+
+            fn failed() -> DeleteRefusal {
+                DeleteRefusal::Failed("The device is not ready.".into())
+            }
+
+            // --- The item, the window and its keys ---
+
+            #[test]
+            fn file_and_tab_menus_open_the_window_which_counts_with_delete_greyed() {
+                for (name, button) in [("delete-file", Primary), ("delete-tab", Secondary)] {
+                    let mut s = Sheet::new(name);
+                    let menu = if button == Primary {
+                        "File".to_owned()
+                    } else {
+                        s.loupe.tabs.titles()[0].clone()
+                    };
+                    click_with(&s.ctx, &mut s.loupe, &menu, button);
+                    s.click("Delete Folder…");
+                    assert_open(&s.loupe, &s.folder);
+                    let look = counting(&s.ctx, &mut s.loupe);
+                    assert!(s.shows("Delete Folder"));
+                    assert!(s.shows(&rawstride::delete_folder_counting_text(&s.folder)));
+                    s.click("Delete");
+                    assert_eq!(phase(&s.loupe), Some(FolderDeletePhase::Counting));
+                    s.click("Cancel");
+                    assert!(s.loupe.folder_delete.is_none());
+                    assert!(
+                        look.send(Ok(s.look())).is_err(),
+                        "the count was not dropped"
+                    );
+                    assert!(s.loupe.folder_deletes_sent.is_empty());
+                    s.loupe.tabs = Tabs::default();
+                    assert!(!s.loupe.command_enabled(Command::DeleteFolder));
+                }
+            }
+
+            #[test]
+            fn the_question_has_its_lines_in_order_and_delete_sends_what_it_showed() {
+                let mut s = Sheet::new("delete-lines");
+                asked(&s.ctx, &mut s.loupe, &s.folder);
+                let look = s.look();
+                let lines = [
+                    rawstride::delete_folder_question_text(&look),
+                    rawstride::delete_folder_path_text(&s.folder),
+                    rawstride::delete_folder_links_text(&s.folder, 1).unwrap(),
+                    rawstride::delete_folder_names_text(&s.folder, &look.names, 1).unwrap(),
+                ];
+                let heights = lines.map(|line| {
+                    find(&s.ctx, &mut s.loupe, &line)
+                        .unwrap_or_else(|| panic!("missing line {line}"))
+                        .y
+                });
+                assert!(heights.is_sorted(), "{heights:?}");
+                s.click("Delete");
+                s.wait("the request", |l| phase(l) == Some(FolderDeletePhase::Sent));
+                assert_eq!(s.loupe.folder_deletes_sent, [look]);
+                // Not before the watch had ended.
+                assert!(!s.loupe.watches_started.contains(&s.folder));
+                assert!(s.loupe.watched_folders.is_empty());
+            }
+
+            #[test]
+            fn only_enter_on_delete_deletes_and_the_window_takes_every_other_key() {
+                for counting_only in [true, false] {
+                    for cancel in [Key::Enter, Key::Escape] {
+                        let mut s = Sheet::new("delete-keys");
+                        // Held to the end: a count whose sender is dropped has stopped.
+                        let _count = if counting_only {
+                            s.loupe.run_command(&s.ctx, Command::DeleteFolder);
+                            Some(counting(&s.ctx, &mut s.loupe))
+                        } else {
+                            asked(&s.ctx, &mut s.loupe, &s.folder);
+                            None
+                        };
+                        // Cancel has the focus.
+                        frame(&s.ctx, &mut s.loupe, Vec::new());
+                        let before = phase(&s.loupe);
+                        assert!(before.is_some());
+                        for other in [Key::X, Key::P, Key::Num4, Key::Delete, Key::Home] {
+                            s.key(other);
+                            assert_eq!(phase(&s.loupe), before, "{other:?}");
+                        }
+                        assert_eq!(s.loupe.metadata.pending_writes(), 0);
+                        assert!(!s.loupe.delete.busy() && !s.loupe.moves.busy());
+                        s.key(cancel);
+                        assert!(s.loupe.folder_delete.is_none(), "{cancel:?}");
+                        assert!(s.loupe.folder_deletes_sent.is_empty());
+                    }
+                }
+                let mut s = Sheet::new("delete-enter");
+                asked(&s.ctx, &mut s.loupe, &s.folder);
+                frame(&s.ctx, &mut s.loupe, Vec::new());
+                let button = s.loupe.folder_delete.as_ref().unwrap().delete_button;
+                s.ctx
+                    .memory_mut(|memory| memory.request_focus(button.unwrap()));
+                frame(&s.ctx, &mut s.loupe, Vec::new());
+                s.key(Key::Enter);
+                s.wait("the request", |l| phase(l) == Some(FolderDeletePhase::Sent));
+                assert_eq!(s.loupe.folder_deletes_sent.len(), 1);
+            }
+
+            #[test]
+            fn the_real_count_asks_about_what_the_folder_holds() {
+                let mut s = Sheet::new("delete-count");
+                std::fs::write(s.folder.join("notes.txt"), "x").unwrap();
+                s.loupe.folder_looks_held = None;
+                s.loupe.run_command(&s.ctx, Command::DeleteFolder);
+                s.wait("the count", |l| {
+                    phase(l).is_none_or(|phase| phase == FolderDeletePhase::Asking)
+                });
+                let look = s
+                    .loupe
+                    .folder_delete
+                    .as_ref()
+                    .and_then(|run| run.look.clone())
+                    .unwrap_or_else(|| panic!("{}", state(&s.loupe)));
+                assert_eq!((look.images, look.other_files), (2, 1));
+                assert_eq!(look.names, ["notes.txt"]);
+                assert!(s.shows(&rawstride::delete_folder_question_text(&look)));
+                s.click("Cancel");
+                assert!(s.folder.join("a.jpg").is_file());
+            }
+
+            #[test]
+            fn a_refused_or_stopped_count_gives_no_question_and_says_why() {
+                let mut s = Sheet::new("delete-no-question");
+                for stopped in [false, true] {
+                    s.loupe.run_command(&s.ctx, Command::DeleteFolder);
+                    let count = counting(&s.ctx, &mut s.loupe);
+                    let expected = if stopped {
+                        drop(count);
+                        rawstride::delete_folder_count_stopped_text(&s.folder)
+                    } else {
+                        let refused = Refused {
+                            reason: Reason::OnlyInCloud,
+                            item: Some(s.folder.join("a.jpg")),
+                        };
+                        count.send(Err(refused.clone())).unwrap();
+                        rawstride::delete_folder_refused_text(&s.folder, &refused)
+                    };
+                    s.wait("the refusal", |l| l.folder_delete.is_none());
+                    assert_eq!(s.status(), expected);
+                    assert!(s.in_tasks(&expected));
+                }
+                std::fs::remove_dir_all(&s.folder).unwrap();
+                s.loupe.run_command(&s.ctx, Command::DeleteFolder);
+                assert!(s.loupe.folder_delete.is_none());
+                assert_eq!(
+                    s.status(),
+                    format!(
+                        "{} cannot be deleted: the folder no longer exists.",
+                        s.folder.display()
+                    )
+                );
+            }
+
+            // --- What refuses it and what it waits for ---
+
+            #[test]
+            fn a_running_imports_folders_refuse_it_before_the_question_also_through_a_link() {
+                let mut s = Sheet::new("delete-import");
+                let link = s.folder.with_file_name("Link");
+                junction(&link, &s.folder);
+                let elsewhere = text(&s.folder.with_file_name("Elsewhere"));
+                let above = text(s.folder.parent().unwrap());
+                let inside = text(&s.folder.join("Day"));
+                let form = |source: &str, dest: &str, backup: &str| crate::ImportForm {
+                    source: source.into(),
+                    dest: dest.into(),
+                    backup_on: !backup.is_empty(),
+                    backup: backup.into(),
+                    ..Default::default()
+                };
+                let itself = text(&s.folder);
+                let expected = rawstride::delete_folder_import_running_text(&s.folder);
+                for used in [itself.as_str(), &above, &inside, &text(&link)] {
+                    for form in [
+                        form(used, &elsewhere, ""),
+                        form(&elsewhere, used, ""),
+                        form(&elsewhere, &elsewhere, used),
+                    ] {
+                        import_ready(&mut s.loupe, form.clone());
+                        assert!(s.loupe.import_dialog.as_mut().unwrap().start().is_some());
+                        s.loupe.message = None;
+                        s.loupe.run_command(&s.ctx, Command::DeleteFolder);
+                        assert!(s.loupe.folder_delete.is_none(), "{form:?}");
+                        assert_eq!(s.status(), expected, "{form:?}");
+                    }
+                }
+                import_ready(&mut s.loupe, form(&elsewhere, &elsewhere, ""));
+                assert!(s.loupe.import_dialog.as_mut().unwrap().start().is_some());
+                s.loupe.run_command(&s.ctx, Command::DeleteFolder);
+                assert_open(&s.loupe, &s.folder);
+                std::fs::remove_dir(link).unwrap();
+            }
+
+            #[test]
+            fn rawstride_started_inside_the_folder_refuses_it() {
+                let s = &mut Sheet::new("delete-cwd");
+                // The test program's own current folder; nothing is counted or sent.
+                let cwd = std::env::current_dir().unwrap();
+                for folder in [cwd.as_path(), cwd.parent().unwrap()] {
+                    let folder = rawstride::folder_spelling(folder).unwrap();
+                    s.loupe
+                        .library_action(crate::LibraryAction::DeleteFolder(folder.clone()));
+                    assert!(s.loupe.folder_delete.is_none());
+                    assert_eq!(
+                        s.status(),
+                        rawstride::delete_folder_started_inside_text(&folder)
+                    );
+                }
+                assert!(s.loupe.folder_looks_held.as_ref().unwrap().is_empty());
+            }
+
+            #[test]
+            fn an_import_begun_after_delete_refuses_the_request_and_everything_comes_back() {
+                let mut s = Sheet::new("delete-import-late");
+                asked(&s.ctx, &mut s.loupe, &s.folder);
+                s.loupe.import_destination = Some(s.folder.join("Day"));
+                s.click("Delete");
+                s.wait("the refusal", |l| l.folder_delete.is_none());
+                let expected = rawstride::delete_folder_import_running_text(&s.folder);
+                assert_eq!(s.status(), expected);
+                assert!(s.in_tasks(&expected));
+                assert!(s.loupe.folder_deletes_sent.is_empty());
+
+                // And when it begins between the first check and the watches' end.
+                s.loupe.import_destination = None;
+                asked(&s.ctx, &mut s.loupe, &s.folder);
+                s.loupe.folder_delete.as_mut().unwrap().phase =
+                    FolderDeletePhase::Watches(Instant::now());
+                s.loupe.hold_readers(&s.folder);
+                s.loupe.follow_tab_folders();
+                s.loupe.import_destination = Some(s.folder.clone());
+                s.wait("the refusal", |l| l.folder_delete.is_none());
+                assert_eq!(s.status(), expected);
+                assert!(s.loupe.folder_deletes_sent.is_empty());
+                s.loupe.import_destination = None;
+                s.assert_back();
+            }
+
+            #[test]
+            fn a_waiting_rating_is_written_before_the_count_starts() {
+                let mut s = Sheet::new("delete-rating");
+                let image = s.folder.join("a.jpg");
+                s.loupe
+                    .metadata
+                    .set_rating(&image, rawstride::RatingKey::Stars(4))
+                    .unwrap();
+                s.loupe.run_command(&s.ctx, Command::DeleteFolder);
+                assert_eq!(phase(&s.loupe), Some(FolderDeletePhase::Preparing));
+                s.loupe.advance_folder_delete(&s.ctx);
+                assert_eq!(phase(&s.loupe), Some(FolderDeletePhase::Preparing));
+                let _count = counting(&s.ctx, &mut s.loupe);
+                assert_eq!(s.loupe.metadata.pending_writes(), 0);
+                super::rename_folder::assert_written(image);
+            }
+
+            /// A file operation of images begun by a key during the wait makes the delete wait.
+            #[test]
+            fn an_image_move_makes_it_wait_and_blocks_a_new_one() {
+                let mut s = Sheet::new("delete-moves");
+                asked(&s.ctx, &mut s.loupe, &s.folder);
+                s.loupe.moves.running = Some(crate::MoveRun::Undo(Vec::new()));
+                let folder = s.folder.clone();
+                assert!(s.loupe.folder_delete_waits(&folder));
+                s.click("Cancel");
+                s.loupe.moves.running = Some(crate::MoveRun::Undo(Vec::new()));
+                s.loupe.run_command(&s.ctx, Command::DeleteFolder);
+                assert!(s.loupe.folder_delete.is_none());
+            }
+
+            type Gate = Arc<(Mutex<bool>, Condvar)>;
+
+            fn open_gate(gate: &Gate) {
+                *gate.0.lock().unwrap() = true;
+                gate.1.notify_all();
+            }
+
+            fn pass_gate(gate: &Gate) {
+                let mut open = gate.0.lock().unwrap();
+                while !*open {
+                    open = gate.1.wait(open).unwrap();
+                }
+            }
+
+            /// A backend whose file stays open until the test opens the gate; the flag is set when
+            /// a read has begun.
+            struct Reading(Gate, Arc<AtomicBool>);
+
+            impl rawstride_viewcore::Backend for Reading {
+                type Session = ();
+                fn open(
+                    &self,
+                    _: &Path,
+                    _: rawstride_viewcore::Source,
+                ) -> Result<((), rawstride_viewcore::ImageSize), rawstride_viewcore::DecodeError>
+                {
+                    self.1.store(true, SeqCst);
+                    pass_gate(&self.0);
+                    Err(rawstride_viewcore::DecodeError::new("no image"))
+                }
+                fn render_half(
+                    &self,
+                    _: &mut (),
+                ) -> Result<rawstride_viewcore::Rgb, rawstride_viewcore::DecodeError>
+                {
+                    Err(rawstride_viewcore::DecodeError::new("no image"))
+                }
+                fn render_region(
+                    &self,
+                    _: &mut (),
+                    _: rawstride_viewcore::Rect,
+                ) -> Result<rawstride_viewcore::Rgb, rawstride_viewcore::DecodeError>
+                {
+                    Err(rawstride_viewcore::DecodeError::new("no image"))
+                }
+            }
+
+            #[test]
+            fn a_reader_that_does_not_let_go_refuses_the_request() {
+                use rawstride::HistogramSubmit;
+                let mut s = Sheet::new("delete-reader");
+                let gate = Gate::default();
+                let begun = Arc::new(AtomicBool::new(false));
+                let reads = rawstride::HistogramReads::default();
+                let backend = Reading(gate.clone(), begun.clone());
+                s.loupe.histogram_reader = crate::HistogramReader::start(backend, reads);
+                asked(&s.ctx, &mut s.loupe, &s.folder);
+                let image = s.folder.join("a.jpg");
+                s.loupe
+                    .histogram_reader
+                    .read_histogram(
+                        image,
+                        rawstride_viewcore::Source::Jpeg,
+                        rawstride_viewcore::Levels::DEFAULT,
+                    )
+                    .unwrap();
+                // A read that has not begun is deferred by the hold and keeps no file open.
+                s.wait("the read to begin", |_| begun.load(SeqCst));
+                s.loupe.folder_timeout = Duration::ZERO;
+                s.click("Delete");
+                s.wait("the refusal", |l| l.folder_delete.is_none());
+                let expected = rawstride::delete_folder_reading_text(&s.folder);
+                assert_eq!(s.status(), expected);
+                assert!(s.in_tasks(&expected));
+                assert!(s.loupe.folder_deletes_sent.is_empty());
+                open_gate(&gate);
+                s.assert_still_watched();
+            }
+
+            #[test]
+            fn a_watch_that_does_not_end_refuses_the_request() {
+                let mut s = Sheet::new("delete-watch");
+                let gate = Gate::default();
+                let waits = gate.clone();
+                let begun = Arc::new(AtomicBool::new(false));
+                let wake = begun.clone();
+                // The watcher's thread stands in its first wake, so it cannot end the watch.
+                s.loupe.folder_watcher = crate::FolderWatcher::start(Box::new(move || {
+                    wake.store(true, SeqCst);
+                    pass_gate(&waits);
+                }));
+                s.loupe.watched_folders.clear();
+                s.loupe.watches_started.clear();
+                s.wait("the watcher to stand still", |_| begun.load(SeqCst));
+                asked(&s.ctx, &mut s.loupe, &s.folder);
+                s.loupe.folder_timeout = Duration::ZERO;
+                s.loupe.folder_delete.as_mut().unwrap().phase =
+                    FolderDeletePhase::Watches(Instant::now());
+                s.loupe.hold_readers(&s.folder);
+                s.loupe.follow_tab_folders();
+                s.wait("the refusal", |l| l.folder_delete.is_none());
+                let expected = rawstride::delete_folder_watching_text(&s.folder);
+                assert_eq!(s.status(), expected);
+                assert!(s.in_tasks(&expected));
+                assert!(s.loupe.folder_deletes_sent.is_empty());
+                open_gate(&gate);
+                s.assert_still_watched();
+            }
+
+            use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+            #[test]
+            fn a_tab_through_a_junction_has_its_watch_ended_and_is_closed_after_gone() {
+                let mut s = Sheet::new("delete-alias");
+                let link = s.folder.with_file_name("Link");
+                junction(&link, &s.folder);
+                // A folder has one tab whatever its spelling, so the second is on a subfolder.
+                std::fs::create_dir(s.folder.join("Day")).unwrap();
+                let watched = link.join("Day");
+                std::fs::write(watched.join("c.jpg"), "x").unwrap();
+                s.loupe
+                    .tabs
+                    .open_new(watched.clone(), vec![watched.join("c.jpg")], 0)
+                    .unwrap();
+                assert_eq!(s.loupe.tabs.tabs().len(), 2);
+                s.wait("the link's watch", |l| l.watches_started.contains(&watched));
+                s.sent();
+                assert!(s.loupe.watched_folders.is_empty());
+                s.answer(refused(Reason::OpenElsewhere));
+                s.wait("the link's watch to start again", |l| {
+                    l.watches_started.contains(&watched)
+                });
+                s.assert_back();
+                s.loupe.folder_deletes_sent.clear();
+                s.sent();
+                s.gone();
+                assert!(s.loupe.tabs.tabs_all().all(|tab| tab.folder.is_none()));
+                std::fs::remove_dir(link).unwrap();
+            }
+
+            // --- While it runs ---
+
+            #[test]
+            fn commands_in_the_folder_are_refused_with_the_deletes_own_texts() {
+                let mut s = Sheet::new("delete-refuses");
+                s.sent();
+                for (key, modifiers, reason) in [
+                    (Key::X, Modifiers::NONE, FolderText::Reject),
+                    (Key::P, Modifiers::NONE, FolderText::Pick),
+                    (Key::Delete, Modifiers::NONE, FolderText::Delete),
+                    (Key::Z, Modifiers::CTRL, FolderText::Undo),
+                    (Key::Num4, Modifiers::NONE, FolderText::Writing),
+                ] {
+                    self::key(&s.ctx, &mut s.loupe, key, modifiers);
+                    assert_eq!(
+                        s.status(),
+                        rawstride::delete_folder_blocks_text(reason),
+                        "{key:?}"
+                    );
+                    assert!(!s.loupe.moves.busy() && !s.loupe.delete.busy());
+                    assert_eq!(s.loupe.metadata.pending_writes(), 0);
+                }
+                for command in [
+                    Command::DeleteFolder,
+                    Command::RenameFolder,
+                    Command::MoveFolderTo,
+                ] {
+                    assert!(!s.loupe.command_enabled(command), "{command:?}");
+                }
+            }
+
+            #[test]
+            fn no_import_with_the_folder_in_it_starts_and_another_does() {
+                let mut s = Sheet::new("delete-start-import");
+                let elsewhere = s.folder.with_file_name("Elsewhere");
+                std::fs::create_dir(&elsewhere).unwrap();
+                s.sent();
+                let into = rawstride::import_into_deleting_text(&s.folder);
+                let from = rawstride::import_folder_deleting_text(&s.folder);
+                let inside = text(&s.folder.join("Day"));
+                let above = text(s.folder.parent().unwrap());
+                let elsewhere = text(&elsewhere);
+                for (source, dest, backup, expected) in [
+                    (elsewhere.as_str(), inside.as_str(), "", &into),
+                    (&elsewhere, &above, "", &into),
+                    (&elsewhere, &elsewhere, &inside, &into),
+                    (&inside, &elsewhere, "", &from),
+                    (&above, &elsewhere, "", &from),
+                ] {
+                    import_ready(
+                        &mut s.loupe,
+                        crate::ImportForm {
+                            source: source.into(),
+                            dest: dest.into(),
+                            backup_on: !backup.is_empty(),
+                            backup: backup.into(),
+                            ..Default::default()
+                        },
+                    );
+                    s.loupe.run_import(None);
+                    assert_eq!(s.status(), expected);
+                    assert_eq!(s.loupe.import_submit_error.as_ref(), Some(expected));
+                    assert!(!s.loupe.import_dialog.as_ref().unwrap().cancel());
+                }
+                s.loupe.import_submit_error = None;
+                import_ready(
+                    &mut s.loupe,
+                    crate::ImportForm {
+                        source: elsewhere.clone(),
+                        dest: elsewhere,
+                        ..Default::default()
+                    },
+                );
+                s.loupe.run_import(None);
+                assert!(s.loupe.import_dialog.as_ref().unwrap().cancel());
+            }
+
+            // --- The answers ---
+
+            #[test]
+            fn a_refusal_and_a_folder_still_whole_change_nothing_and_everything_comes_back() {
+                let mut s = Sheet::new("delete-refused");
+                s.loupe.library.favourites.add(s.folder.clone());
+                let whole = Outcome::StillThere {
+                    reason: failed(),
+                    missing: Vec::new(),
+                    left: vec![s.folder.join("a.jpg")],
+                };
+                let unknown = Outcome::Unknown {
+                    reason: Some(failed()),
+                };
+                for result in [refused(Reason::OpenElsewhere), Ok(whole), Ok(unknown)] {
+                    s.loupe.folder_deletes_sent.clear();
+                    s.sent();
+                    let expected = match &result {
+                        Ok(outcome) => rawstride::delete_folder_result_text(&s.folder, outcome),
+                        Err(refused) => rawstride::delete_folder_refused_text(&s.folder, refused),
+                    };
+                    s.answer(result);
+                    s.wait("the delete to end", |l| l.folder_delete.is_none());
+                    assert_eq!(s.status(), expected);
+                    assert!(s.in_tasks(&expected));
+                    s.assert_back();
+                    let tab = s.loupe.tabs.active().unwrap();
+                    assert_eq!(tab.folder.as_ref(), Some(&s.folder));
+                    assert_eq!(tab.files.len(), 2);
+                    assert!(s.loupe.library.favourites.contains(&s.folder));
+                }
+            }
+
+            #[test]
+            fn a_worker_that_stopped_is_not_known_even_when_the_folder_is_gone() {
+                let mut s = Sheet::new("delete-stopped");
+                s.loupe.library.favourites.add(s.folder.clone());
+                s.sent();
+                std::fs::remove_dir_all(&s.folder).unwrap();
+                s.loupe.metadata.stop_worker_for_test();
+                s.loupe.advance_folder_delete(&s.ctx);
+                assert!(s.loupe.folder_delete.is_none());
+                let expected = rawstride::delete_folder_result_text(
+                    &s.folder,
+                    &Outcome::Unknown { reason: None },
+                );
+                assert_eq!(s.status(), expected);
+                assert!(s.in_tasks(&expected));
+                assert!(s.loupe.library.favourites.contains(&s.folder));
+                assert_eq!(
+                    s.loupe.tabs.active().unwrap().folder.as_ref(),
+                    Some(&s.folder)
+                );
+                assert_eq!(s.loupe.changing_folder(), None);
+                let folder = s.folder.clone();
+                assert_reads_again(&mut s.loupe, &folder);
+            }
+
+            #[test]
+            fn other_contents_are_asked_about_again_each_time() {
+                let mut s = Sheet::new("delete-differs");
+                s.sent();
+                for images in [3, 4] {
+                    let new = Look { images, ..s.look() };
+                    s.answer(Ok(Outcome::Differs(Box::new(new.clone()))));
+                    s.wait("the question again", |l| {
+                        phase(l) == Some(FolderDeletePhase::Asking)
+                    });
+                    s.assert_back();
+                    let changed = rawstride::delete_folder_changed_text(&s.folder);
+                    assert_eq!(s.status(), changed);
+                    assert!(s.shows(&changed));
+                    assert!(s.shows(&rawstride::delete_folder_question_text(&new)));
+                    // Cancel is the default: Delete does not have the focus.
+                    let button = s.loupe.folder_delete.as_ref().unwrap().delete_button;
+                    assert!(!s.ctx.memory(|memory| memory.has_focus(button.unwrap())));
+                    s.click("Delete");
+                    s.wait("the next request", |l| {
+                        phase(l) == Some(FolderDeletePhase::Sent)
+                    });
+                    assert_eq!(s.loupe.folder_deletes_sent.last(), Some(&new));
+                }
+                assert_eq!(s.loupe.folder_deletes_sent.len(), 3);
+                s.answer(Ok(Outcome::Differs(Box::new(s.look()))));
+                s.wait("the question again", |l| {
+                    phase(l) == Some(FolderDeletePhase::Asking)
+                });
+                s.key(Key::Enter);
+                assert!(s.loupe.folder_delete.is_none());
+                assert_eq!(s.loupe.folder_deletes_sent.len(), 3);
+                assert!(s.folder.join("a.jpg").is_file());
+            }
+
+            #[test]
+            fn a_partial_delete_forgets_only_what_is_gone() {
+                let mut s = Sheet::new("delete-partly");
+                let day = s.folder.join("Day");
+                let night = s.folder.join("Night");
+                for sub in [&day, &night] {
+                    std::fs::create_dir(sub).unwrap();
+                    std::fs::copy(s.folder.join("a.jpg"), sub.join("c.jpg")).unwrap();
+                    s.loupe
+                        .tabs
+                        .open_new(sub.clone(), vec![sub.join("c.jpg")], 0)
+                        .unwrap();
+                }
+                s.loupe.tabs.activate(0);
+                s.loupe.library.favourites.add(day.clone());
+                s.loupe.library.recent.record(day.clone());
+                s.loupe.moves.undo.push_folder(rawstride::FolderStep {
+                    old: s.folder.join("Old"),
+                    new: day.clone(),
+                    kind: rawstride::FolderStepKind::Rename,
+                });
+                asked(&s.ctx, &mut s.loupe, &s.folder);
+                let item = |path: &str, kind| Item {
+                    path: path.into(),
+                    kind,
+                    bytes: 0,
+                    written: None,
+                };
+                let shown = s.loupe.folder_delete.as_mut().unwrap().look.as_mut();
+                shown.unwrap().items = vec![
+                    item("Day", Kind::Folder),
+                    item(r"Day\c.jpg", Kind::File),
+                    item("Night", Kind::Folder),
+                    item("a.jpg", Kind::File),
+                ];
+                s.click("Delete");
+                s.wait("the request", |l| phase(l) == Some(FolderDeletePhase::Sent));
+                std::fs::remove_dir_all(&day).unwrap();
+                std::fs::remove_file(s.folder.join("a.jpg")).unwrap();
+                let outcome = Outcome::StillThere {
+                    reason: failed(),
+                    missing: vec![day.clone(), day.join("c.jpg"), s.folder.join("a.jpg")],
+                    left: vec![s.folder.join("b.jpg"), night.clone()],
+                };
+                let expected = rawstride::delete_folder_result_text(&s.folder, &outcome);
+                s.answer(Ok(outcome));
+                s.wait("the delete to end", |l| l.folder_delete.is_none());
+                assert_eq!(s.status(), expected);
+                assert!(s.in_tasks(&expected));
+                let open: Vec<_> = s
+                    .loupe
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .map(|tab| (tab.folder.clone().unwrap(), tab.files.to_vec()))
+                    .collect();
+                assert_eq!(
+                    open,
+                    [
+                        (s.folder.clone(), vec![s.folder.join("b.jpg")]),
+                        (night.clone(), vec![night.join("c.jpg")]),
+                    ]
+                );
+                assert!(s.loupe.library.favourites.contains(&day));
+                assert!(s.loupe.library.recent.contains(&day));
+                assert!(s.loupe.moves.undo.pop().is_some());
+                assert!(!s.loupe.metadata.rating_known(&s.folder.join("a.jpg")));
+                s.assert_back();
+            }
+
+            #[test]
+            fn after_gone_the_lists_the_undo_and_the_last_tab_forget_the_folder() {
+                let mut s = Sheet::new("delete-gone");
+                let day = s.folder.join("Day");
+                std::fs::create_dir(&day).unwrap();
+                let beside = s.folder.with_file_name("Beside");
+                std::fs::create_dir(&beside).unwrap();
+                // Both tabs of the shown set and one of the hidden set are in the folder.
+                s.loupe
+                    .tabs
+                    .open_new(day.clone(), vec![day.join("c.jpg")], 0)
+                    .unwrap();
+                s.loupe.tabs.switch_mode();
+                s.loupe
+                    .tabs
+                    .open_in_active(day.clone(), vec![day.join("c.jpg")], 0)
+                    .unwrap();
+                s.loupe.tabs.switch_mode();
+                for path in [&s.folder, &beside] {
+                    s.loupe.library.favourites.add(path.clone());
+                }
+                s.loupe.library.recent.record(day.clone());
+                for old in [&beside, &day] {
+                    s.loupe.moves.undo.push_folder(rawstride::FolderStep {
+                        old: old.with_file_name("Before"),
+                        new: old.clone(),
+                        kind: rawstride::FolderStepKind::Rename,
+                    });
+                }
+                s.loupe.last_form.dest = text(&day);
+                let settings = s.folder.with_file_name("settings.txt");
+                s.loupe.settings_path = Some(settings.clone());
+                s.sent();
+                s.gone();
+                assert_eq!(
+                    s.status(),
+                    rawstride::delete_folder_result_text(&s.folder, &Outcome::Gone)
+                );
+                assert_eq!(s.loupe.tasks.errors().count(), 0);
+                assert_eq!(s.loupe.tabs.tabs().len(), 1);
+                assert!(s.loupe.tabs.tabs_all().all(|tab| tab.folder.is_none()));
+                assert_eq!(s.loupe.tabs.tabs_all().count(), 2);
+                let (_, library, errors) = rawstride::load_settings_and_library(&settings);
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_eq!(library.favourites, std::slice::from_ref(&beside));
+                assert!(library.recent.is_empty());
+                let Some(rawstride::UndoStep::Folder(step)) = s.loupe.moves.undo.pop() else {
+                    panic!("the step of the other folder is gone");
+                };
+                assert_eq!(step.new, beside);
+                assert!(s.loupe.moves.undo.pop().is_none());
+                // The import keeps its paths (FO-Q48).
+                assert_eq!(s.loupe.last_form.dest, text(&day));
+            }
+
+            #[test]
+            fn after_gone_the_preview_and_the_compare_close_and_the_next_tab_is_loaded() {
+                for compare in [false, true] {
+                    let mut s = Sheet::new("delete-preview");
+                    let beside = s.folder.with_file_name("Beside");
+                    std::fs::create_dir(&beside).unwrap();
+                    let image = beside.join("d.jpg");
+                    std::fs::copy(s.folder.join("a.jpg"), &image).unwrap();
+                    s.loupe
+                        .tabs
+                        .open_new(beside.clone(), vec![image.clone()], 0)
+                        .unwrap();
+                    s.loupe.tabs.activate(0);
+                    s.loupe.load_active_tab();
+                    assert!(s.loupe.switch_mode(ViewMode::Loupe).is_some());
+                    if compare {
+                        s.loupe.open_compare();
+                        assert!(s.loupe.compare.is_some());
+                    }
+                    s.sent();
+                    // A read of the folder's ratings is on its way when the answer comes.
+                    s.loupe.load_active_tab();
+                    s.gone();
+                    frame(&s.ctx, &mut s.loupe, Vec::new());
+                    assert!(!s.loupe.in_preview());
+                    assert!(s.loupe.compare.is_none());
+                    assert_eq!(
+                        s.loupe.tabs.active().unwrap().folder.as_ref(),
+                        Some(&beside)
+                    );
+                    // The worker answers in order: the late read has been answered too.
+                    s.wait("the other tab's ratings", |l| {
+                        l.metadata.ratings_ready() && l.metadata.rating_known(&image)
+                    });
+                    for name in ["a.jpg", "b.jpg"] {
+                        let gone = s.folder.join(name);
+                        assert!(!s.loupe.metadata.rating_known(&gone));
+                        assert!(!s.loupe.metadata.keeps_rating(&gone));
+                    }
+                    assert_eq!(s.loupe.tasks.errors().count(), 0);
+                }
+            }
+
+            // --- Closing RawStride ---
+
+            #[test]
+            fn closing_before_the_request_drops_the_delete_and_is_not_held_back() {
+                for shown in [true, false] {
+                    let mut s = Sheet::new("delete-close-early");
+                    for running in [false, true] {
+                        asked(&s.ctx, &mut s.loupe, &s.folder);
+                        if running {
+                            s.loupe.hold_readers(&s.folder);
+                            s.loupe.folder_delete.as_mut().unwrap().phase =
+                                FolderDeletePhase::Watches(Instant::now());
+                        }
+                        let commands = if shown {
+                            close(&s.ctx, &mut s.loupe)
+                        } else {
+                            minimized(&s.ctx, &mut s.loupe, true)
+                        };
+                        assert!(!commands.contains(&ViewportCommand::CancelClose));
+                        assert!(s.loupe.folder_delete.is_none());
+                        assert!(s.loupe.folder_deletes_sent.is_empty());
+                        s.assert_back();
+                    }
+                }
+            }
+
+            #[test]
+            fn closing_after_the_request_waits_and_closes_only_after_gone() {
+                for shown in [true, false] {
+                    let mut s = Sheet::new("delete-close");
+                    let answers = [
+                        refused(Reason::OpenElsewhere),
+                        Ok(Outcome::Unknown { reason: None }),
+                        Ok(Outcome::StillThere {
+                            reason: failed(),
+                            missing: vec![s.folder.join("x.jpg")],
+                            left: vec![s.folder.join("a.jpg")],
+                        }),
+                        Ok(Outcome::Differs(Box::new(s.look()))),
+                        Ok(Outcome::Gone),
+                    ];
+                    for result in answers {
+                        let gone = matches!(result, Ok(Outcome::Gone));
+                        let asks = matches!(result, Ok(Outcome::Differs(_)));
+                        s.loupe.folder_deletes_sent.clear();
+                        s.sent();
+                        let run = |s: &mut Sheet, closes: bool| match (shown, closes) {
+                            (true, true) => close(&s.ctx, &mut s.loupe),
+                            (true, false) => frame_with(&s.ctx, &mut s.loupe, screen(Vec::new())).1,
+                            (false, closes) => minimized(&s.ctx, &mut s.loupe, closes),
+                        };
+                        let commands = run(&mut s, true);
+                        assert!(commands.contains(&ViewportCommand::CancelClose));
+                        assert_eq!(s.status(), rawstride::delete_folder_closing_text(&s.folder));
+                        assert_eq!(phase(&s.loupe), Some(FolderDeletePhase::Sent));
+                        if gone {
+                            std::fs::remove_dir_all(&s.folder).unwrap();
+                        }
+                        s.answer(result);
+                        let mut commands = Vec::new();
+                        for _ in 0..3 {
+                            commands.extend(run(&mut s, false));
+                        }
+                        assert_eq!(
+                            commands.contains(&ViewportCommand::Close),
+                            gone,
+                            "{}",
+                            state(&s.loupe)
+                        );
+                        assert!(!s.loupe.close_after_delete);
+                        assert_ne!(s.status(), rawstride::delete_folder_closing_text(&s.folder));
+                        if asks {
+                            assert_eq!(phase(&s.loupe), Some(FolderDeletePhase::Asking));
+                            s.click("Cancel");
+                        }
+                        assert!(s.loupe.folder_delete.is_none());
+                        if !gone {
+                            s.assert_back();
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn a_part_that_did_not_follow_is_told_and_drops_the_close() {
+                let mut s = Sheet::new("delete-close-failed");
+                // A folder stands where the settings are written.
+                let settings = s.folder.with_file_name("settings.txt");
+                std::fs::create_dir(&settings).unwrap();
+                s.loupe.settings_path = Some(settings);
+                s.loupe.library.favourites.add(s.folder.clone());
+                s.sent();
+                assert!(close(&s.ctx, &mut s.loupe).contains(&ViewportCommand::CancelClose));
+                std::fs::remove_dir_all(&s.folder).unwrap();
+                s.answer(Ok(Outcome::Gone));
+                let mut commands = Vec::new();
+                for _ in 0..3 {
+                    commands.extend(frame_with(&s.ctx, &mut s.loupe, screen(Vec::new())).1);
+                }
+                assert!(s.loupe.folder_delete.is_none());
+                assert!(!commands.contains(&ViewportCommand::Close));
+                let start = format!(
+                    "{} was deleted, but RawStride could not save its lists of folders: ",
+                    s.folder.display()
+                );
+                assert!(s.status().starts_with(&start), "{}", s.status());
+                let status = s.status().to_owned();
+                assert!(s.in_tasks(&status));
+                // The other parts followed.
+                assert!(!s.loupe.library.favourites.contains(&s.folder));
+                assert!(s.loupe.tabs.tabs_all().all(|tab| tab.folder.is_none()));
             }
         }
 
@@ -45023,62 +47615,69 @@ mod tests {
                 );
             }
 
+            /// The library with the folder `name` as its row of the kind `row`.
+            #[cfg(windows)]
+            fn folder_row(name: &str, row: &str) -> (Window, PathBuf) {
+                let mut window = Window::new(name);
+                let old = if row == "catalog" {
+                    let child = window.dir.0.join(name);
+                    std::fs::create_dir(&child).unwrap();
+                    child
+                } else {
+                    window.dir.0.clone()
+                };
+                let place = rawstride::catalog_place(&old).unwrap();
+                let loupe = &mut window.loupe;
+                loupe.settings.shell.library_folders = ColumnState::Open;
+                loupe.settings.shell.library_recent = ColumnState::Open;
+                loupe.settings.shell.library_favourites = ColumnState::Open;
+                match row {
+                    "tree" => {
+                        let drive = Drive::new(place.letter, DriveKind::Fixed, None);
+                        let root = drive.root();
+                        loupe.library.tree = FolderTree::from_drives(&[drive]);
+                        loupe.library.tree.toggle(&root, &|_| Ok(vec![old.clone()]));
+                    }
+                    "favorite" => {
+                        loupe.library.favourites.add(old.clone());
+                    }
+                    "recent" => loupe.library.recent.record(old.clone()),
+                    _ => {
+                        window.open();
+                        window.click_library_row("Catalog");
+                        window.loupe.settings.shell.library_catalog = ColumnState::Open;
+                        window.loupe.library_catalog_rows = Some(Ok(catalog_rows(
+                            LibrarySummary {
+                                folders: vec![],
+                                months: vec![],
+                                undated: false,
+                                missing: 0,
+                                unreadable: 0,
+                            },
+                            vec![RootRow {
+                                volume_key: place.volume_key.clone(),
+                                label: place.label,
+                                last_letter: Some(place.letter),
+                                last_seen: None,
+                                path: place.path,
+                            }],
+                            &read_drives(),
+                            Path::is_dir,
+                        )));
+                        window
+                            .loupe
+                            .library_catalog
+                            .toggle(CatalogRowId::Disk(place.volume_key));
+                    }
+                }
+                (window, old)
+            }
+
             #[cfg(windows)]
             fn folder_menus(prefix: &str, item: &str, assert_open: fn(&Loupe, &Path)) {
                 for row in ["tree", "favorite", "recent", "catalog"] {
                     let name = &format!("{prefix}-{row}");
-                    let mut window = Window::new(name);
-                    let old = if row == "catalog" {
-                        let child = window.dir.0.join(name);
-                        std::fs::create_dir(&child).unwrap();
-                        child
-                    } else {
-                        window.dir.0.clone()
-                    };
-                    let place = rawstride::catalog_place(&old).unwrap();
-                    let loupe = &mut window.loupe;
-                    loupe.settings.shell.library_folders = ColumnState::Open;
-                    loupe.settings.shell.library_recent = ColumnState::Open;
-                    loupe.settings.shell.library_favourites = ColumnState::Open;
-                    match row {
-                        "tree" => {
-                            let drive = Drive::new(place.letter, DriveKind::Fixed, None);
-                            let root = drive.root();
-                            loupe.library.tree = FolderTree::from_drives(&[drive]);
-                            loupe.library.tree.toggle(&root, &|_| Ok(vec![old.clone()]));
-                        }
-                        "favorite" => {
-                            loupe.library.favourites.add(old.clone());
-                        }
-                        "recent" => loupe.library.recent.record(old.clone()),
-                        _ => {
-                            window.open();
-                            window.click_library_row("Catalog");
-                            window.loupe.settings.shell.library_catalog = ColumnState::Open;
-                            window.loupe.library_catalog_rows = Some(Ok(catalog_rows(
-                                LibrarySummary {
-                                    folders: vec![],
-                                    months: vec![],
-                                    undated: false,
-                                    missing: 0,
-                                    unreadable: 0,
-                                },
-                                vec![RootRow {
-                                    volume_key: place.volume_key.clone(),
-                                    label: place.label,
-                                    last_letter: Some(place.letter),
-                                    last_seen: None,
-                                    path: place.path,
-                                }],
-                                &read_drives(),
-                                Path::is_dir,
-                            )));
-                            window
-                                .loupe
-                                .library_catalog
-                                .toggle(CatalogRowId::Disk(place.volume_key));
-                        }
-                    }
+                    let (mut window, old) = folder_row(name, row);
                     let shapes = window.library_frame(vec![]);
                     let pos = visible_menu_label(&shapes, name)
                         .unwrap_or_else(|| panic!("missing row {name}"));
@@ -45108,6 +47707,166 @@ mod tests {
                         window.library_frame(pointer_event(pos, pressed));
                     }
                     assert_open(&window.loupe, &old);
+                }
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn delete_folder_from_tree_favorite_recent_and_connected_catalog_row() {
+                folder_menus(
+                    "delete",
+                    "Delete Folder…",
+                    super::delete_folder::assert_open,
+                );
+            }
+
+            /// `Summer` and `Summer.` side by side, which only a path with `\\?\` can make.
+            #[cfg(windows)]
+            #[test]
+            fn delete_folder_refuses_a_name_windows_reads_as_its_neighbour() {
+                use rawstride_metadata::folder_delete::{Reason, Refused};
+                let mut w = Window::new("delete-neighbour");
+                let base = w.dir.0.clone();
+                let exact = |path: &Path| PathBuf::from(format!(r"\\?\{}", path.display()));
+                let names = ["Summer", "Summer.", "Winter", "Winter "];
+                for name in names {
+                    std::fs::create_dir_all(exact(&base).join(name).join("Day")).unwrap();
+                }
+                let refuses = [
+                    base.join("Summer."),
+                    base.join("Winter "),
+                    base.join("Summer.").join("Day"),
+                    base.join("Winter ").join("Day"),
+                ];
+                let letter = rawstride::catalog_place(&base).unwrap().letter;
+                let drive = Drive::new(letter, DriveKind::Fixed, None);
+                let root = drive.root();
+                w.loupe.settings.shell.library_folders = ColumnState::Open;
+                super::delete_folder::hold_looks(&w.ctx, &mut w.loupe);
+                for folder in &refuses {
+                    w.loupe.library.tree = FolderTree::from_drives(std::slice::from_ref(&drive));
+                    w.loupe
+                        .library
+                        .tree
+                        .toggle(&root, &|_| Ok(vec![folder.clone()]));
+                    let name = rawstride::library::display_name(folder);
+                    let shapes = w.library_frame(vec![]);
+                    let pos = visible_menu_label(&shapes, &name).unwrap();
+                    for pressed in [true, false] {
+                        w.library_frame(vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Secondary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ]);
+                    }
+                    w.library_frame(vec![]);
+                    let pos =
+                        visible_menu_label(&w.library_frame(vec![]), "Delete Folder…").unwrap();
+                    for pressed in [true, false] {
+                        w.library_frame(pointer_event(pos, pressed));
+                    }
+                    assert!(w.loupe.folder_delete.is_none(), "{folder:?}");
+                    let refused = Refused {
+                        reason: Reason::InvalidPath,
+                        item: None,
+                    };
+                    let expected = rawstride::delete_folder_refused_text(folder, &refused);
+                    assert_eq!(w.loupe.message, Some(expected));
+                    assert!(w.loupe.folder_looks_held.as_ref().unwrap().is_empty());
+                    assert!(w.loupe.folder_deletes_sent.is_empty());
+                }
+                // The neighbour itself, and `.` and `..` in a path, are no such names.
+                for folder in [base.join("Summer"), base.join(r"Winter\..\.\Summer\Day")] {
+                    w.loupe
+                        .library_action(LibraryAction::DeleteFolder(folder.clone()));
+                    let run = w.loupe.folder_delete.take();
+                    assert!(run.is_some(), "{folder:?}: {:?}", w.loupe.message);
+                }
+                for name in names {
+                    std::fs::remove_dir_all(exact(&base).join(name)).unwrap();
+                }
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn delete_folder_is_greyed_in_every_library_menu_with_each_reason() {
+                use crate::{FolderText, MoveRun, folder_text};
+                for row in ["tree", "favorite", "recent", "catalog"] {
+                    for (kind, reason) in [
+                        ("missing", FolderText::Missing),
+                        ("moving", FolderText::ImagesMoving),
+                        ("deleting", FolderText::Deleting),
+                        ("folder", FolderText::Deleting),
+                        ("renaming", FolderText::Busy),
+                    ] {
+                        // The tree and the catalog list only folders that are there.
+                        if kind == "missing" && matches!(row, "tree" | "catalog") {
+                            continue;
+                        }
+                        let name = &format!("grey-{row}-{kind}");
+                        let (mut w, old) = folder_row(name, row);
+                        w.ctx.all_styles_mut(|style| {
+                            style.interaction.tooltip_delay = 0.0;
+                            style.interaction.show_tooltips_only_when_still = false;
+                        });
+                        match kind {
+                            "missing" => {
+                                std::fs::remove_dir_all(&old).unwrap();
+                                w.loupe.library.favourites.check_folders();
+                                w.loupe.library.recent.check_folders();
+                            }
+                            "moving" => w.loupe.moves.running = Some(MoveRun::Undo(Vec::new())),
+                            "deleting" => {
+                                w.loupe.delete = crate::DeleteStep::Preparing {
+                                    images: Vec::new(),
+                                    id: None,
+                                };
+                            }
+                            "folder" => {
+                                let mut run = crate::FolderDelete::new(old.clone());
+                                run.phase = crate::FolderDeletePhase::Sent;
+                                w.loupe.folder_delete = Some(run);
+                            }
+                            _ => {
+                                w.loupe.open_rename(old.clone());
+                                w.loupe.folder_run.as_mut().unwrap().phase =
+                                    crate::FolderPhase::Writes;
+                            }
+                        }
+                        let shapes = w.library_frame(vec![]);
+                        let pos = visible_menu_label(&shapes, name).unwrap();
+                        for pressed in [true, false] {
+                            w.library_frame(vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Secondary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ]);
+                        }
+                        w.library_frame(vec![]);
+                        let pos = visible_menu_label(&w.library_frame(vec![]), "Delete Folder…")
+                            .unwrap_or_else(|| panic!("missing menu for {name}"));
+                        w.library_frame(vec![egui::Event::PointerMoved(pos)]);
+                        // Advance egui's simulated clock past its post-click tooltip suppression.
+                        let text = folder_text(reason);
+                        assert!(
+                            (0..60).any(|_| {
+                                visible_menu_label(&w.library_frame(vec![]), &text).is_some()
+                            }),
+                            "{name}: {text}"
+                        );
+                        for pressed in [true, false] {
+                            let (_, actions) = w.library_frame_actions(pointer_event(pos, pressed));
+                            assert!(actions.is_empty(), "{name}: {actions:?}");
+                        }
+                    }
                 }
             }
 
@@ -46720,6 +49479,404 @@ mod tests {
                 use rawstride::{CatalogDraft, CatalogPlace, OwnWrite, catalog_place};
                 use rawstride_catalog::Reader;
                 use rawstride_metadata::{DeleteError, DeleteRefusal};
+
+                /// The catalog's part of "Delete Folder…" (ADR 0035 §2.10, T649 points 4 and 7).
+                mod delete_folder {
+                    use super::super::super::delete_folder::{
+                        asked, click_label, find, frame, hold_looks, key, phase, sent, wait,
+                    };
+                    use super::*;
+                    use crate::FolderDeletePhase;
+                    use rawstride_metadata::folder_delete::{Outcome, Reason, Refused};
+
+                    /// `Photos` with one image, in the catalog folder `root` (a path under the
+                    /// test's own folder, empty for that folder itself), read into the catalog.
+                    fn window(name: &str, root: &str) -> Option<(Window, PathBuf)> {
+                        let mut w = Window::with_journal(name, true);
+                        w.photos()?;
+                        w.open();
+                        hold_looks(&w.ctx, &mut w.loupe);
+                        let mut place = catalog_place(&w.dir.0).unwrap();
+                        if !root.is_empty() {
+                            place.path = format!(r"{}\{root}", place.path);
+                        }
+                        w.store(&place);
+                        w.loupe.run_command(&w.ctx, Command::UpdateCatalog);
+                        w.finish();
+                        let folder = w.dir.0.join("Photos");
+                        assert!(in_catalog(&w), "{:?}", rows(&w));
+                        w.loupe
+                            .tabs
+                            .open_in_active(folder.clone(), vec![folder.join("image.jpg")], 0)
+                            .unwrap();
+                        w.loupe.load_active_tab();
+                        Some((w, folder))
+                    }
+
+                    fn rows(w: &Window) -> Vec<String> {
+                        let reader = Reader::open(w.loupe.catalog.path().unwrap()).unwrap();
+                        let folders = reader.library().unwrap().folders;
+                        folders.into_iter().map(|(_, path)| path).collect()
+                    }
+
+                    fn in_catalog(w: &Window) -> bool {
+                        rows(w)
+                            .iter()
+                            .any(|path| path.to_lowercase().ends_with(r"\photos"))
+                    }
+
+                    fn gone(w: &mut Window, folder: &Path) {
+                        std::fs::remove_dir_all(folder).unwrap();
+                        w.loupe
+                            .metadata
+                            .answer_folder_delete(folder, Ok(Outcome::Gone));
+                    }
+
+                    fn ended(w: &mut Window) {
+                        wait(&w.ctx, &mut w.loupe, "the delete to end", |l| {
+                            l.folder_delete.is_none()
+                        });
+                    }
+
+                    #[test]
+                    fn after_gone_the_catalog_forgets_the_folder_in_any_letter_case() {
+                        // The catalog folder holds the folder, is it, and is it in other letters.
+                        for (name, root, roots_left) in [
+                            ("delete-under-root", "", 1),
+                            ("delete-root", "Photos", 0),
+                            ("delete-root-case", "PHOTOS", 0),
+                        ] {
+                            let Some((mut w, folder)) = window(name, root) else {
+                                return;
+                            };
+                            sent(&w.ctx, &mut w.loupe, &folder);
+                            gone(&mut w, &folder);
+                            ended(&mut w);
+                            assert!(!in_catalog(&w), "{name}: {:?}", rows(&w));
+                            assert_eq!(
+                                w.loupe.catalog.roots().unwrap().len(),
+                                roots_left,
+                                "{name}"
+                            );
+                            w.finish();
+                            assert_eq!(
+                                w.loupe.message,
+                                Some(rawstride::delete_folder_result_text(
+                                    &folder,
+                                    &Outcome::Gone
+                                ))
+                            );
+                        }
+                    }
+
+                    #[test]
+                    fn a_catalog_tab_loses_the_images_and_its_folders_tab_is_closed() {
+                        let Some((mut w, folder)) = window("delete-catalog-tabs", "") else {
+                            return;
+                        };
+                        w.loupe.open_catalog_kind(CatalogKind::AllPhotos);
+                        // Two images lie beside the folder and one in it.
+                        wait(&w.ctx, &mut w.loupe, "the catalog's images", |l| {
+                            l.tabs.active().is_some_and(|tab| tab.files.len() == 3)
+                        });
+                        sent(&w.ctx, &mut w.loupe, &folder);
+                        gone(&mut w, &folder);
+                        ended(&mut w);
+                        let tab = w.loupe.tabs.active().unwrap();
+                        assert!(tab.catalog.is_some());
+                        assert_eq!(tab.files.len(), 2);
+                        assert!(!tab.files.paths().any(|path| path.starts_with(&folder)));
+                        assert!(w.loupe.tabs.tabs_all().all(|tab| tab.folder.is_none()));
+                    }
+
+                    /// Reads the catalog folder and stands still in it until `catalog_index.stop`.
+                    fn hold_index(w: &mut Window) {
+                        let letter = catalog_place(&w.dir.0).unwrap().letter;
+                        let roots = w.loupe.catalog.roots().unwrap();
+                        let roots = roots.into_iter().map(|root| IndexRoot {
+                            volume_key: root.volume_key,
+                            label: root.label,
+                            letter,
+                            path: root.path,
+                        });
+                        w.loupe.catalog_index.stop();
+                        w.loupe.catalog_index.pause();
+                        w.loupe.catalog_index.start(roots.collect(), false);
+                    }
+
+                    #[test]
+                    fn it_waits_for_catalog_work_and_takes_rating_keys_meanwhile() {
+                        let Some((mut w, folder)) = window("delete-wait", "") else {
+                            return;
+                        };
+                        wait(&w.ctx, &mut w.loupe, "the ratings", |l| {
+                            l.metadata.ratings_ready()
+                        });
+                        for cancel in [true, false] {
+                            asked(&w.ctx, &mut w.loupe, &folder);
+                            hold_index(&mut w);
+                            click_label(&w.ctx, &mut w.loupe, "Delete");
+                            assert_eq!(phase(&w.loupe), Some(FolderDeletePhase::Catalog));
+                            let text = rawstride::delete_folder_catalog_wait_text(&folder);
+                            assert!(find(&w.ctx, &mut w.loupe, &text).is_some());
+                            assert!(find(&w.ctx, &mut w.loupe, "Delete").is_none());
+                            if cancel {
+                                let none = egui::Modifiers::NONE;
+                                key(&w.ctx, &mut w.loupe, egui::Key::Num4, none);
+                                assert_eq!(w.loupe.metadata.pending_writes(), 1);
+                                key(&w.ctx, &mut w.loupe, egui::Key::Delete, none);
+                                assert!(!w.loupe.delete.busy());
+                                wait(&w.ctx, &mut w.loupe, "the rating", |l| {
+                                    l.metadata.pending_writes() == 0
+                                });
+                                super::super::super::rename_folder::assert_written(
+                                    folder.join("image.jpg"),
+                                );
+                                assert_eq!(phase(&w.loupe), Some(FolderDeletePhase::Catalog));
+                                click_label(&w.ctx, &mut w.loupe, "Cancel");
+                                assert!(w.loupe.folder_delete.is_none());
+                                w.loupe.catalog_index.stop();
+                                assert!(w.loupe.folder_deletes_sent.is_empty());
+                            }
+                        }
+                        // Work found once the readers are held lets them go and waits again.
+                        w.loupe.hold_readers(&folder);
+                        w.loupe.folder_delete.as_mut().unwrap().phase =
+                            FolderDeletePhase::Watches(Instant::now());
+                        w.loupe.follow_tab_folders();
+                        wait(&w.ctx, &mut w.loupe, "the wait again", |l| {
+                            phase(l) == Some(FolderDeletePhase::Catalog)
+                        });
+                        assert_eq!(w.loupe.changing_folder(), None);
+                        assert!(w.loupe.watched_folders.contains(&folder));
+                        assert!(w.loupe.folder_deletes_sent.is_empty());
+                        w.loupe.catalog_index.stop();
+                        wait(&w.ctx, &mut w.loupe, "the request", |l| {
+                            phase(l) == Some(FolderDeletePhase::Sent)
+                        });
+                    }
+
+                    #[test]
+                    fn catalog_work_asked_for_during_the_run_starts_when_it_has_ended() {
+                        let Some((mut w, folder)) = window("delete-kept", "") else {
+                            return;
+                        };
+                        let added = folder.join("later.jpg");
+                        for (ask, deleted) in [(0, false), (1, false), (0, true)] {
+                            w.loupe.folder_deletes_sent.clear();
+                            sent(&w.ctx, &mut w.loupe, &folder);
+                            if !deleted {
+                                std::fs::copy(folder.join("image.jpg"), &added).unwrap();
+                            }
+                            if ask == 0 {
+                                w.loupe.run_command(&w.ctx, Command::UpdateCatalog);
+                            } else {
+                                w.loupe.catalog_folders_changed(vec![folder.clone()]);
+                            }
+                            frame(&w.ctx, &mut w.loupe, Vec::new());
+                            assert!(!w.loupe.catalog_index.running());
+                            let kept = &w.loupe.folder_delete.as_ref().unwrap().catalog_work;
+                            assert!(!kept.is_empty());
+                            if deleted {
+                                gone(&mut w, &folder);
+                            } else {
+                                let refused = Refused {
+                                    reason: Reason::OpenElsewhere,
+                                    item: None,
+                                };
+                                w.loupe.metadata.answer_folder_delete(&folder, Err(refused));
+                            }
+                            ended(&mut w);
+                            // Only the refusal is in the list, no missing catalog folder.
+                            w.loupe.tasks.clear_errors();
+                            w.finish();
+                            let names = |w: &Window| {
+                                let place = catalog_place(&w.dir.0).unwrap();
+                                Reader::open(w.loupe.catalog.path().unwrap())
+                                    .unwrap()
+                                    .stamps(&place.volume_key, &place.path)
+                                    .unwrap()
+                                    .into_iter()
+                                    .filter(|stamp| !stamp.missing)
+                                    .filter(|stamp| stamp.folder.ends_with("Photos"))
+                                    .count()
+                            };
+                            assert_eq!(names(&w), if deleted { 0 } else { 2 });
+                            let _ = std::fs::remove_file(&added);
+                            if !deleted {
+                                w.loupe.run_command(&w.ctx, Command::UpdateCatalog);
+                                w.finish();
+                                assert_eq!(names(&w), 1);
+                            }
+                        }
+                    }
+
+                    #[test]
+                    fn a_kept_update_of_a_deleted_catalog_folder_does_not_report_it_missing() {
+                        let Some((mut w, folder)) = window("delete-kept-root", "Photos") else {
+                            return;
+                        };
+                        sent(&w.ctx, &mut w.loupe, &folder);
+                        w.loupe.run_command(&w.ctx, Command::UpdateCatalog);
+                        gone(&mut w, &folder);
+                        ended(&mut w);
+                        w.finish();
+                        assert!(w.loupe.catalog.roots().unwrap().is_empty());
+                    }
+
+                    #[test]
+                    fn a_closed_catalog_follows_when_it_opens_unless_the_folder_is_back() {
+                        for back in [false, true] {
+                            let Some((mut w, folder)) = window("delete-closed", "") else {
+                                return;
+                            };
+                            assert!(w.loupe.catalog.turn_off().is_empty());
+                            sent(&w.ctx, &mut w.loupe, &folder);
+                            gone(&mut w, &folder);
+                            ended(&mut w);
+                            assert_eq!(w.loupe.deferred_folder_changes.len(), 1);
+                            if back {
+                                std::fs::create_dir(&folder).unwrap();
+                                std::fs::copy(w.dir.0.join("a.jpg"), folder.join("image.jpg"))
+                                    .unwrap();
+                            }
+                            w.loupe.catalog.begin_turn_on();
+                            super::super::wait_for_catalog_opened(&mut w.loupe);
+                            assert!(w.loupe.deferred_folder_changes.is_empty());
+                            assert_eq!(w.loupe.folder_catalog.is_empty(), back);
+                            until_named("the removal", || {
+                                w.loupe.poll_catalog();
+                                w.loupe.folder_catalog.is_empty()
+                            });
+                            w.finish();
+                            assert_eq!(in_catalog(&w), back);
+                        }
+                    }
+
+                    /// As on a drive that is not connected: nothing says that the folder is gone.
+                    #[test]
+                    fn a_closed_catalog_keeps_the_folder_when_its_parent_is_missing_too() {
+                        let Some((mut w, photos)) = window("delete-closed-away", "") else {
+                            return;
+                        };
+                        let folder = photos.join("Day");
+                        std::fs::create_dir(&folder).unwrap();
+                        assert!(w.loupe.catalog.turn_off().is_empty());
+                        sent(&w.ctx, &mut w.loupe, &folder);
+                        gone(&mut w, &folder);
+                        ended(&mut w);
+                        assert_eq!(w.loupe.deferred_folder_changes.len(), 1);
+                        std::fs::remove_dir_all(&photos).unwrap();
+                        w.loupe.catalog.begin_turn_on();
+                        super::super::wait_for_catalog_opened(&mut w.loupe);
+                        assert!(w.loupe.deferred_folder_changes.is_empty());
+                        assert!(w.loupe.folder_catalog.is_empty());
+                    }
+
+                    #[test]
+                    fn a_folder_is_known_gone_only_from_its_parent_on_the_same_volume() {
+                        let w = Window::new("delete-known-gone");
+                        let key = catalog_place(&w.dir.0).unwrap().volume_key;
+                        let folder = w.dir.0.join("Summer");
+                        assert!(crate::known_gone(&folder, &key));
+                        assert!(!crate::known_gone(&folder, "another volume"));
+                        assert!(!crate::known_gone(&folder.join("Day"), &key));
+                        std::fs::create_dir(w.dir.0.join("SUMMER")).unwrap();
+                        assert!(!crate::known_gone(&folder, &key));
+                    }
+
+                    #[test]
+                    fn turning_the_catalog_on_in_settings_does_not_look_for_the_deleted_folder() {
+                        let Some((mut w, folder)) = window("delete-settings-on", "Photos") else {
+                            return;
+                        };
+                        let other = w.dir.0.join("Other");
+                        std::fs::create_dir(&other).unwrap();
+                        w.store(&catalog_place(&other).unwrap());
+                        let stored = w.loupe.catalog.roots().unwrap();
+                        assert_eq!(stored.len(), 2);
+                        assert!(w.loupe.catalog.turn_off().is_empty());
+                        sent(&w.ctx, &mut w.loupe, &folder);
+                        gone(&mut w, &folder);
+                        ended(&mut w);
+                        w.loupe.tasks.clear_errors();
+                        let draft = rawstride::CatalogDraft::new(true, &stored);
+                        w.loupe.save_catalog_page(draft, &stored, false);
+                        // The other catalog folder is read.
+                        assert!(w.loupe.catalog_index.running());
+                        w.finish();
+                        let errors: Vec<_> = w.loupe.tasks.errors().collect();
+                        assert!(errors.is_empty(), "{errors:?}");
+                        let roots = w.loupe.catalog.roots().unwrap();
+                        assert_eq!(roots.len(), 1);
+                        assert!(roots[0].path.ends_with("Other"));
+                    }
+
+                    #[test]
+                    fn closing_waits_for_the_catalogs_change_and_not_for_a_failed_one() {
+                        for fails in [false, true] {
+                            let Some((mut w, folder)) = window("delete-close-catalog", "") else {
+                                return;
+                            };
+                            sent(&w.ctx, &mut w.loupe, &folder);
+                            gone(&mut w, &folder);
+                            w.loupe.advance_folder_delete(&w.ctx);
+                            let Some(FolderDeletePhase::Following(Some(number))) = phase(&w.loupe)
+                            else {
+                                panic!("no change was sent: {:?}", phase(&w.loupe));
+                            };
+                            if fails {
+                                // The change's place is taken by one that the catalog refuses.
+                                let (path, change) =
+                                    w.loupe.folder_catalog.remove(&number).unwrap();
+                                let place = catalog_place(&w.dir.0).unwrap();
+                                let nested = w
+                                    .loupe
+                                    .catalog
+                                    .write(vec![Change::AddRoot {
+                                        volume_key: place.volume_key,
+                                        label: None,
+                                        letter: Some(place.letter),
+                                        path: format!(r"{}\Nested", place.path),
+                                    }])
+                                    .unwrap();
+                                w.loupe.folder_catalog.insert(nested, (path, change));
+                                w.loupe.folder_delete.as_mut().unwrap().phase =
+                                    FolderDeletePhase::Following(Some(nested));
+                            }
+                            w.loupe.close_after_delete = true;
+                            let mut output = w.ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                                w.loupe.advance_folder_delete(ctx);
+                            });
+                            assert!(w.loupe.folder_delete.is_some());
+                            let mut commands = Vec::new();
+                            until_named("the catalog's change", || {
+                                output = w.ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                                    w.loupe.poll_catalog();
+                                    w.loupe.advance_folder_delete(ctx);
+                                });
+                                commands.extend(
+                                    output
+                                        .viewport_commands
+                                        .remove(&egui::ViewportId::ROOT)
+                                        .unwrap_or_default(),
+                                );
+                                w.loupe.folder_delete.is_none()
+                            });
+                            assert_eq!(commands.contains(&egui::ViewportCommand::Close), !fails);
+                            let start = format!(
+                                "{} was deleted, but the catalog could not remove its images: ",
+                                folder.display()
+                            );
+                            let told = |text: &str| text.starts_with(&start);
+                            assert_eq!(w.loupe.message.as_deref().is_some_and(told), fails);
+                            assert_eq!(
+                                w.loupe.tasks.errors().any(|error| told(&error.text)),
+                                fails
+                            );
+                        }
+                    }
+                }
 
                 #[test]
                 fn a_stopped_catalog_index_refreshes_the_thumbnail_size() {

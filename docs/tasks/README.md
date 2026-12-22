@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T649](T649-delete-folder-in-the-menus-and-the-run.md) | Delete Folder… in the menus, the window and the run (ADR 0035 FO5) | Open |
 
 ## Writing a task (owner and reviewer)
 

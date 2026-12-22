@@ -10,6 +10,7 @@
 
 use std::path::Path;
 
+use rawstride_catalog::CatalogError;
 #[cfg(windows)]
 use rawstride_core::format_bytes;
 #[cfg(windows)]
@@ -18,6 +19,8 @@ use rawstride_metadata::DeleteRefusal;
 use rawstride_metadata::folder::Refusal;
 #[cfg(windows)]
 use rawstride_metadata::folder_delete::{Look, Outcome, Place, Reason, Refused};
+
+use crate::folder_change_text::{FolderText, folder_text};
 
 /// The most items left in the folder that a result names.
 #[cfg(windows)]
@@ -360,6 +363,79 @@ pub fn import_folder_deleting_text(folder: &Path) -> String {
     )
 }
 
+/// An import is refused while `folder`, where it would write, is being deleted.
+pub fn import_into_deleting_text(folder: &Path) -> String {
+    format!(
+        "The import cannot start while {} is being deleted: its destination or backup folder is, \
+         holds or lies inside that folder.",
+        folder.display()
+    )
+}
+
+/// A command refused while a folder is being deleted, with `reason` as the shell gives it for a
+/// rename or a move.
+pub fn delete_folder_blocks_text(reason: FolderText<'_>) -> String {
+    match reason {
+        FolderText::Writing => "Cannot write to images in a folder being deleted.",
+        FolderText::Reject => "Cannot reject images while a folder is being deleted.",
+        FolderText::Pick => "Cannot move images to Picked while a folder is being deleted.",
+        FolderText::Delete => "Cannot delete images while a folder is being deleted.",
+        FolderText::Undo => "Cannot undo a move while a folder is being deleted.",
+        reason => return folder_text(reason),
+    }
+    .to_owned()
+}
+
+/// The thread that counts what `folder` holds ended without an answer.
+pub fn delete_folder_count_stopped_text(folder: &Path) -> String {
+    format!(
+        "{} was not deleted: RawStride could not count what it holds.",
+        folder.display()
+    )
+}
+
+/// A reader still has a file in `folder` open after the wait for it.
+pub fn delete_folder_reading_text(folder: &Path) -> String {
+    format!(
+        "{} was not deleted: RawStride is probably still reading a file in it.",
+        folder.display()
+    )
+}
+
+/// The watches on `folder` did not end in time.
+pub fn delete_folder_watching_text(folder: &Path) -> String {
+    format!(
+        "{} was not deleted: RawStride could not stop watching it in time.",
+        folder.display()
+    )
+}
+
+/// RawStride was started in `folder`, which Windows then keeps in use.
+pub fn delete_folder_started_inside_text(folder: &Path) -> String {
+    format!(
+        "{} cannot be deleted: RawStride was started in that folder or in a folder inside it.",
+        folder.display()
+    )
+}
+
+/// `folder` is deleted, but the catalog's change failed.
+pub fn delete_folder_catalog_failed_text(folder: &Path, error: &CatalogError) -> String {
+    let error = error.to_string();
+    let error = error.trim_end_matches('.');
+    format!(
+        "{} was deleted, but the catalog could not remove its images: {error}.",
+        folder.display()
+    )
+}
+
+/// `folder` is deleted, but the favorites and recent folders without it could not be saved.
+pub fn delete_folder_save_failed_text(folder: &Path, error: &str) -> String {
+    format!(
+        "{} was deleted, but RawStride could not save its lists of folders: {error}",
+        folder.display()
+    )
+}
+
 /// `folder` waits for catalog work on its disk (FO-Q24).
 pub fn delete_folder_catalog_wait_text(folder: &Path) -> String {
     format!(
@@ -459,6 +535,74 @@ mod tests {
 
     fn folder() -> &'static Path {
         Path::new(FOLDER)
+    }
+
+    #[test]
+    fn a_command_refused_during_a_delete_says_deleted_and_never_renamed_or_moved() {
+        for (reason, expected) in [
+            (
+                FolderText::Writing,
+                "Cannot write to images in a folder being deleted.",
+            ),
+            (
+                FolderText::Reject,
+                "Cannot reject images while a folder is being deleted.",
+            ),
+            (
+                FolderText::Pick,
+                "Cannot move images to Picked while a folder is being deleted.",
+            ),
+            (
+                FolderText::Delete,
+                "Cannot delete images while a folder is being deleted.",
+            ),
+            (
+                FolderText::Undo,
+                "Cannot undo a move while a folder is being deleted.",
+            ),
+        ] {
+            assert_eq!(delete_folder_blocks_text(reason), expected);
+        }
+    }
+
+    #[test]
+    fn what_stops_a_delete_or_its_follow_up_names_the_folder() {
+        for (text, expected) in [
+            (
+                delete_folder_count_stopped_text(folder()),
+                r"D:\Photos\Sommar was not deleted: RawStride could not count what it holds.",
+            ),
+            (
+                delete_folder_reading_text(folder()),
+                r"D:\Photos\Sommar was not deleted: RawStride is probably still reading a file in it.",
+            ),
+            (
+                delete_folder_watching_text(folder()),
+                r"D:\Photos\Sommar was not deleted: RawStride could not stop watching it in time.",
+            ),
+            (
+                delete_folder_started_inside_text(folder()),
+                r"D:\Photos\Sommar cannot be deleted: RawStride was started in that folder or in a folder inside it.",
+            ),
+            (
+                delete_folder_save_failed_text(folder(), "Access is denied."),
+                r"D:\Photos\Sommar was deleted, but RawStride could not save its lists of folders: Access is denied.",
+            ),
+            (
+                import_into_deleting_text(folder()),
+                r"The import cannot start while D:\Photos\Sommar is being deleted: its destination or backup folder is, holds or lies inside that folder.",
+            ),
+        ] {
+            assert_eq!(text, expected);
+        }
+        let failed = delete_folder_catalog_failed_text(folder(), &CatalogError::Closed);
+        assert!(
+            failed.starts_with(
+                r"D:\Photos\Sommar was deleted, but the catalog could not remove its images: "
+            ) && failed.ends_with('.')
+                && !failed.ends_with(".."),
+            "{failed}"
+        );
     }
 
     #[test]

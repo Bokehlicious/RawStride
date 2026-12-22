@@ -173,9 +173,10 @@ struct BinSettings {
 }
 
 #[cfg(windows)]
+pub use imp::is_plain_path;
+#[cfg(windows)]
 pub(crate) use imp::{
-    drive_of, folder_volume, is_plain_path, normal_form, recycle_folder, units, volume_name_of,
-    wide,
+    drive_of, folder_volume, normal_form, recycle_folder, units, volume_name_of, wide,
 };
 
 pub(crate) fn is_card(drive_type: u32, has_dcim: bool) -> bool {
@@ -588,7 +589,7 @@ mod imp {
 
     /// Whether `path` is a full path that Windows cannot turn into another one: no `.` or `..`, no
     /// part ending in a dot or a space (Windows drops them), no pattern, stream or device form.
-    pub(crate) fn is_plain_path(path: &Path) -> bool {
+    pub fn is_plain_path(path: &Path) -> bool {
         let drive_or_share = matches!(
             path.components().next(),
             Some(Component::Prefix(prefix))

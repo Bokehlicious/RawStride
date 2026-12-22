@@ -30,6 +30,11 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   pointer says where the folder goes or why it cannot go there. A closed folder opens when you
   hold over it for about a second, and the list scrolls near its edges. The move happens when
   you release, without a question; Esc cancels the drag, and Ctrl+Z moves the folder back.
+- Delete Folder…: beside Rename Folder… in the same menus. A window counts what the folder holds
+  (images, other files, subfolders and their size) and asks before the whole folder goes to the
+  Recycle Bin, where Windows can restore it. Its tabs close, and it leaves the favorites, the
+  recent folders and the catalog. A folder that cannot be restored from there, one in use, and
+  Windows' own and your main folders (such as Pictures) are refused with the reason.
 - An "×" at the right end of the preview's top line closes the preview with the mouse, as G does;
   its tooltip names the key.
 - A second box under the map, "Show only images in the map area": the filmstrip holds only the

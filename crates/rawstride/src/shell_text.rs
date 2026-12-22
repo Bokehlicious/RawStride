@@ -861,6 +861,7 @@ pub fn command_text(command: Command) -> String {
         Command::CloseTab => "Close Tab".to_owned(),
         Command::RenameFolder => "Rename Folder…".to_owned(),
         Command::MoveFolderTo => "Move Folder To…".to_owned(),
+        Command::DeleteFolder => crate::delete_folder_menu_text().to_owned(),
         Command::Settings => "Settings…".to_owned(),
         Command::Quit => "Exit".to_owned(),
         Command::SelectAll => "Mark All".to_owned(),
@@ -1309,6 +1310,7 @@ mod tests {
                 "Close Tab",
                 "Rename Folder…",
                 "Move Folder To…",
+                "Delete Folder…",
                 "Settings…",
                 "Exit",
                 "Undo Move",
@@ -1412,7 +1414,8 @@ mod tests {
             // Metadata Template… has no key (T293).
             None,
             Some("Ctrl+W"),
-            // Rename Folder… and Move Folder To… have no keys (T638, T642).
+            // Rename Folder…, Move Folder To… and Delete Folder… have no keys (T638, T642, T649).
+            None,
             None,
             None,
             None,

@@ -191,9 +191,45 @@ pub fn before_change(
     BeforeChange::Go
 }
 
+/// Whether deleting `folder` is refused by an import with these folders (ADR 0035 §2.10, FO-Q50):
+/// one of them is the folder, holds it or lies in it, as the paths are written or as the disk
+/// resolves them, so a junction or a `subst` drive does not hide it. A path that cannot be resolved
+/// is compared as written; an empty one is no folder. Reads the disk.
+pub fn import_uses_folder<'a>(folder: &Path, import: impl IntoIterator<Item = &'a Path>) -> bool {
+    let resolved = folder.canonicalize().ok();
+    import
+        .into_iter()
+        .filter(|path| !path.as_os_str().is_empty())
+        .any(|path| {
+            related(folder, path)
+                || resolved
+                    .as_deref()
+                    .zip(path.canonicalize().ok())
+                    .is_some_and(|(folder, path)| related(folder, &path))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deleted_folder_is_compared_with_every_folder_of_the_import() {
+        let folder = root().join("Summer");
+        let elsewhere = root().join("Card");
+        for used in [folder.clone(), folder.join("Day 1"), root()] {
+            assert!(
+                import_uses_folder(&folder, [elsewhere.as_path(), used.as_path()]),
+                "{}",
+                used.display()
+            );
+        }
+        assert!(!import_uses_folder(
+            &folder,
+            [elsewhere.as_path(), Path::new(""), &root().join("Summer 2")]
+        ));
+        assert!(!import_uses_folder(&folder, []));
+    }
 
     fn root() -> PathBuf {
         std::env::current_dir().unwrap().join("fo4a")

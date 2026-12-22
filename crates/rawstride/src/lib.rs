@@ -212,7 +212,7 @@ pub use filter::{
 };
 pub use folder_change::{
     BeforeChange, RunningImport, at_or_under, before_change, catalog_follow_change,
-    follow_import_form, followed_path,
+    follow_import_form, followed_path, import_uses_folder,
 };
 #[cfg(windows)]
 pub use folder_change_text::refusal_text;
@@ -225,10 +225,13 @@ pub use folder_choice::{FolderTarget, folder_targets};
 pub use folder_choice_text::folder_target_reason;
 pub use folder_choice_text::{FolderChoiceText, move_folder_text};
 pub use folder_delete_text::{
-    delete_folder_catalog_wait_text, delete_folder_changed_text, delete_folder_closing_text,
+    delete_folder_blocks_text, delete_folder_catalog_failed_text, delete_folder_catalog_wait_text,
+    delete_folder_changed_text, delete_folder_closing_text, delete_folder_count_stopped_text,
     delete_folder_counting_text, delete_folder_import_running_text, delete_folder_links_text,
     delete_folder_menu_text, delete_folder_names_text, delete_folder_path_text,
-    delete_folder_running_text, delete_folder_title_text, import_folder_deleting_text,
+    delete_folder_reading_text, delete_folder_running_text, delete_folder_save_failed_text,
+    delete_folder_started_inside_text, delete_folder_title_text, delete_folder_watching_text,
+    import_folder_deleting_text, import_into_deleting_text,
 };
 #[cfg(windows)]
 pub use folder_delete_text::{

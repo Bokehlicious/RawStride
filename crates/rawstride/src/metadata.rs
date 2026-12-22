@@ -566,6 +566,10 @@ pub(crate) struct MetadataCache {
     /// `take_folder_undo_answer`.
     #[cfg(windows)]
     folder_undo_answer: Option<Result<PathBuf, rawstride_metadata::folder::Refusal>>,
+    /// The answer of a folder's delete (ADR 0035 §2.10, T649), taken by
+    /// `take_folder_delete_answer`.
+    #[cfg(windows)]
+    folder_delete_answer: Option<FolderDeleteAnswer>,
     #[cfg(windows)]
     folder_worker_stopped: bool,
     /// The answers of the delete requests since `main.rs` last took them, in the order they came
@@ -590,6 +594,11 @@ pub(crate) enum DeleteAnswer {
         result: Result<Vec<PathBuf>, DeleteError>,
     },
 }
+
+/// The worker's answer to the delete of a folder (ADR 0035 §2.10, T649).
+#[cfg(windows)]
+pub(crate) type FolderDeleteAnswer =
+    Result<rawstride_metadata::folder_delete::Outcome, rawstride_metadata::folder_delete::Refused>;
 
 /// One answer of the metadata worker's move or move back (ADR 0017 U9b, T170, T173), with the
 /// fields of its event.
@@ -2262,6 +2271,55 @@ impl MetadataCache {
         Ok(self.folder_undo_answer.take())
     }
 
+    /// The answer of a folder's delete (ADR 0035 §2.10, T649), as `take_folder_answer` gives a
+    /// change's; `Disconnected` once the worker has stopped with no answer left.
+    #[cfg(windows)]
+    pub(crate) fn take_folder_delete_answer(
+        &mut self,
+    ) -> Result<Option<FolderDeleteAnswer>, TryRecvError> {
+        if self.folder_delete_answer.is_none() && self.folder_worker_stopped {
+            return Err(TryRecvError::Disconnected);
+        }
+        Ok(self.folder_delete_answer.take())
+    }
+
+    /// Gives a folder's delete its answer as the worker's event does. Tests never let the request
+    /// reach the worker (T649).
+    #[cfg(all(test, windows))]
+    pub(crate) fn answer_folder_delete(&mut self, folder: &Path, result: FolderDeleteAnswer) {
+        let event = WorkerEvent::FolderDeleted {
+            id: 0,
+            folder: folder.to_owned(),
+            result,
+        };
+        self.apply(event, &mut Vec::new());
+    }
+
+    /// The worker stopped, with no answer left to read.
+    #[cfg(all(test, windows))]
+    pub(crate) fn stop_worker_for_test(&mut self) {
+        self.drain(|| Err(TryRecvError::Disconnected), &mut Vec::new());
+    }
+
+    /// Forgets every image at or under `folder`, which is gone from the disk (ADR 0035 §2.10,
+    /// T649): what is kept for them and the reads that wait or are on their way, whose answers
+    /// find nothing to change when they come.
+    #[cfg(windows)]
+    pub(crate) fn forget_folder(&mut self, folder: &Path) {
+        let keep = |path: &Path| !rawstride::at_or_under(path, folder);
+        self.images.retain(|path, _| keep(path));
+        if let Some(pending) = self.pending_read.as_mut() {
+            pending.retain(|path| keep(path));
+            if pending.is_empty() {
+                self.pending_read = None;
+            }
+        }
+        self.forget_folder_reads(folder);
+        // Read again for the images shown next.
+        self.focus_points = FocusPoints::default();
+        self.editor_crops.invalidate();
+    }
+
     /// The answers of the moves and the moves back since the last call, in the order they came
     /// (ADR 0017 U9b, T173).
     pub(crate) fn take_moves(&mut self) -> Vec<MoveAnswer> {
@@ -2674,9 +2732,8 @@ impl MetadataCache {
             WorkerEvent::FolderChangeUndone { result, .. } => {
                 self.folder_undo_answer = Some(result)
             }
-            // Nothing sends the request yet (ADR 0035 FO5).
             #[cfg(windows)]
-            WorkerEvent::FolderDeleted { .. } => {}
+            WorkerEvent::FolderDeleted { result, .. } => self.folder_delete_answer = Some(result),
             // The moves (T170): `main.rs` takes their answers with `take_moves` (T173).
             WorkerEvent::Moved { id, image, result } => {
                 self.moves.push(MoveAnswer::Moved { id, image, result });

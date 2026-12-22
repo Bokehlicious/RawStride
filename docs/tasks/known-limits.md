@@ -135,6 +135,15 @@ the owner accepted outright are in ADR 0018 §2.7.)
   for ADR 0018. Not seen on the owner's machine (the keys exist for every local fixed drive,
   2026-11-17).
 
+## Renaming and moving folders (ADR 0035)
+
+- **A folder name that ends in a dot or a space.** *You notice:* when `Sommar` and `Sommar.`
+  lie side by side, Rename Folder… or Move Folder To… on `Sommar.` renames or moves `Sommar`
+  instead; Ctrl+Z puts it back. Without a neighbour RawStride says that the folder is missing.
+  Such names come from a NAS or a Mac, for example. Windows drops the dot or the space when the
+  path is made absolute (`folder_spelling`); Delete Folder… refuses them beforehand
+  (`names_one_folder` in `main.rs`). Seen in the code, not tried (T649's review, 2026-12-22).
+
 ## Opening images in another program and in File Explorer
 
 (T201's brief, 2026-11-19, and the reviews of T202 and T203; none seen in the hand check of
