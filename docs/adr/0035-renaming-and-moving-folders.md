@@ -22,7 +22,7 @@
   to another drive is refused with a line saying it comes later. **FO1, FO3a and FO4a done**
   (T632, T634–T640, T642–T644), hand-checked by the owner 2026-12-22.
 - **Amended by the owner, 2026-12-22:** deleting a folder to the Recycle Bin (§2.10,
-  FO-Q39–FO-Q52, step FO5).
+  FO-Q39–FO-Q54, step FO5).
 - Date: 2026-12-11
 - Related:
   - ADR 0021 (renaming, copying and moving **images**): this ADR does the same for a **folder**,
@@ -236,7 +236,7 @@
   since it works from the folders on disk, it showed the new name and place by itself, as File
   Explorer does. Nothing in RawStride has to follow for it.
 
-### 2.10 Deleting a folder (FO5; decided, owner, 2026-12-22, FO-Q39–FO-Q52)
+### 2.10 Deleting a folder (FO5; decided, owner, 2026-12-22, FO-Q39–FO-Q54)
 
 **Walkthrough (the step's goal):** the user right-clicks a folder and chooses "Delete Folder…". A
 window says what goes along: "Move the folder Sommar to the Recycle Bin? It holds 412 images, 38
@@ -320,6 +320,8 @@ FO-Q30).
 | FO-Q50 | A folder a running import reads from | **Decided (owner, 2026-12-22, FO5's chain review):** the delete is refused, as for the import's destination (§2.5), and an import from the folder cannot start while it is being deleted. Rename and move are unchanged |
 | FO-Q51 | Closing RawStride during the delete | **Decided (owner, 2026-12-22, FO5's chain review):** once the delete has begun, closing waits until it is done and says why. The cost: a large folder can take a while |
 | FO-Q52 | Which folder the question means | **Decided (owner, 2026-12-22, T648's cold read):** the question names the folder by its name, and its full path is shown on a line of its own under the question, since two folders can have the same name |
+| FO-Q53 | No answer, because the metadata worker stopped during the delete | **Decided (owner, 2026-12-22, T649's cold read):** RawStride says that it could not see whether the folder was deleted, and changes nothing it keeps. The cost: if the folder is gone, the user closes its tabs and removes it from the favourites |
+| FO-Q54 | A close that waited for the delete (FO-Q51) | **Decided (owner, 2026-12-22, T649's cold read):** RawStride closes by itself only when the folder is gone and everything has followed. Otherwise the close is dropped and the message or the question is shown. The cost: the user closes once more |
 
 ## 5. Steps
 
@@ -333,7 +335,7 @@ Each step ends with `.\tools\check.ps1`. The check of FO-Q14 comes before FO1.
 | **FO3b** | The catalog after a move to another drive: K-Q46 (the old rows removed, the new place read) |
 | **FO4a** | The shell within one drive: the menu items and the windows; Move Folder To…'s folder choice; dragging in the folder and catalog trees (§2.4); the request to the metadata worker; the watches ended and started again; tabs, favourites, recent folders and the catalog following; Ctrl+Z; the status line and Tasks errors; a move to another drive refused until FO4b; texts and glossary; independent code review; the owner's hand check |
 | **FO4b** | The shell for another drive: the question (FO-Q19, FO-Q21), progress and Stop in Tasks, the move journal's recovery shown; the owner's hand check |
-| **FO5** | Deleting a folder to the Recycle Bin, as images are (ADR 0018) (the owner's wish, 2026-12-21; placed after FO4a and before ADR 0030 K10 by the owner, 2026-12-22). The walkthrough and the answers are in §2.10 and FO-Q39–FO-Q52; the owner's hand check. FO4a's holds, watches and following of tabs, favourites, the catalog and the undo list can be reused |
+| **FO5** | Deleting a folder to the Recycle Bin, as images are (ADR 0018) (the owner's wish, 2026-12-21; placed after FO4a and before ADR 0030 K10 by the owner, 2026-12-22). The walkthrough and the answers are in §2.10 and FO-Q39–FO-Q54; the owner's hand check. FO4a's holds, watches and following of tabs, favourites, the catalog and the undo list can be reused |
 
 ## 6. Not included
 

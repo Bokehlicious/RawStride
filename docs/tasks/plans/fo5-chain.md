@@ -1,6 +1,6 @@
 # ADR 0035 FO5: the chain
 
-Deleting a folder to the Recycle Bin (ADR 0035 §2.10, FO-Q39–FO-Q52; the owner, 2026-12-22). One
+Deleting a folder to the Recycle Bin (ADR 0035 §2.10, FO-Q39–FO-Q54; the owner, 2026-12-22). One
 step with one hand check: the user notices one thing, Delete Folder…. Written by the reviewer,
 2026-12-22.
 
@@ -118,7 +118,7 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
    after a restore. The texts: the question with singular and plural, one sentence per refusal, the
    waiting line, the result. Protects the user's work: only paths at or under the folder are
    touched, compared as Windows compares them.
-5. **Delete Folder… in the menus, the window and the run** (`main.rs`, `shell.rs`,
+5. **T649. Delete Folder… in the menus, the window and the run** (`main.rs`, `shell.rs`,
    `shell_text.rs`). The user notices: "Delete Folder…" in every place Rename Folder… is, without
    a key (FO-Q39); a window that counts first, with Delete greyed meanwhile, then asks, with the
    folder's full path under the question (FO-Q52), Cancel the default; the folder gone from everything in §2.10; the result in the status line, a failure also
@@ -136,9 +136,8 @@ task they concern. The owner decided its three questions the same day (FO-Q49–
      the folder went, only what is really gone is forgotten: the open tabs are listed again and the
      catalog checks the folder and every folder under it (Chain review: today's check of one
      folder, `Work::Folder`, leaves out its subfolders);
-   - a lost answer from the worker is settled by task 2's rule for "gone". Chain review: with the
-     folder still there, its contents are compared with the last look and a difference is handled
-     as a partial failure; with "unknown" nothing kept is changed and the user is told;
+   - a lost answer from the worker is "unknown": nothing kept is changed and the user is told (FO-Q53;
+     before T649's cold read: settled by task 2's rule for "gone");
    - with the catalog closed, its change waits as a rename's does (`deferred_folder_changes`), and
      the index forgets the removed catalog folders (`forget_root`) so nothing is read into them;
    - each following part is done even if another fails;
