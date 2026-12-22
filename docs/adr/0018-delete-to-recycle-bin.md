@@ -210,6 +210,7 @@
 | B-Q16 | "Delete Rejected Images" and a partner that is not rejected (asked when B5 was written, 2026-11-17) | A rejected image whose RAW+JPEG partner is not rejected is refused, and the confirmation names it; deleting it alone would break B-Q3 |
 | B-Q17 | A structured error for the move's answer too (plan row B2, 2026-11-17) | No, not now: only the delete's answer gets one; the move's stays text (the backlog item "Leftovers from the review of T170" keeps it) |
 | B-Q18 | Image files of the same name besides the RAW+JPEG partner (chain review, 2026-11-17) | They go along, as for a move, and the confirmation names them; only those the user did not mark (owner, 2026-11-18, T187) |
+| B-Q19 | Marked images that a box under the Map view's filmstrip hides (ADR 0028 L3-Q10, L3-Q19) | They are deleted with the others, as marked, and the confirmation says how many of the images are not shown in the filmstrip; not for Delete Rejected Images (owner, 2026-12-22, T662) |
 
 ## 4. Steps
 

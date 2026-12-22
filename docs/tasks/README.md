@@ -93,6 +93,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 |---|---|---|
 | [T660](T660-right-click-on-a-pin-keeps-the-marking.md) | A right-click on a pin keeps the marking | Ready for review |
 | [T661](T661-only-images-in-the-map-area.md) | The filmstrip can show only the images in the map area | Ready for review |
+| [T662](T662-delete-names-images-not-in-the-filmstrip.md) | The delete's question names images the map's filmstrip does not show | Blocked |
 
 ## Writing a task (owner and reviewer)
 
