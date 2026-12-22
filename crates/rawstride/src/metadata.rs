@@ -2674,6 +2674,9 @@ impl MetadataCache {
             WorkerEvent::FolderChangeUndone { result, .. } => {
                 self.folder_undo_answer = Some(result)
             }
+            // Nothing sends the request yet (ADR 0035 FO5).
+            #[cfg(windows)]
+            WorkerEvent::FolderDeleted { .. } => {}
             // The moves (T170): `main.rs` takes their answers with `take_moves` (T173).
             WorkerEvent::Moved { id, image, result } => {
                 self.moves.push(MoveAnswer::Moved { id, image, result });

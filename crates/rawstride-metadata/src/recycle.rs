@@ -12,7 +12,9 @@
 //!
 //! RawStride refuses permanent deletion (ADR 0018 §2.6), with one exception: the guarded
 //! measurement stand-in removes files directly within its temporary fixture. RawStride never
-//! empties the Recycle Bin or deletes a folder.
+//! empties the Recycle Bin. A whole folder is deleted only by [`crate::folder_delete`] (ADR 0035
+//! §2.10), which makes the checks and then the one Windows call here; the stand-in never takes a
+//! folder.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -46,7 +48,7 @@ const MEGABYTE: u64 = 1_048_576;
 
 /// The full paths `SHFileOperationW` takes are shorter than this many UTF-16 units.
 #[cfg_attr(not(windows), allow(dead_code))]
-const MAX_PATH_UNITS: usize = 260;
+pub(crate) const MAX_PATH_UNITS: usize = 260;
 
 /// Why a file or its drive may not be deleted. `Display` gives the reason as an English phrase
 /// without a full stop.
@@ -171,7 +173,10 @@ struct BinSettings {
 }
 
 #[cfg(windows)]
-pub(crate) use imp::folder_volume;
+pub(crate) use imp::{
+    drive_of, folder_volume, is_plain_path, normal_form, recycle_folder, units, volume_name_of,
+    wide,
+};
 
 pub(crate) fn is_card(drive_type: u32, has_dcim: bool) -> bool {
     drive_type == DRIVE_REMOVABLE || (drive_type == DRIVE_FIXED && has_dcim)
@@ -361,7 +366,7 @@ mod imp {
 
     /// `path` resolved (`canonicalize`) and in the normal form, its volume root and the capacity of its drive's
     /// Recycle Bin in bytes (ADR 0018 §2.6; T185 points 4 and 4a).
-    pub(super) fn drive_of(path: &Path) -> Result<(PathBuf, PathBuf, u64), DeleteRefusal> {
+    pub(crate) fn drive_of(path: &Path) -> Result<(PathBuf, PathBuf, u64), DeleteRefusal> {
         let canonical = std::fs::canonicalize(path).map_err(|e| failed(&e))?;
         let canonical = normal_form(&canonical)?;
         let root = volume_root(&canonical)?;
@@ -384,7 +389,7 @@ mod imp {
     /// `path` in the form `SHFileOperationW` takes (T185 point 4a): a verbatim disk path
     /// (`\\?\C:\…`) becomes `C:\…`; any other verbatim or device form is `NoRecycleBin`; anything
     /// else is kept.
-    pub(super) fn normal_form(path: &Path) -> Result<PathBuf, DeleteRefusal> {
+    pub(crate) fn normal_form(path: &Path) -> Result<PathBuf, DeleteRefusal> {
         let mut components = path.components();
         match components.next() {
             Some(Component::Prefix(prefix)) => match prefix.kind() {
@@ -535,10 +540,6 @@ mod imp {
     /// Sends `group` to the Recycle Bin in one `SHFileOperationW` call, without any check first,
     /// and looks at every file afterwards.
     pub(super) fn recycle(group: &[Prepared]) -> Result<(), DeleteError> {
-        use windows_sys::Win32::UI::Shell::{
-            FO_DELETE, FOF_ALLOWUNDO, FOF_NO_UI, SHFILEOPSTRUCTW, SHFileOperationW,
-        };
-
         let Some(first) = group.first() else {
             return Ok(());
         };
@@ -550,12 +551,95 @@ mod imp {
             from.append(&mut path_w);
         }
         from.push(0);
+        let (code, aborted) =
+            shell_delete(&from).map_err(|reason| DeleteError::new(&first.given, reason))?;
+
+        deletion_result(group, || {
+            DeleteRefusal::Failed(if code == 0 && aborted {
+                "Windows stopped the operation".to_string()
+            } else {
+                format!("Windows could not move the files (code {code:#x})")
+            })
+        })
+    }
+
+    /// Sends one folder with everything in it to the Recycle Bin in one Windows call. Makes no
+    /// check of the folder: [`crate::folder_delete`] makes them first and looks at what happened
+    /// afterwards. Refuses while the stand-in is active, which never takes a folder.
+    pub(crate) fn recycle_folder(folder: &Path) -> Result<(), DeleteRefusal> {
+        // Held through the call, so the stand-in cannot become active during it.
+        let active = STAND_IN.read().unwrap_or_else(PoisonError::into_inner);
+        if active.is_some() {
+            return Err(DeleteRefusal::Failed(
+                "the Recycle Bin stand-in does not take a folder".to_owned(),
+            ));
+        }
+        let from = one_folder_list(folder)?;
+        match shell_delete(&from)? {
+            (0, false) => Ok(()),
+            (0, true) => Err(DeleteRefusal::Failed(
+                "Windows stopped the operation".to_owned(),
+            )),
+            (code, _) => Err(DeleteRefusal::Failed(format!(
+                "Windows could not move the folder (code {code:#x})"
+            ))),
+        }
+    }
+
+    /// Whether `path` is a full path that Windows cannot turn into another one: no `.` or `..`, no
+    /// part ending in a dot or a space (Windows drops them), no pattern, stream or device form.
+    pub(crate) fn is_plain_path(path: &Path) -> bool {
+        let drive_or_share = matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(..))
+        );
+        let text = path.to_string_lossy();
+        let after_drive = match text.split_at_checked(2) {
+            Some((drive, rest)) if drive.ends_with(':') => rest,
+            _ => &text,
+        };
+        path.is_absolute()
+            && drive_or_share
+            && !after_drive.contains(['*', '?', '"', '<', '>', '|', ':', '\0'])
+            && !text
+                .split(['\\', '/'])
+                .any(|part| part.ends_with(['.', ' ']))
+    }
+
+    /// `folder` alone as the list `SHFileOperationW` takes, ended by two NULs. A path that Windows
+    /// could read as another one, as several or as a pattern is refused.
+    pub(super) fn one_folder_list(folder: &Path) -> Result<Vec<u16>, DeleteRefusal> {
+        let mut from = wide(folder)?;
+        let on_a_drive = matches!(
+            folder.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+        );
+        if !on_a_drive || !is_plain_path(folder) || folder.file_name().is_none() {
+            return Err(DeleteRefusal::Failed(format!(
+                "not the full path of one folder: {}",
+                folder.display()
+            )));
+        }
+        from.push(0);
+        Ok(from)
+    }
+
+    /// The one `SHFileOperationW` call of every delete, without any check first. `from` must end
+    /// in two NULs, or it is refused. Returns Windows' code and whether the operation was aborted.
+    fn shell_delete(from: &[u16]) -> Result<(i32, bool), DeleteRefusal> {
+        use windows_sys::Win32::UI::Shell::{
+            FO_DELETE, FOF_ALLOWUNDO, FOF_NO_UI, SHFILEOPSTRUCTW, SHFileOperationW,
+        };
+
+        if !from.ends_with(&[0, 0]) {
+            return Err(DeleteRefusal::Failed(
+                "the list of paths has no end".to_owned(),
+            ));
+        }
         let flags = FOF_ALLOWUNDO | FOF_NO_UI;
         let flags = u16::try_from(flags).map_err(|_| {
-            DeleteError::new(
-                &first.given,
-                DeleteRefusal::Failed(format!("the operation's flags {flags:#x} do not fit")),
-            )
+            DeleteRefusal::Failed(format!("the operation's flags {flags:#x} do not fit"))
         })?;
         let mut operation = SHFILEOPSTRUCTW {
             hwnd: std::ptr::null_mut(),
@@ -568,19 +652,11 @@ mod imp {
             lpszProgressTitle: std::ptr::null(),
         };
         // SAFETY: `operation` is a valid `SHFILEOPSTRUCTW` that lives for the call; `pFrom` points
-        // to `from`, a list of NUL-terminated UTF-16 paths ended by a second NUL, which lives
-        // until after the call; `pTo`, `hwnd`, the progress title and the name mappings are null,
-        // which `FO_DELETE` without `FOF_WANTMAPPINGHANDLE` allows.
+        // to `from`, a list of NUL-terminated UTF-16 paths ended by a second NUL (checked above),
+        // which lives until after the call; `pTo`, `hwnd`, the progress title and the name
+        // mappings are null, which `FO_DELETE` without `FOF_WANTMAPPINGHANDLE` allows.
         let code = unsafe { SHFileOperationW(&mut operation) };
-        let aborted = operation.fAnyOperationsAborted != 0;
-
-        deletion_result(group, || {
-            DeleteRefusal::Failed(if code == 0 && aborted {
-                "Windows stopped the operation".to_string()
-            } else {
-                format!("Windows could not move the files (code {code:#x})")
-            })
-        })
+        Ok((code, operation.fAnyOperationsAborted != 0))
     }
 
     fn deletion_result(
@@ -679,6 +755,12 @@ mod imp {
             .unwrap_or(root.len());
         let units = root.get(..end).unwrap_or_default();
         Ok(PathBuf::from(std::ffi::OsString::from_wide(units)))
+    }
+
+    /// The volume's own name (`\\?\Volume{GUID}\`) for the volume `path` is on, which a drive
+    /// letter used again for another disk does not share; `None` when Windows gives none.
+    pub(crate) fn volume_name_of(path: &Path) -> Option<String> {
+        volume_name(&wide(&volume_root(path).ok()?).ok()?)
     }
 
     /// The volume name (`\\?\Volume{GUID}\`) of the volume mounted at `root_w`, a NUL-terminated
@@ -793,7 +875,7 @@ mod imp {
     }
 
     /// The length of `path` in UTF-16 units.
-    fn units(path: &Path) -> usize {
+    pub(crate) fn units(path: &Path) -> usize {
         use std::os::windows::ffi::OsStrExt;
 
         path.as_os_str().encode_wide().count()
@@ -801,7 +883,7 @@ mod imp {
 
     /// `path` as a NUL-terminated UTF-16 string for a Windows call. A path with a NUL in it is
     /// refused (Windows would read only the part before it).
-    fn wide(path: &Path) -> Result<Vec<u16>, DeleteRefusal> {
+    pub(crate) fn wide(path: &Path) -> Result<Vec<u16>, DeleteRefusal> {
         use std::os::windows::ffi::OsStrExt;
 
         let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();
@@ -1456,8 +1538,45 @@ mod tests {
                 normal: missing,
             }];
             assert!(imp::delete_prepared(&prepared).is_err());
+
+            // A folder is never taken, inside the fixture or not (ADR 0035 FO5).
+            let folder = fixture.0.join("folder");
+            std::fs::create_dir(&folder).unwrap();
+            let kept = folder.join("kept.txt");
+            std::fs::write(&kept, b"kept").unwrap();
+            assert!(matches!(
+                imp::recycle_folder(&folder),
+                Err(DeleteRefusal::Failed(text)) if text.contains("stand-in")
+            ));
+            assert_eq!(std::fs::read(&kept).unwrap(), b"kept");
             drop(guard);
             assert_eq!(imp::delete_prepared(&prepared), Ok(()));
+        }
+
+        #[test]
+        fn a_folder_goes_alone_in_a_list_ended_by_two_nuls_or_is_refused() {
+            let folder = r"C:\photos\summer";
+            let expected: Vec<u16> = folder.encode_utf16().chain([0, 0]).collect();
+            assert_eq!(imp::one_folder_list(Path::new(folder)), Ok(expected));
+            for bad in [
+                "",
+                "summer",
+                r"C:summer",
+                r"C:\",
+                r"\photos\summer",
+                r"C:\photos\*",
+                r"C:\photos\summe?",
+                r"C:\photos\summer.",
+                r"C:\photos\summer ",
+                r"C:\photos.\summer",
+                r"C:\photos \summer",
+                r"C:\photos\..\summer",
+                "C:\\photos\0C:\\other",
+                r"\\?\C:\photos\summer",
+                r"\\server\photos\summer",
+            ] {
+                assert!(imp::one_folder_list(Path::new(bad)).is_err(), "{bad:?}");
+            }
         }
 
         /// Runs `work` on a thread of its own and waits up to 30 seconds for its answer.

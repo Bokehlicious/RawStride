@@ -83,12 +83,18 @@
 //! recycled files from the listing and updates its time after its own changes. An external
 //! addition within the same clock tick can go unseen (ADR 0030 K-Q167).
 //!
+//! Deleting a whole folder to the Recycle Bin (ADR 0035 §2.10, step FO5; T646):
+//! - [`MetadataWorker::delete_folder`] takes the look [`folder_delete::look`] gave the
+//!   confirmation, looks again and sends the folder to the Recycle Bin with
+//!   [`folder_delete::delete`]; answered with [`Event::FolderDeleted`]. The look itself is not a
+//!   request here: a large folder would hold back the writes.
+//!
 //! A move or a delete sent after a rating write of the same image runs after it, and its event
 //! comes after the write's: with one write process because requests run in order, with several
 //! because a request that is not a write waits for every earlier write's event. Moves and deletes
 //! do not use ExifTool; without a [`WriteSetup`] (no `checks` to release the sessions) the moves
 //! and `delete_image` fail with [`NO_JOURNAL`] and nothing is moved or deleted. `prepare_delete`
-//! works without a setup.
+//! and `delete_folder` work without a setup; `delete_folder` releases nothing, its caller does.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -107,6 +113,8 @@ use crate::exiftool::{ProcessInterrupt, ToolVersion};
 use crate::fileops;
 #[cfg(windows)]
 use crate::folder::{self, Change, Refusal};
+#[cfg(windows)]
+use crate::folder_delete::{self, Look, Outcome, Refused};
 use crate::journal::Journal;
 use crate::read::MetadataRead;
 use crate::recycle::{self, DeleteError, DeleteRefusal};
@@ -356,6 +364,14 @@ pub enum Event {
         kind: FolderChangeKind,
         result: std::result::Result<PathBuf, Refusal>,
     },
+    /// The answer to [`MetadataWorker::delete_folder`] (T646), with `folder` as it was sent: what
+    /// happened, or the check that refused it with nothing deleted.
+    #[cfg(windows)]
+    FolderDeleted {
+        id: RequestId,
+        folder: PathBuf,
+        result: std::result::Result<Outcome, Refused>,
+    },
     /// The answer to [`MetadataWorker::prepare_delete`] (T186): one entry per image, in the order
     /// sent.
     DeletePrepared {
@@ -392,7 +408,9 @@ impl Command {
                 | Request::MoveBack { .. }
                 | Request::PrepareDelete { .. } => true,
                 #[cfg(windows)]
-                Request::ChangeFolder { .. } | Request::UndoFolderChange { .. } => true,
+                Request::ChangeFolder { .. }
+                | Request::UndoFolderChange { .. }
+                | Request::DeleteFolder { .. } => true,
                 Request::ReadFilterValues { .. }
                 | Request::ReadPositions { .. }
                 | Request::ReadCatalogValues { .. }
@@ -490,6 +508,11 @@ enum Request {
         old: PathBuf,
         new: PathBuf,
         kind: FolderChangeKind,
+    },
+    #[cfg(windows)]
+    DeleteFolder {
+        id: RequestId,
+        look: Box<Look>,
     },
     PrepareDelete {
         id: RequestId,
@@ -813,6 +836,20 @@ impl MetadataWorker {
     ) -> std::result::Result<RequestId, SubmitError> {
         let id = self.next_request_id();
         self.submit(Request::UndoFolderChange { id, old, new, kind })?;
+        Ok(id)
+    }
+
+    /// Queues sending the folder of `look` with everything in it to the Recycle Bin after earlier
+    /// writes, answered with [`Event::FolderDeleted`]. `look` is what the user answered to: contents
+    /// that differ from it delete nothing. No [`WriteSetup`] is needed and nothing is released: the
+    /// shell releases the folder before submitting.
+    #[cfg(windows)]
+    pub fn delete_folder(&mut self, look: Look) -> std::result::Result<RequestId, SubmitError> {
+        let id = self.next_request_id();
+        self.submit(Request::DeleteFolder {
+            id,
+            look: Box::new(look),
+        })?;
         Ok(id)
     }
 
@@ -1403,7 +1440,9 @@ fn handle(
     let (running, start_error) = match &request {
         Request::ReadEditorCrop { .. } | Request::ReadPositions { .. } => (None, None),
         #[cfg(windows)]
-        Request::ChangeFolder { .. } | Request::UndoFolderChange { .. } => (None, None),
+        Request::ChangeFolder { .. }
+        | Request::UndoFolderChange { .. }
+        | Request::DeleteFolder { .. } => (None, None),
         _ => match own.backend() {
             Ok(running) => (Some(running), None),
             Err(error) => (None, Some(error)),
@@ -1626,6 +1665,15 @@ fn handle(
                 original: old,
                 from: new,
                 kind,
+                result,
+            }
+        }
+        #[cfg(windows)]
+        Request::DeleteFolder { id, look } => {
+            let result = folder_delete::delete(&look);
+            Event::FolderDeleted {
+                id,
+                folder: look.folder,
                 result,
             }
         }
@@ -2589,7 +2637,11 @@ mod tests {
                 }
                 Ok(Event::RatingWritten { .. }) => panic!("unexpected write result"),
                 #[cfg(windows)]
-                Ok(other @ (Event::FolderChanged { .. } | Event::FolderChangeUndone { .. })) => {
+                Ok(
+                    other @ (Event::FolderChanged { .. }
+                    | Event::FolderChangeUndone { .. }
+                    | Event::FolderDeleted { .. }),
+                ) => {
                     panic!("unexpected event {other:?}")
                 }
                 Ok(
@@ -3857,6 +3909,43 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "puts one small folder in the real Recycle Bin (B-Q15); run by hand"]
+    fn delete_folder_sends_one_folder_whole_to_the_recycle_bin() {
+        let root = TempDir::new("folder-delete-real");
+        let folder = root.path().join("rawstride-metadata-folder-delete-test");
+        std::fs::create_dir_all(folder.join("sub").join("empty")).unwrap();
+        file_in(&folder, "photo.jpg");
+        file_in(&folder.join("sub"), "notes.txt");
+        let look = folder_delete::look(
+            &folder,
+            &strings(&["jpg"]),
+            &root.path().join("data"),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let mut worker = start_without_exiftool("folder-delete-real", None);
+        let id = worker.delete_folder(look).unwrap();
+        let answer = worker
+            .events
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|e| panic!("waiting for the delete {id}, event channel: {e:?}"));
+        match answer {
+            Event::FolderDeleted {
+                id: got,
+                folder: sent,
+                result,
+            } => {
+                assert_eq!((got, sent), (id, folder.clone()));
+                assert_eq!(result, Ok(Outcome::Gone));
+            }
+            other => panic!("expected the folder delete {id}, got {other:?}"),
+        }
+        assert!(!folder.exists());
+        assert_eq!(names(root.path()), Vec::<String>::new());
+    }
+
     /// The tests below expect a group to pass T185's drive check, so the system's temporary
     /// folder must be on a fixed drive with the Recycle Bin on; if it is not, they fail with the
     /// refusal. Nothing goes to the Recycle Bin except in the ignored test.
@@ -4142,6 +4231,13 @@ mod tests {
                         old: path(),
                         new: path(),
                         kind: FolderChangeKind::Rename,
+                    },
+                    true,
+                ),
+                (
+                    Request::DeleteFolder {
+                        id,
+                        look: Box::default(),
                     },
                     true,
                 ),
@@ -4638,7 +4734,9 @@ mod tests {
                 | Event::DeletePrepared { id, .. }
                 | Event::Deleted { id, .. } => *id,
                 #[cfg(windows)]
-                Event::FolderChanged { id, .. } | Event::FolderChangeUndone { id, .. } => *id,
+                Event::FolderChanged { id, .. }
+                | Event::FolderChangeUndone { id, .. }
+                | Event::FolderDeleted { id, .. } => *id,
             }
         }
 
@@ -4886,6 +4984,71 @@ mod tests {
                         "{logged}"
                     );
                 }
+            }
+        }
+
+        /// The look is taken before the write, and the write leaves a new file in the folder. A
+        /// delete that did not wait would not find it. The held file keeps such a mistake from
+        /// reaching the real Recycle Bin: it would be refused instead.
+        #[cfg(windows)]
+        #[test]
+        fn a_folder_delete_waits_for_the_rating_write_and_finds_its_new_file() {
+            use crate::folder_delete::{Kind, Outcome, look};
+            use std::os::windows::fs::OpenOptionsExt;
+
+            for n in [1, 2] {
+                let root = TempDir::new(&format!("folder-delete-order-{n}"));
+                let journal = TempDir::new(&format!("folder-delete-order-journal-{n}"));
+                let folder = root.path().join("summer");
+                std::fs::create_dir(&folder).unwrap();
+                let photo = image(&folder, "photo.jpg", true);
+                let held = image(&folder, "held.txt", false);
+                let _held = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(3)
+                    .open(held)
+                    .unwrap();
+                let first = look(
+                    &folder,
+                    &strings(&["jpg"]),
+                    &root.path().join("data"),
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+                assert_eq!((first.images, first.other_files), (1, 1));
+
+                let log = folder.join("write.log");
+                let mut worker = start_slow(
+                    journal.path(),
+                    n,
+                    &[format!("{LOG_PREFIX}{}", log.display())],
+                );
+                let write = rate(&mut worker, &photo);
+                let deleting = worker.delete_folder(first).unwrap();
+                let answered = folders::answer(&worker, write);
+                assert!(
+                    matches!(answered, Event::RatingWritten { id, .. } if id == write),
+                    "{answered:?}"
+                );
+                match folders::answer(&worker, deleting) {
+                    Event::FolderDeleted {
+                        id,
+                        folder: sent,
+                        result: Ok(Outcome::Differs(new)),
+                    } => {
+                        assert_eq!(id, deleting);
+                        assert_eq!(sent, folder);
+                        assert!(
+                            new.items
+                                .iter()
+                                .any(|item| item.path == Path::new("write.log")
+                                    && item.kind == Kind::File),
+                            "{new:?}"
+                        );
+                    }
+                    other => panic!("expected different contents, got {other:?}"),
+                }
+                assert!(photo.is_file() && log.is_file());
             }
         }
 

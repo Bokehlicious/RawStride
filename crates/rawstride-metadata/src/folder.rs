@@ -79,7 +79,7 @@ mod windows {
         renamed: bool,
     }
 
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Refusal {
         InvalidName(NameError),
         Missing,
@@ -150,6 +150,42 @@ mod windows {
         Ok(())
     }
 
+    /// A folder that passed [`check_source`].
+    pub(crate) struct Source {
+        /// The resolved path.
+        pub(crate) path: PathBuf,
+        /// The volume's root and whether it is a card. The caller refuses a card.
+        pub(crate) volume: (PathBuf, bool),
+    }
+
+    /// The checks of the folder itself, the same for a rename, a move and a delete: there, a
+    /// folder, not a link and not a drive's root.
+    pub(crate) fn check_source(
+        source: &Path,
+        volume_of: impl Fn(&Path) -> io::Result<(PathBuf, bool)>,
+    ) -> Result<Source, Refusal> {
+        // Inspect the final component before canonicalize can follow a junction.
+        let source = std::path::absolute(source)?;
+        let metadata = fs::symlink_metadata(&source)?;
+        // Only name surrogates (junctions and directory symlinks) redirect the
+        // name. A cloud placeholder can be a reparse point without being a link.
+        if metadata.file_type().is_symlink_dir() {
+            return Err(Refusal::Link);
+        }
+        if !metadata.is_dir() {
+            return Err(Refusal::NotFolder);
+        }
+        let path = source.canonicalize()?;
+        if path.parent().is_none() {
+            return Err(Refusal::Root);
+        }
+        let volume = volume_of(&path)?;
+        if same(&path, &volume.0) {
+            return Err(Refusal::Root);
+        }
+        Ok(Source { path, volume })
+    }
+
     /// Preview the operation without changing the filesystem.
     pub fn check(source: &Path, change: Change<'_>) -> Result<FolderChange, Refusal> {
         check_with(source, change, folder_volume)
@@ -163,23 +199,8 @@ mod windows {
         if let Change::Rename(name) = change {
             check_name(name).map_err(Refusal::InvalidName)?;
         }
-        // Inspect the final component before canonicalize can follow a junction.
-        let source = std::path::absolute(source)?;
-        let metadata = fs::symlink_metadata(&source)?;
-        // Only name surrogates (junctions and directory symlinks) redirect the
-        // name. A cloud placeholder can be a reparse point without being a link.
-        if metadata.file_type().is_symlink_dir() {
-            return Err(Refusal::Link);
-        }
-        if !metadata.is_dir() {
-            return Err(Refusal::NotFolder);
-        }
-        let old = source.canonicalize()?;
+        let Source { path: old, volume } = check_source(source, &volume_of)?;
         let parent = old.parent().ok_or(Refusal::Root)?;
-        let volume = volume_of(&old)?;
-        if same(&old, &volume.0) {
-            return Err(Refusal::Root);
-        }
         let (destination, name) = match change {
             Change::Rename(name) => (parent.to_owned(), std::ffi::OsStr::new(name)),
             Change::MoveTo(folder) => {

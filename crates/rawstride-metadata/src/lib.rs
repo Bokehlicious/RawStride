@@ -29,6 +29,8 @@ mod fileops;
 pub mod filter_values;
 pub mod focus_point;
 pub mod folder;
+#[cfg(windows)]
+pub mod folder_delete;
 pub mod iim;
 pub mod iim_read;
 mod iptc_table;

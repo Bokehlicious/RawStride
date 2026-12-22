@@ -329,6 +329,7 @@ try {
             'folder_trial_f_long_path'
             'folder_trial_f_long_path_with_warning'
             'a_held_file_stops_the_windows_call_and_left_holds_what_still_exists'
+            'delete_folder_sends_one_folder_whole_to_the_recycle_bin'
             'delete_to_recycle_bin_sends_the_image_and_its_dop_and_releases_the_image'
             'deleting_a_catalog_hit_recycles_its_raw_and_jpeg'
             'deleting_rejected_catalog_images_recycles_the_raw_and_jpeg'

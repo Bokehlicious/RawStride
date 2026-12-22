@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T646](T646-look-at-and-delete-a-folder.md) | The look at a folder's contents, and its delete to the Recycle Bin (ADR 0035 FO5) | Open |
 
 ## Writing a task (owner and reviewer)
 
