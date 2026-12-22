@@ -426,6 +426,7 @@ there are more (L-Q19), until ADR 0030 K9 removes the cap (K-Q126).
 | L3-Q16 | A new search or filter while the map is open (raised by the chain review of T575–T580) | In a catalog tab a changed search or filter shows all the new places. In a folder tab the map stays where it is when the filter changes |
 | L3-Q17 | An image that leaves the list (a rating under a filter, a delete), so that another becomes current (raised by the chain review) | The map stays where it is until the user steps or clicks |
 | L3-Q18 | The preview opened with "Show only images without a position" ticked (raised by the chain review) | The preview steps through all the tab's shown images, since the check box acts on the filmstrip only |
+| L3-Q19 | Only the images in the map area (the owner's wish, 2026-12-22) | A second check box beside the first, "Show only images in the map area": the filmstrip holds only the images whose place is seen on the map now, and follows when the map is moved, zoomed or resized. It acts on the filmstrip only, as the other box (L3-Q18). The two exclude each other. Off from the start, kept per tab. The current image stays current and marked images stay marked (L3-Q10) when they leave the area, so the map never jumps while it is dragged; the cost: a rating or another command can act on images the filmstrip does not show. Ctrl+A marks only what the filmstrip shows. With none: "No images in the map area" |
 
 ### 4.8 L4's walkthrough (approved by the owner, 2026-12-16)
 
