@@ -159,10 +159,10 @@ use rawstride::{
 };
 use rawstride::{
     DeleteBatch, DeleteStep, delete_button_text, delete_cancel_text, delete_confirm_text,
-    delete_failed_text, delete_partly_failed_text, delete_partners_text, delete_refused_text,
-    delete_running_text, delete_title_text, delete_while_moving_text, deleted_text,
-    deletes_failed_text, image_partners, no_rejected_text, plan_delete, ratings_not_ready_text,
-    refuse_unrejected_partners, rejected_images, same_path_key,
+    delete_failed_text, delete_not_in_strip_text, delete_partly_failed_text, delete_partners_text,
+    delete_refused_text, delete_running_text, delete_title_text, delete_while_moving_text,
+    deleted_text, deletes_failed_text, image_partners, no_rejected_text, plan_delete,
+    ratings_not_ready_text, refuse_unrejected_partners, rejected_images, same_path_key,
 };
 use rawstride::{
     EditMarks, EditorFiles, Preserved, ProfileMatch, catalog_matches, catalog_thumbnail_export,
@@ -3506,6 +3506,9 @@ struct Loupe {
     /// The confirmation's Cancel gets the focus on the first frame it is shown (ADR 0018 B-Q4):
     /// set when `delete` becomes `Confirming`, cleared when the window is first drawn.
     delete_focus_cancel: bool,
+    /// How many of the confirmation's images the map's filmstrip did not show when the
+    /// confirmation was first drawn (ADR 0018 B-Q19, T662); 0 whenever `delete` is `Idle` again.
+    delete_not_in_strip: usize,
     /// The id of the confirmation's Delete button as last drawn, so Enter deletes only while it
     /// has the focus.
     delete_button: Option<egui::Id>,
@@ -17828,6 +17831,7 @@ impl Loupe {
         self.delete_folders = 0;
         self.delete_ids.clear();
         self.delete_focus_cancel = false;
+        self.delete_not_in_strip = 0;
         self.delete_button = None;
     }
 
@@ -18890,11 +18894,41 @@ impl Loupe {
         ctx.request_repaint();
     }
 
+    /// How many of `images`, resolved paths, the filmstrip under the map does not hold because a
+    /// box under it hides them (ADR 0018 B-Q19, T662). 0 when no box is ticked, when that
+    /// filmstrip is not shown, and for Delete Rejected Images. When the filmstrip's paths cannot
+    /// be resolved every image counts as not shown.
+    fn images_not_in_strip(&self, images: &[PathBuf]) -> usize {
+        let Some(tab) = self.tabs.active().filter(|tab| {
+            tab.mode == ViewMode::Grid
+                && tab.map.shown
+                && (tab.map.only_without || tab.map.only_in_area)
+        }) else {
+            return 0;
+        };
+        if !self.map_strip_shown || self.delete_rejected {
+            return 0;
+        }
+        let list = strip_list(tab);
+        let shown: HashSet<_> =
+            resolve_paths(list.into_iter().filter_map(|index| tab.files.path(index)))
+                .unwrap_or_default()
+                .iter()
+                .map(|path| same_path_key(path))
+                .collect();
+        images
+            .iter()
+            .filter(|image| !shown.contains(&same_path_key(image)))
+            .count()
+    }
+
     /// The confirmation of a delete (T189 point 4), an `egui::Modal` drawn while the step is
     /// `Confirming` and no other dialog is open, and dropped when the active tab is no longer of
-    /// the delete's folder: the question, the refused images and the image files that go along,
-    /// and Delete and Cancel. Cancel has the focus on the first frame (B-Q4); Escape or a click
-    /// outside is Cancel. Cancel → `Idle`; Delete → `Running`.
+    /// the delete's folder: the question, how many of its images the map's filmstrip does not show
+    /// (T662), the refused images and the image files that go along, and Delete and Cancel. Drawn
+    /// after the map, so that number fits the filmstrip on the screen. Cancel has the focus on the
+    /// first frame (B-Q4); Escape or a click outside is Cancel. Cancel → `Idle`; Delete →
+    /// `Running`.
     fn draw_delete_window(&mut self, ctx: &egui::Context) {
         if !matches!(self.delete, DeleteStep::Confirming(_)) || self.other_dialog_open() {
             return;
@@ -18931,11 +18965,19 @@ impl Loupe {
             delete_partners_text(&names, plan.partners.len())
         });
         let focus_cancel = std::mem::take(&mut self.delete_focus_cancel);
+        if focus_cancel {
+            self.delete_not_in_strip = self.images_not_in_strip(&plan.images);
+        }
+        let not_in_strip = delete_not_in_strip_text(self.delete_not_in_strip, plan.images.len());
         let modal = egui::Modal::new(egui::Id::unique("delete-confirmation")).show(ctx, |ui| {
             ui.set_max_width(DELETE_WINDOW_WIDTH);
             ui.heading(delete_title_text());
             ui.add_space(PANEL_ROW_SPACING);
             ui.label(question);
+            if let Some(text) = not_in_strip {
+                ui.add_space(PANEL_ROW_SPACING);
+                ui.label(text);
+            }
             if let Some(text) = refused {
                 ui.add_space(PANEL_ROW_SPACING);
                 ui.label(text);
@@ -29941,6 +29983,7 @@ fn prepare_loupe(
             delete_folders: 0,
             delete_ids: HashSet::new(),
             delete_focus_cancel: false,
+            delete_not_in_strip: 0,
             delete_button: None,
             map_menu_point: None,
             map_pin_menu: false,
@@ -38115,6 +38158,7 @@ mod tests {
                             }
                             loupe.draw_metadata_window(ctx);
                             loupe.draw_settings_window(ctx);
+                            loupe.draw_delete_window(ctx);
                             loupe.draw_position_question(ctx);
                             loupe.draw_remove_position_question(ctx);
                         },
@@ -41779,6 +41823,247 @@ mod tests {
                 window.frame(vec![]);
                 assert_eq!(window.tab().current, 0);
                 assert_eq!(window.loupe.filmstrip_offset, 0.0);
+            }
+
+            // --- The delete's question names images not in the filmstrip (ADR 0018 B-Q19, T662) ---
+
+            /// Answers the delete under way for the worker: each image is a file of its own of 10
+            /// bytes, except `refused`, which cannot be deleted. Nothing is deleted.
+            fn answer_delete(window: &mut MapWindow, refused: Option<&Path>) {
+                let crate::DeleteStep::Preparing { images, .. } = &window.loupe.delete else {
+                    panic!("expected Delete to prepare its images");
+                };
+                let prepared = images
+                    .iter()
+                    .map(|image| rawstride_metadata::PreparedDelete {
+                        image: image.clone(),
+                        result: if refused == Some(image.as_path()) {
+                            Err(rawstride_metadata::DeleteError {
+                                file: image.clone(),
+                                reason: rawstride_metadata::DeleteRefusal::Card,
+                                left: Vec::new(),
+                                deleted: Vec::new(),
+                            })
+                        } else {
+                            Ok(rawstride_metadata::DeleteGroup {
+                                files: vec![image.clone()],
+                                bytes: 10,
+                                drive: "D:/".into(),
+                                capacity: 1000,
+                            })
+                        },
+                    })
+                    .collect();
+                window
+                    .loupe
+                    .delete_prepared(prepared, 1, &mut crate::VolumeCache::new());
+            }
+
+            /// Waits for the drawn question about `images` images of `answer_delete`, and returns
+            /// the texts between it and the Delete button.
+            fn lines_under_question(window: &mut MapWindow, images: usize) -> Vec<String> {
+                let question = rawstride::delete_confirm_text(images, images, 10 * images as u64);
+                let shapes = window.wait_for_text(&question);
+                shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .skip_while(|text| *text != question)
+                    .skip(1)
+                    .take_while(|text| text != rawstride::delete_button_text())
+                    .collect()
+            }
+
+            /// Marks `indexes` alone, the first of them current: Delete takes the marked images
+            /// only when the current one is among them.
+            fn mark_with_current(window: &mut MapWindow, indexes: &[usize]) {
+                mark_only(window, indexes);
+                window.loupe.tabs.active_mut().unwrap().current = indexes[0];
+            }
+
+            /// Presses Delete, reads the lines under the question about `images` images, and
+            /// closes the question with Escape.
+            fn delete_lines(window: &mut MapWindow, images: usize) -> Vec<String> {
+                window.key(egui::Key::Delete, false);
+                answer_delete(window, None);
+                let lines = lines_under_question(window, images);
+                window.key(egui::Key::Escape, false);
+                assert!(matches!(window.loupe.delete, crate::DeleteStep::Idle));
+                lines
+            }
+
+            #[test]
+            fn the_deletes_question_counts_the_marked_images_outside_the_map_area() {
+                let mut window = MapWindow::new("map-delete-area");
+                let files = window.photos(5);
+                window.fill_positions(&[
+                    Some((0.0, 10.0)),
+                    Some((0.0, 12.0)),
+                    Some((0.0, 100.0)),
+                    Some((0.0, 110.0)),
+                    None,
+                ]);
+                map_with_marked(&mut window, &[0, 2, 3, 4]);
+                window.click_text(rawstride::only_in_area_text());
+                assert_eq!(strip_names(&window.frame(vec![])), [0, 1]);
+
+                // Image 4 is refused: it is not one of the images asked about.
+                window.key(egui::Key::Delete, false);
+                answer_delete(&mut window, Some(&files[4]));
+                assert_eq!(
+                    lines_under_question(&mut window, 3),
+                    [
+                        "2 of the 3 images are not shown in the filmstrip.",
+                        "frame-4.jpg cannot be deleted: the drive is a memory card",
+                    ]
+                );
+                window.click_text(rawstride::delete_cancel_text());
+                window.frame(vec![]);
+                assert!(matches!(window.loupe.delete, crate::DeleteStep::Idle));
+                assert!(files.iter().all(|path| path.is_file()));
+                assert_eq!(marked(&window), [0, 2, 3, 4]);
+
+                // One, all and none of them outside; then the box unticked.
+                for (marks, line) in [
+                    (
+                        [1, 2],
+                        Some("1 of the 2 images is not shown in the filmstrip."),
+                    ),
+                    (
+                        [2, 3],
+                        Some("None of the 2 images is shown in the filmstrip."),
+                    ),
+                    ([0, 1], None),
+                ] {
+                    mark_with_current(&mut window, &marks);
+                    let lines = delete_lines(&mut window, 2);
+                    assert_eq!(lines, Vec::from_iter(line), "{marks:?}");
+                    assert_eq!(marked(&window), marks);
+                }
+                window.click_text(rawstride::only_in_area_text());
+                assert!(!window.tab().map.only_in_area);
+                mark_with_current(&mut window, &[1, 2]);
+                assert!(delete_lines(&mut window, 2).is_empty());
+                assert!(files.iter().all(|path| path.is_file()));
+            }
+
+            #[test]
+            fn the_deletes_question_counts_the_marked_images_with_a_position() {
+                let mut window = MapWindow::new("map-delete-without");
+                let files = window.photos(4);
+                window.fill_positions(&[Some((0.0, 10.0)), None, Some((0.0, 20.0)), None]);
+                map_with_marked(&mut window, &[0, 1, 2]);
+                window.click_text(rawstride::only_without_text());
+                assert_eq!(strip_names(&window.frame(vec![])), [1, 3]);
+                assert_eq!(
+                    delete_lines(&mut window, 3),
+                    ["2 of the 3 images are not shown in the filmstrip."]
+                );
+                assert_eq!(marked(&window), [0, 1, 2]);
+                assert!(files.iter().all(|path| path.is_file()));
+                mark_with_current(&mut window, &[1, 3]);
+                assert!(delete_lines(&mut window, 2).is_empty());
+            }
+
+            #[test]
+            fn the_deletes_question_names_the_current_image_only_beside_the_maps_filmstrip() {
+                let mut window = MapWindow::new("map-delete-current");
+                window.photos(3);
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 12.0)), Some((0.0, 100.0))]);
+                window.loupe.tabs.active_mut().unwrap().current = 2;
+                map_with_marked(&mut window, &[]);
+                window.click_text(rawstride::only_in_area_text());
+                let outside = |window: &MapWindow| {
+                    let tab = window.tab();
+                    tab.map.only_in_area
+                        && tab.current == 2
+                        && !rawstride::strip_list(tab).contains(&2)
+                };
+                assert!(outside(&window));
+                assert_eq!(
+                    delete_lines(&mut window, 1),
+                    ["The image is not shown in the filmstrip."]
+                );
+
+                // A window too low for the filmstrip.
+                window.height = 340.0;
+                window.frame(vec![]);
+                assert!(!window.loupe.map_strip_shown);
+                assert!(outside(&window));
+                assert!(delete_lines(&mut window, 1).is_empty());
+                window.height = 700.0;
+                window.frame(vec![]);
+                assert!(window.loupe.map_strip_shown);
+
+                // The preview opened from the map.
+                window.key(egui::Key::Enter, false);
+                assert_eq!(window.tab().mode, ViewMode::Loupe);
+                assert!(outside(&window));
+                assert!(delete_lines(&mut window, 1).is_empty());
+                window.key(egui::Key::Escape, false);
+                assert_eq!(window.tab().mode, ViewMode::Grid);
+
+                // The contact sheet.
+                window.key(egui::Key::T, false);
+                assert!(!window.tab().map.shown);
+                assert!(outside(&window));
+                assert!(delete_lines(&mut window, 1).is_empty());
+            }
+
+            #[test]
+            fn the_number_fits_the_filmstrip_the_question_is_first_drawn_over_and_stays() {
+                let mut window = MapWindow::new("map-delete-first-frame");
+                window.photos(3);
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 12.0)), Some((0.0, 100.0))]);
+                map_with_marked(&mut window, &[0, 1, 2]);
+                window.click_text(rawstride::only_in_area_text());
+                window.key(egui::Key::Delete, false);
+                assert_eq!(rawstride::strip_list(window.tab()), [0, 1]);
+
+                // The map shows another place in the frame that first draws the question.
+                window.set_view(100.0, 4.0);
+                answer_delete(&mut window, None);
+                let expected = ["2 of the 3 images are not shown in the filmstrip."];
+                assert_eq!(lines_under_question(&mut window, 3), expected);
+                assert_eq!(rawstride::strip_list(window.tab()), [2]);
+
+                window.loupe.tabs.active_mut().unwrap().map.only_in_area = false;
+                for _ in 0..3 {
+                    assert_eq!(lines_under_question(&mut window, 3), expected);
+                }
+                window.key(egui::Key::Escape, false);
+                assert!(matches!(window.loupe.delete, crate::DeleteStep::Idle));
+            }
+
+            #[test]
+            fn delete_rejected_images_does_not_name_images_outside_the_map_area() {
+                let mut window = MapWindow::new("map-delete-rejected");
+                let files = window.photos(3);
+                window.fill_positions(&[Some((0.0, 10.0)), Some((0.0, 12.0)), Some((0.0, 100.0))]);
+                map_with_marked(&mut window, &[]);
+                window.click_text(rawstride::only_in_area_text());
+                assert_eq!(rawstride::strip_list(window.tab()), [0, 1]);
+                for path in &files[1..] {
+                    window
+                        .loupe
+                        .metadata
+                        .set_rating(path, rawstride::RatingKey::Reject)
+                        .unwrap();
+                }
+                window.loupe.ratings_read = true;
+                window
+                    .loupe
+                    .run_command(&window.ctx, Command::DeleteRejected);
+                assert!(window.loupe.delete_rejected);
+                answer_delete(&mut window, None);
+                assert!(lines_under_question(&mut window, 2).is_empty());
+                assert!(window.loupe.map_strip_shown);
+                assert!(window.tab().map.only_in_area);
+                window.key(egui::Key::Escape, false);
+                assert!(matches!(window.loupe.delete, crate::DeleteStep::Idle));
+                assert!(files.iter().all(|path| path.is_file()));
             }
 
             // --- Remove Position (ADR 0028 L5, T594) ---
@@ -56370,6 +56655,43 @@ mod tests {
                             matches!(s.window.loupe.delete, DeleteStep::Idle)
                         });
                         assert!(jpeg.is_file());
+                    }
+
+                    #[cfg(windows)]
+                    #[test]
+                    fn a_catalog_tabs_delete_names_the_marked_images_not_in_the_maps_filmstrip() {
+                        let Some(mut search) = SearchWindow::new("catalog-delete-hidden") else {
+                            return;
+                        };
+                        let mut placed = search.record(0);
+                        placed.latitude = Some(20.0);
+                        placed.longitude = Some(40.0);
+                        search.write_changes(vec![Change::Upsert(placed)]);
+                        search.open_kind(CatalogKind::AllPhotos);
+                        assert_eq!(search.tab().visible, [0, 1, 2]);
+                        search.command(Command::SelectAll);
+                        search.window.loupe.tabs.active_mut().unwrap().map.shown = true;
+                        search.click_label(rawstride::only_without_text());
+                        assert!(search.tab().map.only_without);
+                        assert!(search.window.loupe.map_strip_shown);
+                        let placed = search.tab().files.position_of(&search.paths[0]).unwrap();
+                        let strip = rawstride::strip_list(search.tab());
+                        assert!(strip.len() == 2 && !strip.contains(&placed), "{strip:?}");
+
+                        search.click_label("Image");
+                        search.click_label("Delete to Recycle Bin");
+                        search.wait_delete_state("Confirming after the worker's prepare", |s| {
+                            matches!(s.window.loupe.delete, DeleteStep::Confirming(_))
+                        });
+                        let text = "1 of the 3 images is not shown in the filmstrip.";
+                        assert!((0..4).any(|_| search.sees_text(text)));
+                        search.click_label(rawstride::delete_cancel_text());
+                        search.wait_delete_state("Idle after Cancel", |s| {
+                            matches!(s.window.loupe.delete, DeleteStep::Idle)
+                        });
+                        assert!(search.paths.iter().all(|path| path.is_file()));
+                        let tab = search.tab();
+                        assert_eq!(tab.selection.marked_in(&tab.visible), [0, 1, 2]);
                     }
 
                     #[cfg(windows)]

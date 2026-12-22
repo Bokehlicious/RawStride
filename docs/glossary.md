@@ -178,6 +178,7 @@ Every other property already uses IPTC's English name in both languages.
 | – | Forwards; Backwards | the directions of a shift in Adjust Capture Time (ADR 0020 C5-Q12); added by T388 |
 | – | Try Again; Capture Times Changed; Changing capture times {i} of {n} … | the end of an Adjust Capture Time batch (ADR 0020 C5-Q6, C5-Q9, C5-Q10, C5-Q12): "Try Again" in the summary window "Capture Times Changed" sends only the images that failed with an error once more, with the change they were sent with; the status line shows the batch's progress while it runs; added by T389 |
 | – | Delete | the confirmation's button that deletes (ADR 0018); its other button is "Cancel" (§6); added by T187 |
+| – | The image is not shown in the filmstrip.; 1 of the {n} images is not shown in the filmstrip.; {k} of the {n} images are not shown in the filmstrip.; None of the {n} images is shown in the filmstrip. | the line under the delete confirmation's question when a box under the Map view's filmstrip hides images the delete takes; not for Delete Rejected Images (ADR 0018 B-Q19); added by T662 |
 | – | Open in {name} | the Image menu's item per program in the list of external programs, opening the chosen images in that program (ADR 0019 §2.3, E-Q3); added by T201 |
 | – | Open in Another Program… | the Image menu's item while no external program is set up (ADR 0019); added by T201 |
 | – | Waiting for writes … | the status line while "Open in {name}" waits for the images' rating or metadata writes (ADR 0019 §2.4, E-Q6); added by T201 |

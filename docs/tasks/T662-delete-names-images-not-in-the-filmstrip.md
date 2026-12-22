@@ -1,4 +1,4 @@
-# T662. The delete's question names images the map's filmstrip does not show — Open
+# T662. The delete's question names images the map's filmstrip does not show — Ready for review
 
 - **Why:** ADR 0018 B-Q19 (owner, 2026-12-22). In the Map view marked images stay marked when a box
   under the filmstrip hides them (ADR 0028 L3-Q10, L3-Q19), so Delete can move images to the Recycle
@@ -59,3 +59,5 @@
 | 2026-12-22 | Blocked | Added at the owner's request; waits for its cold read |
 | 2026-12-22 | Blocked | Cold read (fresh agent): nothing stops the task, no existing test has to fail. Added from it: when the number is worked out, the helper, a catalog tab's test. Waits for the owner on a RAW+JPEG pair with both marked and only one of them in the filmstrip |
 | 2026-12-22 | Open | The owner: for a RAW+JPEG pair the number of files is enough (point 1) |
+| 2026-12-22 | Ready for review | Points 1–5 done: the number is worked out in `draw_delete_window` when the question is first drawn, after the map, and kept in `Loupe` until the delete is over; the line stands directly under the question. Seven tests added (six in `main.rs`, one in `deletes_text.rs`), the map tests' helper draws the question, the glossary and the test inventory updated. Run on Linux: clippy for the Windows target with the tests (no warnings besides the missing `rc.exe`), `cargo fmt --all --check` and `git diff --check`. NOT run: `.\tools\check.ps1` and the tests, the new ones included; they need Windows |
+| 2026-12-22 | Ready for review | The reviewer read the diff: it follows the task, only the named files, which images are deleted is unchanged, no existing test body changed. The type-check and fmt run again: OK. Waits for `check.ps1` in CI |
