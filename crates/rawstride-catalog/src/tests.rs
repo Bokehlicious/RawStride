@@ -13,6 +13,7 @@ use crate::{
     CatalogError, CatalogIdentity, Change, EditorLink, ImageRecord, LanguageField, Reader,
     RootCounts, RootRow, SCHEMA_VERSION, StoredLinks, StoredStamp, WriteReport, Writer,
     check_version, default_path, from_sqlite,
+    reader::ImageLists,
     schema::{
         MIGRATIONS, begin_checked, check_catalog, checked_probe, migrate_with, open_read,
         open_write,
@@ -1881,6 +1882,33 @@ fn sidecar_unreadable_and_languages_round_trip() {
     write_batch(&writer, vec![Change::Upsert(replacement.clone())]).unwrap();
     assert_eq!(read_record(&reader, &replacement), Some(replacement));
     writer.close().unwrap();
+}
+
+#[test]
+fn reading_lists_twice_into_one_record_replaces_them() {
+    let directory = TestDir::new("lists-read-twice");
+    let path = directory.catalog();
+    let record = ImageRecord {
+        keywords: vec!["dawn".into(), "lake".into()],
+        person_shown: vec!["Person A".into()],
+        creators: vec!["Creator A".into()],
+        other_languages: vec![
+            (LanguageField::Title, "Soluppgång".into()),
+            (LanguageField::Title, "Aube".into()),
+            (LanguageField::CopyrightNotice, "Upphovsrätt".into()),
+        ],
+        ..image_record("twice.raw")
+    };
+    write_search_images(&path, [record.clone()]);
+    let id = search_image_id(&path, "twice.raw");
+
+    let connection = Connection::open(&path).unwrap();
+    let mut lists = ImageLists::prepare(&connection).unwrap();
+    let mut read = image_record("twice.raw");
+    lists.read_into(id, &mut read).unwrap();
+    assert_eq!(read, record);
+    lists.read_into(id, &mut read).unwrap();
+    assert_eq!(read, record);
 }
 
 #[test]

@@ -598,6 +598,7 @@ impl<'connection> ImageLists<'connection> {
             .texts
             .query_map(params![id, "creator"], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
+        record.other_languages.clear();
         for field in LanguageField::ALL {
             let rows = self
                 .languages
