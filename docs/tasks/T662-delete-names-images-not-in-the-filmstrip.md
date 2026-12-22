@@ -1,4 +1,4 @@
-# T662. The delete's question names images the map's filmstrip does not show — Blocked
+# T662. The delete's question names images the map's filmstrip does not show — Open
 
 - **Why:** ADR 0018 B-Q19 (owner, 2026-12-22). In the Map view marked images stay marked when a box
   under the filmstrip hides them (ADR 0028 L3-Q10, L3-Q19), so Delete can move images to the Recycle
@@ -17,6 +17,8 @@
   1. **Counted** are the images the question asks about (not those refused, nor the image files
      that go along) that are not in the filmstrip's list. An image in the list but scrolled out of
      sight counts as shown. The same holds when the delete takes only the current image.
+     A RAW+JPEG pair with both files marked is one image, as in the question, counted by the file
+     the question counts; its other file is told by the number of files only (owner, 2026-12-22).
   2. **When:** the map and its filmstrip are what the tab shows and a box is ticked. No line
      otherwise: in the contact sheet, in the preview, with no box ticked, in a window too low for the
      filmstrip, and when every image is in the list. The number is worked out in the
@@ -56,3 +58,4 @@
 |---|---|---|
 | 2026-12-22 | Blocked | Added at the owner's request; waits for its cold read |
 | 2026-12-22 | Blocked | Cold read (fresh agent): nothing stops the task, no existing test has to fail. Added from it: when the number is worked out, the helper, a catalog tab's test. Waits for the owner on a RAW+JPEG pair with both marked and only one of them in the filmstrip |
+| 2026-12-22 | Open | The owner: for a RAW+JPEG pair the number of files is enough (point 1) |
