@@ -1,4 +1,4 @@
-# T660. A right-click on a pin keeps the marking — Blocked
+# T660. A right-click on a pin keeps the marking — Open
 
 - **Why:** ADR 0028 L5-Q4 as amended by the owner, 2026-12-22. Today a right-click on a pin or a
   cluster marks its images, so the images the user had marked cannot be given a place where
@@ -7,6 +7,8 @@
   `crates/rawstride/src/map_state.rs`, `crates/rawstride/src/map_text.rs`,
   `crates/rawstride/src/lib.rs` (the `pub use` of what is added), `docs/glossary.md`,
   `docs/test-inventory.md`.
+- **Branch:** `map/right-click-on-pin`, the owner's exception to `README.md` rule 1 for this task
+  (ADR 0035 FO5 is worked on in `feature/gui-workspace` at the same time). Nothing is committed.
 - **Looks like:** the map's own right-click menu off a pin (`map_menu` in `main.rs`): the same
   popup and the same plain buttons.
 - **What the user will notice:** with images marked that are not all in the pin or cluster, a
@@ -22,7 +24,10 @@
        pin the click was. Same place: each image's known position is within the tolerance the
        map already uses for "another position" (`has_other_position`, 0.0001° in latitude and in
        longitude) of the first image's, the first in display order; the place is the first image's
-       known position, not one worked out from the screen;
+       known position, not one worked out from the screen. A marked image whose known position is
+       already within the tolerance of that place is left out, neither written nor counted, so that
+       it keeps its altitude (owner, 2026-12-22). With none left the item is greyed; one left is
+       one image, as today (L5-Q3);
      - otherwise the point under the pointer, as off a pin and as a drop on a cluster (L5-Q2);
        greyed when that point is outside the world.
      The question, its box, what is left out and the write are today's (`ask_set_position`),
@@ -32,18 +37,21 @@
   4. **Unchanged:** the primary click, the double click, the menu off a pin, placing an image (Set on
      Map…), the drag from the filmstrip, no menu while a dialog is open or before the clusters
      are built, and the menu closing when the tab's images or positions change.
-  5. The text is made in `map_text.rs` (`README.md` rule 13); the glossary's rows for Set Position
-     for Marked and Remove Position say when each menu opens.
+  5. The text is made in `map_text.rs` (`README.md` rule 13); the glossary gets Mark Images Here,
+     and its rows for Set Position for Marked and Remove Position say when each menu opens.
 - **Protects the files:** the short menu holds nothing that deletes, moves or rates, so no command
   can be taken for the pin's images while it acts on the marked ones. The right-click writes
-  nothing; every position goes through today's question.
+  nothing; every position goes through today's `ask_set_position`. An image already at the pin's
+  place is not written.
 - **Tests to add** (in `main.rs` with `MapWindow`, through the right-click, the menu and the
   drawing; `map_state.rs` for the plain rule of point 2):
   - an image without a position marked, a right-click on another image's pin: the marking and the
     current image are unchanged, both items are shown and "Delete to Recycle Bin" is not; Set
     Position for Marked, with the click a few points beside the pin's centre, writes the pin's
     place (within 1e-6°) into the marked file and leaves the pin's file unchanged;
-  - several marked, one of them in the pin: the short menu, and the question counts all the marked;
+  - three marked, one of them in the pin: the short menu; the question counts two, and after the
+    write the pin's own file has not changed a byte;
+  - marked images all already at the pin's place though not in it: Set Position for Marked is greyed;
   - a cluster of images at different places: the place is the point under the pointer, not the
     cluster's centre;
   - Mark Images Here on a cluster: exactly its images are marked, the menu is closed and nothing is
@@ -61,3 +69,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-22 | Blocked | Added after the owner's wish and approval of the proposal. Number: T645–T659 are left free for ADR 0035 FO5, which is worked on at the same time. Branch `map/right-click-on-pin` from `f6cad93`, not `feature/gui-workspace`, for the same reason (owner). Cold read (fresh agent; the reviewer checked the cited code): waits for the owner on marked images already at the pin's place, which would lose their altitude without a word |
+| 2026-12-22 | Open | The owner: marked images already at the pin's place are left as they are (point 2, two tests). From the cold read also: the branch exception and the glossary's new entry. The cold read found no existing test that should fail |

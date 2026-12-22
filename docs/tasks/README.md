@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T660](T660-right-click-on-a-pin-keeps-the-marking.md) | A right-click on a pin keeps the marking | Blocked |
+| [T660](T660-right-click-on-a-pin-keeps-the-marking.md) | A right-click on a pin keeps the marking | Open |
 
 ## Writing a task (owner and reviewer)
 
