@@ -19,7 +19,8 @@
   (FO2, FO3b, FO4b) stays after ADR 0021 N6. FO4a therefore builds Move Folder To…'s folder
   choice (the folder dialog with favourites and recent folders, as N-Q11) and the drag and drop
   look of §2.4; ADR 0021's shell steps and N6 reuse them. Until FO4b, a drag or a Move Folder To…
-  to another drive is refused with a line saying it comes later.
+  to another drive is refused with a line saying it comes later. **FO1, FO3a and FO4a done**
+  (T632, T634–T640, T642–T644), hand-checked by the owner 2026-12-22.
 - Date: 2026-12-11
 - Related:
   - ADR 0021 (renaming, copying and moving **images**): this ADR does the same for a **folder**,
