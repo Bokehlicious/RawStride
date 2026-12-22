@@ -78,6 +78,36 @@ pub fn refusal_text(folder: &Path, refusal: &Refusal) -> String {
     }
 }
 
+/// `folder` is not renamed: a name in its path ends in a dot or a space, or the path is written
+/// with `\\?\` (T664).
+#[cfg(windows)]
+pub fn rename_invalid_path_text(folder: &Path) -> String {
+    format!(
+        "{} cannot be renamed: Windows could read its path as another folder's. Use File Explorer.",
+        folder.display()
+    )
+}
+
+/// `folder` is not moved, for the same reason as in `rename_invalid_path_text`.
+#[cfg(windows)]
+pub fn move_invalid_path_text(folder: &Path) -> String {
+    format!(
+        "{} cannot be moved: Windows could read its path as another folder's. Use File Explorer.",
+        folder.display()
+    )
+}
+
+/// `source` is not moved into `target`, whose path Windows could read as another folder's.
+#[cfg(windows)]
+pub fn move_target_invalid_path_text(source: &Path, target: &Path) -> String {
+    format!(
+        "{} could not be moved to {}: {}",
+        source.display(),
+        target.display(),
+        crate::folder_target_invalid_path_text()
+    )
+}
+
 /// The catalog did not follow `folder`, already renamed or moved (ADR 0035 §2.6, §2.8): one
 /// sentence for the catalog's refusals `FolderHeld`, `NestedRoot` and `FolderOutsideRoots`, named
 /// by the shell's path. `None` for any other catalog error.
@@ -265,6 +295,24 @@ mod tests {
         assert_eq!(
             refusal_text(folder(), &Refusal::Other("The device is not ready.".into())),
             r"D:\Photos\Summer could not be renamed or moved: The device is not ready."
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_windows_could_read_as_another_folders_is_refused_in_words() {
+        let source = Path::new(r"D:\Photos\Summer.");
+        assert_eq!(
+            rename_invalid_path_text(source),
+            r"D:\Photos\Summer. cannot be renamed: Windows could read its path as another folder's. Use File Explorer."
+        );
+        assert_eq!(
+            move_invalid_path_text(source),
+            r"D:\Photos\Summer. cannot be moved: Windows could read its path as another folder's. Use File Explorer."
+        );
+        assert_eq!(
+            move_target_invalid_path_text(folder(), Path::new(r"D:\Archive.")),
+            r"D:\Photos\Summer could not be moved to D:\Archive.: Windows could read this folder's path as another folder's."
         );
     }
 

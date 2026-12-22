@@ -214,16 +214,18 @@ pub use folder_change::{
     BeforeChange, RunningImport, at_or_under, before_change, catalog_follow_change,
     follow_import_form, followed_path, import_uses_folder,
 };
-#[cfg(windows)]
-pub use folder_change_text::refusal_text;
 pub use folder_change_text::{
     FolderText, catalog_not_followed_text, catalog_wait_text, folder_text, import_running_text,
     name_error_text,
 };
-pub use folder_choice::{FolderTarget, folder_targets};
 #[cfg(windows)]
-pub use folder_choice_text::folder_target_reason;
+pub use folder_change_text::{
+    move_invalid_path_text, move_target_invalid_path_text, refusal_text, rename_invalid_path_text,
+};
+pub use folder_choice::{FolderTarget, folder_targets};
 pub use folder_choice_text::{FolderChoiceText, move_folder_text};
+#[cfg(windows)]
+pub use folder_choice_text::{folder_target_invalid_path_text, folder_target_reason};
 pub use folder_delete_text::{
     delete_folder_blocks_text, delete_folder_catalog_failed_text, delete_folder_catalog_wait_text,
     delete_folder_changed_text, delete_folder_closing_text, delete_folder_count_stopped_text,

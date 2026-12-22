@@ -16930,6 +16930,10 @@ impl Loupe {
     #[cfg(windows)]
     fn move_folder_source(source: &Path) -> Result<PathBuf, String> {
         use rawstride_metadata::folder::{Change, check};
+        // Before `folder_spelling`, as in `open_folder_delete`.
+        if !names_one_folder(source) {
+            return Err(rawstride::move_invalid_path_text(source));
+        }
         let source = rawstride::folder_spelling(source)
             .ok_or_else(|| rawstride::refusal_text(source, &Refusal::Missing))?;
         // A move to itself or its parent returns before the card check. Previewing a
@@ -16949,6 +16953,9 @@ impl Loupe {
     #[cfg(windows)]
     fn move_target_reason(source: &Path, target: &Path) -> Option<String> {
         use rawstride_metadata::folder::{Change, check};
+        if !names_one_folder(target) {
+            return Some(rawstride::folder_target_invalid_path_text().to_owned());
+        }
         check_target_path(target)
             .and_then(|()| check(source, Change::MoveTo(target)))
             .err()
@@ -17078,6 +17085,11 @@ impl Loupe {
             self.message = Some(folder_text(reason));
             return;
         }
+        // Before `folder_spelling`, as in `open_folder_delete`.
+        if !names_one_folder(&target) {
+            self.folder_error(rawstride::move_target_invalid_path_text(&old, &target));
+            return;
+        }
         let Some(target) = rawstride::folder_spelling(&target) else {
             self.folder_error(folder_text(FolderText::TargetRefused(
                 &old,
@@ -17111,6 +17123,11 @@ impl Loupe {
         }
         #[cfg(windows)]
         {
+            // Before `folder_spelling`, as in `open_folder_delete`.
+            if !names_one_folder(&folder) {
+                self.folder_error(rawstride::rename_invalid_path_text(&folder));
+                return;
+            }
             let Some(old) = rawstride::folder_spelling(&folder) else {
                 self.folder_error(rawstride::refusal_text(&folder, &Refusal::Missing));
                 return;
@@ -48026,6 +48043,247 @@ mod tests {
                 }
                 for name in names {
                     std::fs::remove_dir_all(exact(&base).join(name)).unwrap();
+                }
+            }
+
+            /// `Summer` beside `Summer.` and `Winter` beside `Winter `, each with a folder and a file
+            /// of its own, made and removed with `\\?\`. Declare it after the window, so that it
+            /// is dropped first.
+            #[cfg(windows)]
+            struct Neighbours(PathBuf);
+
+            #[cfg(windows)]
+            impl Neighbours {
+                const NAMES: [&str; 4] = ["Summer", "Summer.", "Winter", "Winter "];
+
+                fn window(name: &str) -> (Window, Self) {
+                    let w = drag_window(name);
+                    let neighbours = Self(w.dir.0.clone());
+                    for name in Self::NAMES {
+                        let folder = neighbours.exact().join(name);
+                        std::fs::create_dir_all(folder.join("Day")).unwrap();
+                        std::fs::write(folder.join(format!("in {name}.txt")), name).unwrap();
+                    }
+                    (w, neighbours)
+                }
+
+                fn exact(&self) -> PathBuf {
+                    PathBuf::from(format!(r"\\?\{}", self.0.display()))
+                }
+
+                /// The folders Windows reads as another one's.
+                fn refused(&self) -> [PathBuf; 4] {
+                    [
+                        self.0.join("Summer."),
+                        self.0.join("Winter "),
+                        self.0.join("Summer.").join("Day"),
+                        self.0.join("Winter ").join("Day"),
+                    ]
+                }
+
+                /// Every folder beside the neighbours and all that is in them.
+                fn contents(&self) -> Vec<PathBuf> {
+                    let mut found = Vec::new();
+                    let mut folders = vec![self.exact()];
+                    while let Some(folder) = folders.pop() {
+                        for entry in std::fs::read_dir(&folder).unwrap() {
+                            let entry = entry.unwrap();
+                            let is_dir = entry.file_type().unwrap().is_dir();
+                            // The journal and the catalog lie beside the folders.
+                            if folder == self.exact() && (!is_dir || entry.file_name() == "journal")
+                            {
+                                continue;
+                            }
+                            if is_dir {
+                                folders.push(entry.path());
+                            }
+                            found.push(entry.path());
+                        }
+                    }
+                    found.sort();
+                    found
+                }
+            }
+
+            #[cfg(windows)]
+            impl Drop for Neighbours {
+                fn drop(&mut self) {
+                    for name in Self::NAMES {
+                        let _ = std::fs::remove_dir_all(self.exact().join(name));
+                    }
+                }
+            }
+
+            /// The library's tree with only `folders` in it.
+            #[cfg(windows)]
+            fn show_in_tree(w: &mut Window, folders: &[PathBuf]) {
+                let letter = rawstride::catalog_place(&w.dir.0).unwrap().letter;
+                let drive = Drive::new(letter, DriveKind::Fixed, None);
+                let root = drive.root();
+                w.loupe.library.tree = FolderTree::from_drives(&[drive]);
+                w.loupe
+                    .library
+                    .tree
+                    .toggle(&root, &|_| Ok(folders.to_vec()));
+            }
+
+            /// Drags the row `from` to the row `to`, which is refused with `line` beside the pointer
+            /// and, at the release, in the status line.
+            #[cfg(windows)]
+            fn assert_drag_refused(w: &mut Window, from: &Path, to: &Path, line: &str) {
+                show_in_tree(w, &[from.to_owned(), to.to_owned()]);
+                w.loupe.message = None;
+                let shapes = w.library_frame(vec![]);
+                let row = |folder: &Path| {
+                    let name = rawstride::library::display_name(folder);
+                    visible_menu_label(&shapes, &name).unwrap_or_else(|| panic!("no row {name:?}"))
+                };
+                let (from, to) = (row(from), row(to));
+                w.library_frame(pointer_event(from, true));
+                let (output, actions) = w.library_output(vec![egui::Event::PointerMoved(to)], None);
+                assert!(actions.is_empty());
+                assert_eq!(
+                    output.platform_output.cursor_icon,
+                    egui::CursorIcon::NotAllowed
+                );
+                assert!(!marked_row(w, &output.shapes, to));
+                assert!(
+                    visible_menu_label(&output.shapes, line).is_some(),
+                    "{line:?} is not beside the pointer"
+                );
+                w.library_frame(pointer_event(to, false));
+                assert_eq!(w.loupe.message.as_deref(), Some(line));
+                assert!(w.loupe.folder_run.is_none() && w.loupe.folder_drag.is_none());
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn rename_and_move_folder_refuse_a_name_windows_reads_as_its_neighbour() {
+                let (mut w, neighbours) = Neighbours::window("change-neighbour");
+                let before = neighbours.contents();
+                for folder in neighbours.refused() {
+                    for (item, expected) in [
+                        (
+                            "Rename Folder…",
+                            rawstride::rename_invalid_path_text(&folder),
+                        ),
+                        (
+                            "Move Folder To…",
+                            rawstride::move_invalid_path_text(&folder),
+                        ),
+                    ] {
+                        show_in_tree(&mut w, std::slice::from_ref(&folder));
+                        w.loupe.message = None;
+                        w.loupe.tasks.clear_errors();
+                        let name = rawstride::library::display_name(&folder);
+                        let pos = visible_menu_label(&w.library_frame(vec![]), &name).unwrap();
+                        for pressed in [true, false] {
+                            w.library_frame(vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Secondary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ]);
+                        }
+                        w.library_frame(vec![]);
+                        let pos = visible_menu_label(&w.library_frame(vec![]), item).unwrap();
+                        for pressed in [true, false] {
+                            w.library_frame(pointer_event(pos, pressed));
+                        }
+                        assert!(!w.loupe.dialog_open(), "{item} {folder:?}");
+                        assert!(w.loupe.folder_run.is_none() && w.loupe.folder_choice.is_none());
+                        assert!(w.loupe.move_source.is_none());
+                        assert_eq!(w.loupe.message.as_ref(), Some(&expected));
+                        let errors: Vec<_> = w.loupe.tasks.errors().map(|e| &e.text).collect();
+                        assert_eq!(errors, [&expected]);
+                        assert_eq!(neighbours.contents(), before, "{item} {folder:?}");
+                    }
+                }
+                // The neighbour itself, and `.` and `..` in a path, are no such names.
+                let base = &neighbours.0;
+                for (folder, real) in [
+                    (base.join("Summer"), base.join("Summer")),
+                    (
+                        base.join(r"Winter\..\.\Summer\Day"),
+                        base.join("Summer").join("Day"),
+                    ),
+                ] {
+                    w.loupe
+                        .library_action(LibraryAction::Rename(folder.clone()));
+                    super::rename_folder::assert_open(&w.loupe, &real);
+                    super::rename_folder::button(&w.ctx, &mut w.loupe, "Cancel");
+                    assert!(!w.loupe.dialog_open());
+                    w.loupe.library_action(LibraryAction::MoveFolder(folder));
+                    super::rename_folder::assert_move_open(&w.loupe, &real);
+                    super::rename_folder::button(&w.ctx, &mut w.loupe, "Cancel");
+                    assert!(!w.loupe.dialog_open());
+                }
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn folder_drag_refuses_a_name_windows_reads_as_its_neighbour() {
+                let (mut w, neighbours) = Neighbours::window("drag-neighbour");
+                let before = neighbours.contents();
+                let target = w.dir.0.join("Target");
+                for folder in neighbours.refused() {
+                    let line = rawstride::move_invalid_path_text(&folder);
+                    assert_drag_refused(&mut w, &folder, &target, &line);
+                    assert_eq!(neighbours.contents(), before, "{folder:?}");
+                }
+            }
+
+            #[cfg(windows)]
+            #[test]
+            fn a_folder_is_not_moved_into_a_name_windows_reads_as_its_neighbour() {
+                use super::rename_folder::{button, modal};
+                let (mut w, neighbours) = Neighbours::window("target-neighbour");
+                let before = neighbours.contents();
+                let source = w.dir.0.join("Source");
+                let reason = rawstride::folder_target_invalid_path_text();
+                for target in neighbours.refused() {
+                    for place in ["favorite", "recent", "chosen"] {
+                        w.loupe.library.favourites.clear();
+                        w.loupe.library.recent.clear();
+                        match place {
+                            "favorite" => assert!(w.loupe.library.favourites.add(target.clone())),
+                            "recent" => w.loupe.library.recent.record(target.clone()),
+                            _ => {}
+                        }
+                        assert!(w.loupe.open_move_folder(source.clone()));
+                        if place == "chosen" {
+                            let choice = w.loupe.folder_choice.as_mut().unwrap();
+                            choice.picked(target.clone());
+                        }
+                        modal(&w.ctx, &mut w.loupe, vec![]);
+                        let shapes = modal(&w.ctx, &mut w.loupe, vec![]);
+                        assert!(
+                            visible_menu_label(&shapes, reason).is_some(),
+                            "{place} {target:?}"
+                        );
+                        let name = rawstride::library::display_name(&target);
+                        button(&w.ctx, &mut w.loupe, &name);
+                        assert_eq!(w.loupe.folder_choice.as_ref().unwrap().selected, None);
+                        button(&w.ctx, &mut w.loupe, "Move");
+                        assert!(w.loupe.folder_choice.is_some() && w.loupe.folder_run.is_none());
+                        button(&w.ctx, &mut w.loupe, "Cancel");
+                        assert!(!w.loupe.dialog_open());
+                        assert_eq!(neighbours.contents(), before, "{place} {target:?}");
+                    }
+                    w.loupe.library.recent.clear();
+                    assert_drag_refused(&mut w, &source, &target, reason);
+                    assert_eq!(neighbours.contents(), before, "drag {target:?}");
+
+                    // The check when the move starts, whatever was checked before it.
+                    w.loupe
+                        .start_folder_move(&w.ctx, source.clone(), target.clone());
+                    let expected = rawstride::move_target_invalid_path_text(&source, &target);
+                    assert_eq!(w.loupe.message, Some(expected));
+                    assert!(w.loupe.folder_run.is_none());
+                    assert_eq!(neighbours.contents(), before, "start {target:?}");
                 }
             }
 

@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T664](T664-refuse-names-ending-in-a-dot-or-space.md) | Rename Folder… and Move Folder To… refuse a folder whose name ends in a dot or a space | Open |
 | [T665](T665-tests-remove-their-temporary-folders.md) | The tests remove their folders from the temporary folder | Open |
 
 ## Writing a task (owner and reviewer)

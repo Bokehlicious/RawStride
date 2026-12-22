@@ -144,6 +144,9 @@
   same way, itself, a folder inside it and one holding it (decided, owner, 2026-12-21, FO-Q29).
 - **A folder that is itself a link** (a junction or a folder symbolic link) is refused; it is
   renamed or moved in File Explorer (decided, owner, 2026-12-20, FO-Q22).
+- **A folder whose name ends in a dot or a space**, and a folder inside one, is neither renamed
+  nor moved, and nothing is moved into it, as Delete Folder… already refuses it: Windows could
+  read its path as the folder beside it (decided, owner, 2026-12-22, FO-Q55).
 - **A folder that holds a catalog folder, or lies inside one, on a disk whose catalog check is
   running** waits until the check is done (FO-Q9); so does any other catalog work on that disk
   (indexing, reads after a write), which opens its files (decided, owner, 2026-12-20, FO-Q24).
@@ -322,6 +325,7 @@ FO-Q30).
 | FO-Q52 | Which folder the question means | **Decided (owner, 2026-12-22, T648's cold read):** the question names the folder by its name, and its full path is shown on a line of its own under the question, since two folders can have the same name |
 | FO-Q53 | No answer, because the metadata worker stopped during the delete | **Decided (owner, 2026-12-22, T649's cold read):** RawStride says that it could not see whether the folder was deleted, and changes nothing it keeps. The cost: if the folder is gone, the user closes its tabs and removes it from the favourites |
 | FO-Q54 | A close that waited for the delete (FO-Q51) | **Decided (owner, 2026-12-22, T649's cold read):** RawStride closes by itself only when the folder is gone and everything has followed. Otherwise the close is dropped and the message or the question is shown. The cost: the user closes once more |
+| FO-Q55 | A folder whose name ends in a dot or a space | **Decided (owner, 2026-12-22, T664):** Rename Folder…, Move Folder To… and a drag refuse it, also as the place to move to, as Delete Folder… does (§2.5) |
 
 ## 5. Steps
 

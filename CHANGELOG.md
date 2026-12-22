@@ -37,6 +37,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   Recycle Bin, where Windows can restore it. Its tabs close, and it leaves the favorites, the
   recent folders and the catalog. A folder that cannot be restored from there, one in use, and
   Windows' own and your main folders (such as Pictures) are refused with the reason.
+- A folder whose name ends in a dot or a space (from a NAS or a Mac, for example), and a folder
+  inside one, cannot be renamed, moved, moved into or deleted in RawStride, which says why:
+  Windows could take the folder beside it instead.
 - A folder that is gone from its disk says "(not found)" in the library's Catalog section, and
   Remove from Catalog… in its right-click menu takes it and its subfolders out of the catalog,
   after a question that says how many images go. Nothing on the disk changes, and a folder on a

@@ -39,6 +39,13 @@ pub fn folder_target_reason(refusal: &rawstride_metadata::folder::Refusal) -> &'
     }
 }
 
+/// Why a folder is no place to move to when a name in its path ends in a dot or a space, or the
+/// path is written with `\\?\` (T664).
+#[cfg(windows)]
+pub fn folder_target_invalid_path_text() -> &'static str {
+    "Windows could read this folder's path as another folder's."
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +101,10 @@ mod tests {
             folder_target_reason(&Other("detail".into())),
             folder_target_reason(&Missing)
         );
+        assert_eq!(
+            folder_target_invalid_path_text(),
+            "Windows could read this folder's path as another folder's."
+        );
+        assert!(!reasons.contains(&folder_target_invalid_path_text()));
     }
 }
