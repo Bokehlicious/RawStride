@@ -1,6 +1,6 @@
-# T676. L6: matching images to GPX tracks — Blocked
+# T676. L6: matching images to GPX tracks — Open
 
-- **Why:** ADR 0028 §2.4 and §4.16 (L6-Q2, L6-Q3, L6-Q6–L6-Q9, L6-Q12, L6-Q13). The second and last of L6's
+- **Why:** ADR 0028 §2.4 and §4.16 (L6-Q2, L6-Q3, L6-Q6–L6-Q9, L6-Q12–L6-Q14). The second and last of L6's
   tasks; it uses the tracks that T675 reads.
 - **The user notices:** nothing yet. L7's dialog shows the results, counts them and writes the positions.
 - **What must never happen:** a position that the rules below do not give; a position given to the wrong image;
@@ -19,6 +19,10 @@
      gives an image outside every track, never a crash.
   3. **No capture time** (L6-Q9), or a date or time that does not exist (24:00:00 and second 60
      among them, and a year outside 1–9999): no position, with that as the reason.
+     **An own zone more than 14 hours from UTC** (L6-Q14): no position, with a reason of its own; the chosen
+     zone is not used instead. Exactly 14 hours is allowed. The chosen zone has the same limit, and a run
+     with one beyond it is refused as a whole. An image without a capture time has that as its reason,
+     whatever its zone.
   4. **The position in one track:** the track's points are taken in time order, also when the file has them in
      another. Of several points at the same time only the first in the file is ever used, also for an image
      beside them. An image at the very time of a point gets that point's position and altitude, whatever the gaps
@@ -31,7 +35,7 @@
   6. **Several tracks:** points from two tracks are never mixed (L6-Q2). Of the tracks that can give the image a
      position (L6-Q13), the one with the point nearest the image's time, before or after it, is used. When two
      are equally near, the one given first.
-  7. **No position,** with one of two reasons: the image lies in a gap that is too long, in at least one track;
+  7. **No position** for an image with a usable time, with one of two reasons: the image lies in a gap that is too long, in at least one track;
      or it is outside every track, before its first or after its last point. An image between the end of one
      track and the start of another is outside.
   8. **The 180th meridian:** between 179.9 and −179.9 the image is placed the short way, and a longitude is
@@ -41,7 +45,7 @@
 - **Tests to add:** each rule of points 2–8, with made-up tracks written in the tests (L6-Q12). Among them: an
   own zone and the chosen one in the same run; a clock's error of both signs, and one that moves an image over
   midnight and over a year's end; the longest gap exactly, and one nanosecond above it; an image just inside and
-  just outside each end; a track of one point; points out of order and at the same time; two tracks where the
+  just outside each end; an own zone of exactly 14 hours and one minute more, both ways; a track of one point; points out of order and at the same time; two tracks where the
   nearest has too long a gap; the same track given twice; the result's order with images of every kind; no
   tracks and no images. One test compares the matching with a plain search through every point, over many
   made-up times and tracks.
@@ -61,3 +65,4 @@
 |---|---|---|
 | 2026-12-23 | Blocked | Added, task 2 of [`plans/l6-chain.md`](plans/l6-chain.md). Waits for its cold read |
 | 2026-12-23 | Blocked | Cold read (a fresh agent): it can be done with the named files. Written in: only the first of several points at the same time is ever used; which times do not exist for an image; sums too large to count; an altitude that is not finite. Waits for the owner: an image whose own time zone is impossible, more than 14 hours from UTC (L6-Q7 is about images without a zone) |
+| 2026-12-23 | Open | The owner decided: such an image gets no position and is counted separately (L6-Q14, ADR 0028 §4.16). Written into point 3 |

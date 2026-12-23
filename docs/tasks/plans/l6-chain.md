@@ -27,7 +27,7 @@ dependencies before T675 and is used by `rawstride` only.
 2. **Matching images to tracks** (T676; `rawstride-map`). From the tracks of one
    or more files, the images' capture times, the chosen zone, the clock's error and the longest gap: for
    each image a position with or without altitude, or why it has none (outside the track, in a gap too
-   long, no capture time). L6-Q2, L6-Q3, L6-Q6–L6-Q9, L6-Q13.
+   long, no capture time, an impossible time zone). L6-Q2, L6-Q3, L6-Q6–L6-Q9, L6-Q13, L6-Q14.
    - An image's own zone goes before the chosen one; the clock's error is added to both (L6-Q8).
    - Two tracks: only those that can give the image a position are compared (L6-Q13).
    - The gap's limit is exact: a gap of exactly the limit counts, one above it does not. An image at

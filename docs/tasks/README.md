@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T676](T676-matching-images-to-tracks.md) | L6: matching images to GPX tracks | Blocked |
+| [T676](T676-matching-images-to-tracks.md) | L6: matching images to GPX tracks | Open |
 
 ## Writing a task (owner and reviewer)
 

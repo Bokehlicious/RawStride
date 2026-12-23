@@ -712,6 +712,7 @@ clock comes after it (L-Q14).
 | L6-Q11 | The library that reads the file | `quick-xml`, approved as a direct dependency of `rawstride-map` (**changes L2-Q5**). Before, it was in `Cargo.lock` only through the interface's Linux parts. Its licence is MIT, compatible with ADR 0002 (checked by the reviewer, 2026-12-23, version 0.41.0) |
 | L6-Q12 | The tests' tracks | Made up, not recorded: the repository is public |
 | L6-Q13 | Two tracks at the same time, and the nearest one is broken there for longer than the longest gap | The other track is used, if it can give the image a position: only tracks that can are compared in L6-Q2 (owner, 2026-12-23) |
+| L6-Q14 | An image whose own time zone is impossible, more than 14 hours from UTC | No position, and it is counted separately with that reason. The zone chosen in the window is never used instead (owner, 2026-12-23) |
 
 The edge cases of `docs/tasks/reviewing.md` §6: one image and a batch are matched alike; the import
 is not touched; an image without the value is L6-Q9; L6 writes nothing, so a write that fails is
