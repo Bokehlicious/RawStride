@@ -1257,32 +1257,27 @@ fn the_check_finds_a_wrong_place() {
     );
 }
 
-/// How ExifTool reads a text that stands in an element or in an attribute.
-struct Reading {
-    text: &'static str,
-    element: &'static str,
-    attribute: &'static str,
-}
-
-/// The texts compared with ExifTool. Not yet seen in a run: that ExifTool keeps white space at the
-/// ends, a text of white space only, a tab and line breaks.
-const READINGS: [Reading; 7] = [
-    kept("Exempelstad"),
-    kept("&<>\"' \\n \\ &amp; ]]> å 北 𝄞"),
-    kept("  a b  "),
-    kept("   "),
-    kept("a\nb"),
-    kept("a\r\nb\rc"),
-    kept("a\tb"),
+/// The texts compared with ExifTool. Observed with ExifTool 13.68: it reads every one of them exactly
+/// as given from the file written here, in an element and in an attribute. In the file it writes
+/// itself, a text that begins with a space has one space less there ([`written_by_exiftool`]).
+const TEXTS: [&str; 7] = [
+    "Exempelstad",
+    "&<>\"' \\n \\ &amp; ]]> å 北 𝄞",
+    "  a b  ",
+    "   ",
+    "a\nb",
+    "a\r\nb\rc",
+    "a\tb",
 ];
 
-const fn kept(text: &'static str) -> Reading {
-    Reading {
-        text,
-        element: text,
-        attribute: text,
-    }
+/// The text as it stands in the file after ExifTool's own write with [`exiftool_arguments`].
+fn written_by_exiftool(text: &str) -> &str {
+    text.strip_prefix(' ').unwrap_or(text)
 }
+
+/// The empty list in the darktable sample. Observed with ExifTool 13.68: it lists it as an empty
+/// text, and it is gone from the file ExifTool writes itself.
+const EMPTY_LIST: &str = "XMP-darktable:Masks_history";
 
 fn tag_of(id: &str) -> &'static str {
     properties::property(id)
@@ -1364,11 +1359,11 @@ fn exiftool_finds_the_same_after_a_change() {
         .map(|(name, text)| (name, Some(text)))
         .chain([("new", None)])
     {
-        for reading in READINGS {
-            let what = format!("{name}, {:?}", reading.text);
+        for city_text in TEXTS {
+            let what = format!("{name}, {city_text:?}");
             let changes = [
                 set("xmp:Rating", "3"),
-                set("photoshop:City", reading.text),
+                set("photoshop:City", city_text),
                 set("photoshop:Headline", "Ny rubrik"),
                 set("tiff:Orientation", "6"),
                 set("xmp:RatingPercent", "50"),
@@ -1409,7 +1404,7 @@ fn exiftool_finds_the_same_after_a_change() {
                         Written::Attribute(attribute) => attribute.whole(),
                         Written::Element(element) => element.whole(),
                     };
-                    Some((matches!(written, Written::Attribute(_)), build.part(whole)?))
+                    build.part(whole)
                 });
                 let mut expected = before.clone();
                 for change in changes {
@@ -1419,10 +1414,9 @@ fn exiftool_finds_the_same_after_a_change() {
                             expected.remove(&tag);
                             continue;
                         }
-                        Action::Set(_) if change.property == "photoshop:City" => match city {
-                            Some((true, _)) => reading.attribute.to_owned(),
-                            _ => reading.element.to_owned(),
-                        },
+                        Action::Set(text) if change.property == "photoshop:City" && !is_ours => {
+                            written_by_exiftool(text).to_owned()
+                        }
                         Action::Set(text) => comparable(change.property, text),
                     };
                     expected.insert(tag, Json::String(text));
@@ -1437,6 +1431,12 @@ fn exiftool_finds_the_same_after_a_change() {
                 if !is_ours {
                     found.remove(TOOLKIT);
                     expected.remove(TOOLKIT);
+                    if name == "darktable" {
+                        let listed = expected.remove(EMPTY_LIST);
+                        if listed != Some(Json::String(String::new())) {
+                            differences.push(format!("{what}: {EMPTY_LIST} was {listed:?} before"));
+                        }
+                    }
                 } else if old.is_none() {
                     expected.insert(TOOLKIT.to_owned(), Json::String("RawStride".to_owned()));
                 }
