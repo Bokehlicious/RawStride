@@ -672,3 +672,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T673](T673-the-collections-numbers.md) | The number of images in each collection's row, counted one at a time behind the open tabs and only while the numbers are seen (ADR 0030 K10a1, K-Q186, K-Q216) |
 | [T674](T674-the-collections-window.md) | The window that makes and edits a smart collection, the plus sign, Edit… and Remove… (ADR 0030 K10a1, K-Q180, K-Q181, K-Q184, K-Q185, K-Q208–K-Q210, K-Q217) |
 | [T675](T675-reading-a-gpx-file.md) | Reading the recorded tracks of a GPX file with `quick-xml`, and refusing a damaged one whole (ADR 0028 L6, L6-Q1, L6-Q3–L6-Q6, L6-Q10–L6-Q12) |
+| [T676](T676-matching-images-to-tracks.md) | Matching images to GPX tracks: the zone, the clock's error, the longest gap, several tracks and altitude, or the reason for no position (ADR 0028 L6, L6-Q2, L6-Q3, L6-Q6–L6-Q9, L6-Q13, L6-Q14) |
