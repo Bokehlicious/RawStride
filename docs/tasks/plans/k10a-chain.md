@@ -11,8 +11,8 @@ order holds; no task needs a later one. Its findings are written below as requir
 review:") of the task they concern. The owner decided its one question the same day (K-Q214).
 Task 4 was split after it, every requirement kept word for word. **The split part read again
 (2026-12-23, a fresh agent; the reviewer checked its findings in the code):** nothing in 4a has to
-change; what it found for 4b, 5 and the hand check is written below ("Second chain review:"). One
-question waits for the owner, in 4b.
+change; what it found for 4b, 5 and the hand check is written below ("Second chain review:"). The
+owner decided its one question the same day (K-Q215).
 
 Built on (read in the code, 2026-12-23): the filter model (`rawstride-core`'s `filter.rs` and
 `rating_filter.rs`); the catalog's search (`rawstride-catalog`'s `query.rs`); the one worker that
@@ -154,10 +154,9 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      (`rawstride-catalog`'s `set_aside`), and a count that still reads them can make it fail. No
      count is sent unless the catalog is open, and a running one neither makes the command fail nor
      freezes the window.
-   - **Waits for the owner:** two more cases where the number and an open tab differ until F5 or a new
-     search: an image found again is in the number but not in the tab, and an export whose link an
-     update has just found is not in the number but still in the tab. Proposed: accepted, as
-     K-Q155.
+   - Two more cases where the number and an open tab differ until F5 or a new search (K-Q215): an
+     image found again is in the number but not in the tab, and an export whose link an update has
+     just found is not in the number but still in the tab. The tabs follow as they do today.
 5. **The window: New, Edit and Remove** (`rawstride`: the window, the menus, the texts, the
    glossary). The user notices: the plus sign on the section's heading opens the window (K-Q180);
    Edit… and Remove… in a collection's right-click menu (K-Q181, K-Q185).
@@ -233,7 +232,8 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
 The owner approved every proposal, 2026-12-23: ADR 0030 §5.10, K-Q208 (a damaged file), K-Q209
 (after Save), K-Q210 (removing an open collection), K-Q211 (Locate Folder…, This Volume Moved to…),
 K-Q212 (the command's name and place) and K-Q213 (the numbers' limits). After the chain review:
-K-Q214 (a new folder with the old folder's name).
+K-Q214 (a new folder with the old folder's name). After the second: K-Q215 (the number and an open
+tab).
 
 Known, not a question: an image that could not be read has no values, so "Description is empty",
 "is not" and None find it, as "Filter…" does today. The number of "No description" therefore does not
