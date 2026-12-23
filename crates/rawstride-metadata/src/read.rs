@@ -222,9 +222,10 @@ impl ExifTool {
         images: &[PathBuf],
         fallback: Fallback,
     ) -> Result<Vec<(PathBuf, Result<TimeAndPosition>)>> {
+        let only_damage = no_warning_but_damage();
         self.read_checked(
             images,
-            &["-Error", "-MIMEType", "-Warning"],
+            &["-Error", "-MIMEType", "-Warning", "-api", &only_damage],
             |image, file, sidecar, sidecars, kind| {
                 check_undamaged(image, file, sidecar)?;
                 Ok(time_and_position(
@@ -235,7 +236,7 @@ impl ExifTool {
     }
 
     /// A batch read where an image that ExifTool could not read is an error. `extra_tags` holds
-    /// `-Error` and `-MIMEType`.
+    /// `-Error` and `-MIMEType`, and may hold options for this read.
     fn read_checked<T>(
         &mut self,
         images: &[PathBuf],
@@ -481,13 +482,122 @@ fn check_readable(
 }
 
 /// The warnings, by how they start, with which ExifTool reports a file it stopped reading before
-/// the metadata's end. It gives no error for them.
+/// the metadata's end, or a directory it could not reach. It gives no error for them. `*` stands
+/// for any text. [`damage_warnings`] has the whole list.
 const DAMAGE_WARNINGS: &[&str] = &[
     "XMP format error",
     "Missing CDATA terminator",
     "Missing comment terminator",
     "JPEG format error",
+    "Malformed APP1 EXIF segment",
+    "ExifIFD pointer references previous IFD0 directory",
+    "GPS pointer references previous IFD0 directory",
+    "GPS pointer references previous ExifIFD directory",
+    // An entry with an unknown format elsewhere may be any tag, so only this directory's count.
+    "Bad format (*) for GPS entry",
 ];
+
+/// The warnings with which ExifTool gives up the rest of the directory `{}`.
+const DIRECTORY_WARNINGS: &[&str] = &[
+    "Bad {} directory",
+    "Illegal {} directory size",
+    "First entry for {} has an invalid format",
+    "Too many warnings -- {} parsing aborted",
+    "Invalid offset for {} entry",
+    "Error reading value for {} entry",
+];
+
+/// The directories a time or position is read from. Those of maker notes, thumbnails and previews
+/// have other names, and damage in them says nothing about the time and position.
+const DIRECTORIES: &[&str] = &["IFD0", "ExifIFD", "GPS"];
+
+/// The warnings with which ExifTool leaves out one value, `{tag}` in the directory `{}`.
+const VALUE_WARNINGS: &[&str] = &[
+    "Invalid size (*) for {} tag * {tag}",
+    "Bad offset for {} {tag}",
+    "Suspicious {} offset for {tag}",
+];
+
+/// The values a time or position is read from, by directory, and in IFD0 the pointers to the other
+/// directories and to a TIFF's XMP. The GPS names also stand for their `Ref` tags.
+const VALUES: &[(&str, &str)] = &[
+    ("IFD0", "ExifOffset"),
+    ("IFD0", "GPSInfo"),
+    ("IFD0", "ApplicationNotes"),
+    ("IFD0", "DateTimeOriginal"),
+    ("ExifIFD", "DateTimeOriginal"),
+    ("ExifIFD", "SubSecTimeOriginal"),
+    ("ExifIFD", "OffsetTimeOriginal"),
+    ("GPS", "GPSLatitude"),
+    ("GPS", "GPSLongitude"),
+];
+
+/// The warnings with which ExifTool does not follow the pointer `{tag}`.
+const POINTER_WARNINGS: &[&str] = &[
+    "Bad {tag} SubDirectory start",
+    "Bad value for {tag}",
+    "Wrong format (*) for IFD0 * {tag}",
+];
+
+const POINTERS: &[&str] = &["ExifOffset", "GPSInfo"];
+
+/// Every warning that makes an image or sidecar damaged, by how it starts; `*` stands for any
+/// text. The texts are those of ExifTool 13.64.
+fn damage_warnings() -> impl Iterator<Item = String> {
+    let fixed = DAMAGE_WARNINGS.iter().map(|text| text.to_string());
+    let directories = DIRECTORIES.iter().flat_map(|directory| {
+        DIRECTORY_WARNINGS
+            .iter()
+            .map(move |text| text.replace("{}", directory))
+    });
+    let values = VALUES.iter().flat_map(|(directory, tag)| {
+        VALUE_WARNINGS
+            .iter()
+            .map(move |text| text.replace("{}", directory).replace("{tag}", tag))
+    });
+    let pointers = POINTERS.iter().flat_map(|tag| {
+        POINTER_WARNINGS
+            .iter()
+            .map(move |text| text.replace("{tag}", tag))
+    });
+    fixed.chain(directories).chain(values).chain(pointers)
+}
+
+/// The value of `-api` that makes ExifTool drop every warning but those of [`damage_warnings`].
+/// Its JSON holds the first warning only, so another one would hide the damage.
+fn no_warning_but_damage() -> String {
+    let mut pattern = String::new();
+    for warning in damage_warnings() {
+        if !pattern.is_empty() {
+            pattern.push('|');
+        }
+        for character in warning.chars() {
+            match character {
+                '*' => pattern.push_str(".*"),
+                '(' | ')' => pattern.extend(['\\', character]),
+                _ => pattern.push(character),
+            }
+        }
+    }
+    format!("NoWarning=^(?!{pattern})")
+}
+
+/// Whether ExifTool's warning is one of [`damage_warnings`]. One marked `[minor]` is not: ExifTool
+/// read on. `[Minor]` marks one that changed what it read.
+fn is_damage(warning: &str) -> bool {
+    let warning = warning.strip_prefix("[Minor] ").unwrap_or(warning);
+    damage_warnings().any(|damage| {
+        let mut parts = damage.split('*');
+        let start = parts.next().unwrap_or_default();
+        warning.strip_prefix(start).is_some_and(|rest| {
+            parts
+                .try_fold(rest, |rest, part| {
+                    rest.split_once(part).map(|(_, after)| after)
+                })
+                .is_some()
+        })
+    })
+}
 
 /// Refuses an image or sidecar that ExifTool could only read in part, and a sidecar whose content
 /// is not XML: a time or position could be missing from the answer.
@@ -500,7 +610,7 @@ fn check_undamaged(
         .into_iter()
         .flatten()
         .filter_map(|object| object.get("ExifTool:Warning").and_then(Json::as_str))
-        .find(|text| DAMAGE_WARNINGS.iter().any(|start| text.starts_with(start)))
+        .find(|text| is_damage(text))
     {
         return Err(Error::ExifTool(format!("{}: {reason}", image.display())));
     }
@@ -1823,6 +1933,67 @@ mod tests {
                 let error = result.unwrap_err();
                 assert!(error.contains("a.arw") && error.contains(reason), "{error}");
             }
+        }
+    }
+
+    #[test]
+    fn only_warnings_about_lost_times_and_positions_are_damage() {
+        for damage in [
+            "XMP format error (no closing tag for rdf:RDF) [x2]",
+            "Bad IFD0 directory",
+            "Bad ExifIFD directory",
+            "Bad GPS directory",
+            "Error reading value for ExifIFD entry 0, ID 0x9003 DateTimeOriginal",
+            "Error reading value for GPS entry 3, ID 0x0004 GPSLongitude",
+            "[Minor] Too many warnings -- GPS parsing aborted",
+            "Bad format (77) for GPS entry 2",
+            "Bad ExifOffset SubDirectory start",
+            "Bad GPSInfo SubDirectory start",
+            "Bad offset for IFD0 GPSInfo",
+            "Invalid size (4026531844) for IFD0 tag 0x8825 GPSInfo",
+            "Suspicious GPS offset for GPSLatitudeRef",
+        ] {
+            assert!(is_damage(damage), "{damage}");
+        }
+        for other in [
+            "Missing JPEG SOS",
+            "IPTCDigest is not current. XMP may be out of sync",
+            "[minor] Bad MakerNotes directory",
+            "[minor] Error reading value for IFD0 entry 40, ID 0xc519 HasselbladXML",
+            "Bad IFD1 directory",
+            "Bad SubIFD directory",
+            "Bad InteropIFD directory",
+            "Error reading value for IFD1 entry 3, ID 0x0201 ThumbnailOffset",
+            "Bad PreviewIFD SubDirectory start",
+            "Bad offset for ExifIFD UserComment",
+            "Bad format (77) for IFD0 entry 2",
+            "Invalid size (4026531844) for ExifIFD tag 0x9286 UserComment",
+        ] {
+            assert!(!is_damage(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_warning_option_keeps_the_damage_warnings() {
+        let option = no_warning_but_damage();
+        assert!(
+            option.starts_with("NoWarning=^(?!XMP format error|"),
+            "{option}"
+        );
+        assert!(
+            option.contains(r"|Bad format \(.*\) for GPS entry|Bad IFD0 directory|"),
+            "{option}"
+        );
+        assert!(!option.contains(['{', '}', '\n']), "{option}");
+        // Every other character of the list stands for itself in the pattern.
+        for warning in damage_warnings() {
+            assert!(
+                warning
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " -()*".contains(c)),
+                "{warning}"
+            );
+            assert!(is_damage(&warning.replace('*', "x")), "{warning}");
         }
     }
 

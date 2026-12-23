@@ -646,6 +646,189 @@ fn damaged_files_give_no_times_and_positions() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One IFD at `start`: its entries (tag, format, count, value), then the values over four bytes.
+fn ifd(start: usize, entries: &[(u16, u16, u32, Vec<u8>)]) -> Vec<u8> {
+    let count = u16::try_from(entries.len()).unwrap();
+    let mut directory = count.to_le_bytes().to_vec();
+    let mut values: Vec<u8> = Vec::new();
+    let values_start = start + 2 + 12 * entries.len() + 4;
+    for (tag, format, count, value) in entries {
+        directory.extend(tag.to_le_bytes());
+        directory.extend(format.to_le_bytes());
+        directory.extend(count.to_le_bytes());
+        if value.len() > 4 {
+            let offset = u32::try_from(values_start + values.len()).unwrap();
+            directory.extend(offset.to_le_bytes());
+            values.extend(value);
+        } else {
+            let mut value = value.clone();
+            value.resize(4, 0);
+            directory.extend(value);
+        }
+    }
+    directory.extend([0; 4]);
+    directory.extend(values);
+    directory
+}
+
+/// A little-endian TIFF with a capture time and a position, and where its Exif and GPS directories
+/// start. `extra` entries come last in the Exif directory.
+fn tiff_with_gps(extra: &[(u16, u16, u32, Vec<u8>)]) -> (Vec<u8>, usize, usize) {
+    const ASCII: u16 = 2;
+    const LONG: u16 = 4;
+    const RATIONAL: u16 = 5;
+    let long = |value: usize| u32::try_from(value).unwrap().to_le_bytes().to_vec();
+    let degrees = |degrees: u32, minutes: u32| -> Vec<u8> {
+        [degrees, 1, minutes, 1, 0, 1]
+            .iter()
+            .flat_map(|number| number.to_le_bytes())
+            .collect()
+    };
+    let first = |exif: usize, gps: usize| {
+        ifd(
+            8,
+            &[
+                (0x0100, LONG, 1, long(1)),
+                (0x0101, LONG, 1, long(1)),
+                (0x010f, ASCII, 8, b"TestCam\0".to_vec()),
+                (0x8769, LONG, 1, long(exif)),
+                (0x8825, LONG, 1, long(gps)),
+            ],
+        )
+    };
+    let exif = 8 + first(0, 0).len();
+    let mut entries = vec![(0x9003, ASCII, 20, b"2026:10:27 15:28:37\0".to_vec())];
+    entries.extend_from_slice(extra);
+    let exif_directory = ifd(exif, &entries);
+    let gps = exif + exif_directory.len();
+    let gps_directory = ifd(
+        gps,
+        &[
+            (1, ASCII, 2, b"N\0".to_vec()),
+            (2, RATIONAL, 3, degrees(59, 30)),
+            (3, ASCII, 2, b"E\0".to_vec()),
+            (4, RATIONAL, 3, degrees(18, 15)),
+        ],
+    );
+    let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+    tiff.extend(first(exif, gps));
+    tiff.extend(exif_directory);
+    tiff.extend(gps_directory);
+    (tiff, exif, gps)
+}
+
+/// `SMALL` with `tiff` as its Exif segment.
+fn jpeg_with_exif(tiff: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(tiff.len() + 8).unwrap();
+    let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+    jpeg.extend(length.to_be_bytes());
+    jpeg.extend(b"Exif\0\0");
+    jpeg.extend(tiff);
+    jpeg.extend(&SMALL[2..]);
+    jpeg
+}
+
+/// An image whose Exif or GPS directory is cut off or not where its pointer says is an error, also
+/// when ExifTool warns of something else first. Other warnings do not matter (T677).
+#[test]
+fn damaged_directories_give_no_times_and_positions() {
+    let mut et = exiftool();
+    let dir = temp_dir("times-damaged-directories");
+    let (tiff, exif, gps) = tiff_with_gps(&[]);
+    // A UserComment beyond the end of the Exif segment.
+    let comment = (0x9286, 7, 0x00ff_ff00, vec![0, 0xff, 0xff, 0]);
+    let (warned, _, warned_gps) = tiff_with_gps(&[comment]);
+    let with_pointer = |tiff: &[u8], from: usize| {
+        let mut tiff = tiff.to_vec();
+        let from = u32::try_from(from).unwrap().to_le_bytes();
+        let at = tiff.windows(4).position(|bytes| bytes == from).unwrap();
+        tiff[at..at + 4].copy_from_slice(&0x00ff_ff00_u32.to_le_bytes());
+        tiff
+    };
+    let files = [
+        ("good.tif", tiff.clone(), None),
+        ("before-exif.tif", tiff[..exif].to_vec(), Some("ExifIFD")),
+        ("in-exif.tif", tiff[..exif + 4].to_vec(), Some("ExifIFD")),
+        (
+            "in-exif-value.tif",
+            tiff[..exif + 20].to_vec(),
+            Some("DateTimeOriginal"),
+        ),
+        ("in-gps.tif", tiff[..gps + 4].to_vec(), Some("GPS")),
+        (
+            "in-gps-value.tif",
+            tiff[..tiff.len() - 20].to_vec(),
+            Some("GPSLongitude"),
+        ),
+        ("in-exif.dng", tiff[..exif + 4].to_vec(), Some("ExifIFD")),
+        ("in-gps.arw", tiff[..gps + 4].to_vec(), Some("GPS")),
+        (
+            "bad-exif-pointer.jpg",
+            jpeg_with_exif(&with_pointer(&tiff, exif)),
+            Some("ExifOffset"),
+        ),
+        (
+            "bad-gps-pointer.jpg",
+            jpeg_with_exif(&with_pointer(&tiff, gps)),
+            Some("GPSInfo"),
+        ),
+        (
+            "other-warning-first.jpg",
+            jpeg_with_exif(&with_pointer(&warned, warned_gps)),
+            Some("GPSInfo"),
+        ),
+        ("other-warning.jpg", jpeg_with_exif(&warned), None),
+        ("good.jpg", jpeg_with_exif(&tiff), None),
+    ];
+    let images: Vec<_> = files
+        .iter()
+        .map(|(name, bytes, _)| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        })
+        .collect();
+
+    let reads = et
+        .read_times_and_positions(&images, Fallback::Windows1252)
+        .unwrap();
+    assert_eq!(reads.len(), images.len());
+    for ((path, read), (name, _, damage)) in reads.iter().zip(&files) {
+        assert_eq!(path, &dir.join(name));
+        match (read, damage) {
+            (Err(error), Some(damage)) => {
+                let error = error.to_string();
+                assert!(error.contains(damage), "{name}: {error}");
+            }
+            (Ok(read), None) => {
+                let time = read.capture_time.unwrap();
+                assert_eq!((time.day, time.hour, time.second), (27, 15, 37), "{name}");
+                let ImagePosition::Found {
+                    latitude,
+                    longitude,
+                    origin,
+                } = read.position
+                else {
+                    panic!("{name}: {read:?}");
+                };
+                assert!((latitude - 59.5).abs() < 1e-9, "{name}: {latitude}");
+                assert!((longitude - 18.25).abs() < 1e-9, "{name}: {longitude}");
+                assert_eq!(origin, PositionOrigin::Camera);
+            }
+            _ => panic!("{name}: {read:?}"),
+        }
+    }
+
+    // The other warning is there and comes first, and the read's option ended with the read.
+    for name in ["other-warning-first.jpg", "other-warning.jpg"] {
+        let warning = et
+            .execute(&["-s3", "-Warning", &dir.join(name).to_string_lossy()].map(str::to_string))
+            .unwrap();
+        assert!(warning.contains("UserComment"), "{name}: {warning}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Exif GPS fills an absent Location Created with the camera's coordinates (ADR 0007 §6.7, T196).
 #[test]
 fn exif_gps_fills_location_created() {
