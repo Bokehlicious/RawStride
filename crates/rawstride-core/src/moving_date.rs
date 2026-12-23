@@ -29,11 +29,11 @@ impl DayCount {
     /// A hundred years.
     pub const MAX: u16 = 36_500;
 
-    /// Refuses zero and a number above the largest.
-    pub fn new(days: u16) -> Result<Self, DayCountError> {
-        match days {
-            0 => Err(DayCountError::Zero),
-            1..=Self::MAX => Ok(Self(days)),
+    /// Refuses a number below 1 or above the largest.
+    pub fn new(days: i64) -> Result<Self, DayCountError> {
+        match u16::try_from(days) {
+            Ok(days @ 1..=Self::MAX) => Ok(Self(days)),
+            _ if days < 1 => Err(DayCountError::TooFew),
             _ => Err(DayCountError::TooMany),
         }
     }
@@ -47,8 +47,8 @@ impl DayCount {
 /// Why a number of days was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DayCountError {
-    /// No day at all.
-    Zero,
+    /// Less than one day.
+    TooFew,
     /// More than [`DayCount::MAX`].
     TooMany,
 }
@@ -56,7 +56,7 @@ pub enum DayCountError {
 impl fmt::Display for DayCountError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Zero => f.write_str("the number of days must be at least 1"),
+            Self::TooFew => f.write_str("the number of days must be at least 1"),
             Self::TooMany => write!(f, "the number of days must be at most {}", DayCount::MAX),
         }
     }
@@ -107,7 +107,7 @@ mod tests {
         day_number(year, month, day).unwrap()
     }
 
-    fn last(days: u16) -> MovingDate {
+    fn last(days: i64) -> MovingDate {
         MovingDate::LastDays(DayCount::new(days).unwrap())
     }
 
@@ -189,27 +189,59 @@ mod tests {
         ] {
             check(last(days), today, first, today);
         }
-        let today = day((2025, 7, 14));
-        let first = today - 36_499;
-        check(
-            last(36_500),
-            (2025, 7, 14),
-            civil_date(first),
-            civil_date(today),
-        );
+        check(last(36_500), (2025, 7, 14), (1925, 8, 9), (2025, 7, 14));
+    }
+
+    /// The bounds as fixed seconds, not worked out by `dates.rs`. 1900 is no leap year.
+    #[test]
+    fn the_bounds_are_the_known_seconds() {
+        for (moving, today, start, end) in [
+            (
+                MovingDate::ThisYear,
+                20_283,
+                1_735_689_600.0,
+                1_767_225_599.0,
+            ),
+            (
+                MovingDate::LastYear,
+                20_283,
+                1_704_067_200.0,
+                1_735_689_599.0,
+            ),
+            (last(7), 20_283, 1_751_932_800.0, 1_752_537_599.0),
+            (last(2), -25_508, -2_203_977_600.0, -2_203_804_801.0),
+            (
+                MovingDate::ThisYear,
+                -25_508,
+                -2_208_988_800.0,
+                -2_177_452_801.0,
+            ),
+        ] {
+            let row = moving.row(today).unwrap();
+            assert_eq!(
+                row.condition(),
+                &Condition::Between(start, end),
+                "{moving:?}"
+            );
+        }
     }
 
     #[test]
     fn a_number_of_days_is_from_one_to_a_hundred_years() {
-        assert_eq!(DayCount::new(0), Err(DayCountError::Zero));
-        for days in [1, 36_500] {
-            assert_eq!(DayCount::new(days).map(DayCount::get), Ok(days));
+        for days in [i64::MIN, -1, 0] {
+            assert_eq!(DayCount::new(days), Err(DayCountError::TooFew));
         }
-        for days in [36_501, u16::MAX] {
+        for days in [1, 36_500] {
+            assert_eq!(
+                DayCount::new(days).map(|count| i64::from(count.get())),
+                Ok(days)
+            );
+        }
+        for days in [36_501, 65_536, 65_537, i64::MAX] {
             assert_eq!(DayCount::new(days), Err(DayCountError::TooMany));
         }
         assert_eq!(
-            DayCountError::Zero.to_string(),
+            DayCountError::TooFew.to_string(),
             "the number of days must be at least 1"
         );
         assert_eq!(

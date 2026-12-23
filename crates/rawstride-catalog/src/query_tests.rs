@@ -3990,11 +3990,14 @@ mod smart {
             let found = names(&reader, Match::All, &rules);
             assert_eq!(found, ["first.jpg", "last.jpg"].map(String::from).into());
             assert_eq!(found, in_folder(true), "{moving:?}");
+            let rest = names(&reader, Match::None, &rules);
             assert_eq!(
-                names(&reader, Match::None, &rules),
-                in_folder(false),
-                "{moving:?}"
+                rest,
+                ["after.jpg", "before.jpg", "broken.jpg", "undated.jpg"]
+                    .map(String::from)
+                    .into()
             );
+            assert_eq!(rest, in_folder(false), "{moving:?}");
         }
     }
 }
