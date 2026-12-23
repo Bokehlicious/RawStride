@@ -28,7 +28,8 @@
 - **Decided by the owner, 2026-12-17:** L5's walkthrough, the step's goal (§4.13), and L5's
   questions (§4.14), L5-Q15 among them, which changes L3-Q14.
 - **Decided by the owner, 2026-12-23:** L6 moved forward, beside ADR 0030 K10a and without a hand
-  check (§5); L6's and L7's walkthrough, the steps' goal (§4.15).
+  check (§5); L6's and L7's walkthrough, the steps' goal (§4.15); L6's questions (§4.16), `quick-xml`
+  approved as a direct dependency among them (L6-Q11).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -694,6 +695,27 @@ RawStride then forgets the track (L-Q16).
 **Later:** the undo of a whole run is decided in L7 (L-Q6); the offset worked out from a photo of a
 clock comes after it (L-Q14).
 
+### 4.16 L6's questions (decided by the owner, 2026-12-23: every proposal approved)
+
+| # | Question | Answer |
+|---|---|---|
+| L6-Q1 | What counts in a GPX file | Only recorded tracks. Planned routes and saved places do not say where the user was at a certain time |
+| L6-Q2 | Two tracks that cover the same time | Each image uses the track whose points are nearest the image's time. Points from two tracks are never mixed |
+| L6-Q3 | A track in several parts, after a pause for example | Only the time decides: up to the longest gap (5 minutes unless changed) an image gets a position, also across a division |
+| L6-Q4 | A damaged file | The whole file is refused with an explanation, so half a file is never used silently. The cost: a track broken off when the phone died has to be mended in another program |
+| L6-Q5 | Single points without a time or with an impossible position | Skipped, and their number is shown. A file with no usable point left is refused |
+| L6-Q6 | No altitude in one of the two nearest points | The image gets a position but no altitude |
+| L6-Q7 | Images without a time zone | One chosen zone holds for the whole run. A trip over two zones or a change to summer time is matched in one run per part |
+| L6-Q8 | The direction of the clock's error | What the user types is added to the camera's time: a clock 37 seconds slow is +37. It also holds for images with a time zone of their own |
+| L6-Q9 | An image without a capture time | No position, and it is counted separately. The file's modification date is never used instead |
+| L6-Q10 | Very large files | A file over 100 MB is refused. The limit is an estimate, not measured |
+| L6-Q11 | The library that reads the file | `quick-xml`, approved as a direct dependency of `rawstride-map` (**changes L2-Q5**). Before, it was in `Cargo.lock` only through the interface's Linux parts. Its licence is MIT, compatible with ADR 0002 (checked by the reviewer, 2026-12-23, version 0.41.0) |
+| L6-Q12 | The tests' tracks | Made up, not recorded: the repository is public |
+
+The edge cases of `docs/tasks/reviewing.md` §6: one image and a batch are matched alike; the import
+is not touched; an image without the value is L6-Q9; L6 writes nothing, so a write that fails is
+L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, with L7's texts.
+
 ## 5. Steps
 
 Each step ends with tests (GR11) and the owner's hand check; steps that change the preview also
@@ -706,7 +728,7 @@ with `latency.ps1`.
 | **L3** | The Map view: pins, clusters, selection both ways, filmstrip, the status line; positions read only when needed (§2.7) | L2 |
 | **L4** | The Location section in the inspector and the preview's right column, with Show on Map; `latency.ps1` | L3 |
 | **L5** | Setting and removing a position on the map: drag and drop, context menu, Set on Map… and Remove Position in the Location section, the batch and its confirmation | L1, L4, L9 |
-| **L6** | GPX reading and matching in plain Rust (interpolation, offset, longest gap, time zone), with tests on recorded tracks | ADR 0020's corrected time |
+| **L6** | GPX reading and matching in plain Rust (interpolation, offset, longest gap, time zone), with tests on made-up tracks (L6-Q12) | ADR 0020's corrected time |
 | **L7** | The Match GPX Track dialog, its preview and its task; L-Q6's undo if decided | L3, L6 |
 | **L8** | Source B: an offline map file (L-Q9) | L2 |
 | **L9** | Source C: online tiles, the disk cache, the setting and its text (L-Q2, L-Q7) | New dependencies approved |
