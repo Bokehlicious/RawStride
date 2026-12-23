@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T675](T675-reading-a-gpx-file.md) | L6: reading a GPX file | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

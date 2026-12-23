@@ -14,12 +14,12 @@ chain only.
 No chain review: both tasks are plain calculation in one crate. No threads, nothing running while the
 user works, and no file written (`reviewing.md` §7 point 2).
 
-Built on (read in the code, 2026-12-23): `rawstride-map`'s `LatLon` (`projection.rs`). The crate has no
-dependencies today and is used by `rawstride` only.
+Built on (read in the code, 2026-12-23): `rawstride-map`'s `LatLon` (`projection.rs`). The crate had no
+dependencies before T675 and is used by `rawstride` only.
 
 ## The tasks
 
-1. **T675. Reading a GPX file** (`rawstride-map`). From one file: its recorded tracks, each with its
+1. **Reading a GPX file** (T675, done; `rawstride-map`). From one file: its recorded tracks, each with its
    points in UTC time with position and altitude, and how many points were skipped; or the reason the
    file is refused (L6-Q1, L6-Q3–L6-Q6, L6-Q10–L6-Q12).
 

@@ -1,4 +1,4 @@
-# T675. L6: reading a GPX file — Ready for review
+# T675. L6: reading a GPX file — Done
 
 - **Why:** ADR 0028 §2.4 and §4.16 (L6-Q1, L6-Q3–L6-Q6, L6-Q10–L6-Q12). The first of L6's two tasks; the
   matching comes next and builds on what this one returns.
@@ -64,7 +64,8 @@
 
 | Date | Status | Note |
 |---|---|---|
-| 2026-12-23 | Blocked | Added, task 1 of [`plans/l6-chain.md`](plans/l6-chain.md). Waits for its cold read |
+| 2026-12-23 | Blocked | Added, task 1 of [`plans/l6-chain.md`](../plans/l6-chain.md). Waits for its cold read |
 | 2026-12-23 | Blocked | Cold read (a fresh agent, which also read `quick-xml`'s source): it can be done with the named files and `docs/architecture.md`, now named. Written in: the damage `quick-xml` does not report, values in pieces, other namespaces, repeated values, and nesting past 65,535 levels. Waits for the owner: whether `rawstride-map` may be tested and linted on its own on Linux, which `AGENTS.md` §5 forbids (`cargo test -p`, `cargo clippy -p`) |
 | 2026-12-23 | Open | The owner decided: `rawstride-map` may be tested and linted on its own on Linux, for this chain only. Written into Rules |
 | 2026-12-23 | Ready for review | `read_gpx` in the new `gpx.rs`. Chosen: the library's namespace reader with a limit of 256 levels, deeper is refused as damaged; a track without a usable point is left out of the tracks, its points still counted; a time needs its seconds, and second 60 or an offset over 14 hours is unreadable; an unknown entity directly inside `gpx` is refused too; every start tag's attributes are checked, not only a point's; other control characters are refused like NUL. 25 new tests in `gpx_tests.rs`. `cargo test -p rawstride-map`: `test result: ok. 82 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out` and, for the documentation tests, `test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`. `cargo clippy -p rawstride-map --all-targets`: no warnings. `cargo fmt --all --check` fails on Linux on four `mod jpeg_fixture` paths in other crates, unchanged here, and shows no difference; `cargo fmt -p rawstride-map --check` passes. `check.ps1` was not run (Linux) |
+| 2026-12-23 | Done | Review: approved. The code and the tests were read against each point of What. The refusals stricter than point 6 (control characters, `--` in a comment, a misplaced XML declaration, malformed attributes on any element) are files that are not well-formed, so they follow L6-Q4. A NUL byte inside the letters of `<gpx` gives "not a GPX file" instead of "damaged"; the file is refused either way. No file outside the list. No independent code review: one crate, two new files. `check.ps1` on GitHub (Windows, run 51353321976) all OK: 5322 passed, 0 failed, 170 ignored; no code warnings.<br>Mode: ordinary<br>PW_TESTDATA: not set<br>Tested state: HEAD 752559b39e6dd9e559e0b272d3d3ea9c27392c88<br>Tested state: files e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855<br>Tested state: unchanged during the run<br>Left: the time and memory for a file near 100 MB are not measured, written into "Taken up when a step is written" for L7 |
