@@ -1,4 +1,4 @@
-# T669. K10a1: the rules of a smart collection and their search — Open
+# T669. K10a1: the rules of a smart collection and their search — Done
 
 - **Why:** ADR 0030 §5.10, K-Q180 and K-Q182 (owner, 2026-12-23): a smart collection is a saved set
   of rules, and its images are found in the catalog. This is the first of the chain's seven tasks: the
@@ -75,5 +75,7 @@
 
 | Date | Status | Note |
 |---|---|---|
-| 2026-12-23 | Blocked | Added, task 1 of [`plans/k10a-chain.md`](plans/k10a-chain.md) (its chain review is in the list). Waits for its cold read |
+| 2026-12-23 | Blocked | Added, task 1 of [`plans/k10a-chain.md`](../plans/k10a-chain.md) (its chain review is in the list). Waits for its cold read |
 | 2026-12-23 | Open | Cold read (a fresh agent): nothing stops the task, harms the files or needs the owner. Written in: what an unreadable image still matches on, all six labels ticked, and what an image without any text is |
+| 2026-12-23 | Ready for review | Added validated rules, smart collection scope, counts and value lists. All 15 new tests passed. check.ps1 all OK (5197 passed, 169 ignored, 0 failed).<br>Mode: ordinary<br>PW_TESTDATA: set<br>Tested state at start:<br>Tested state: HEAD 134252489f6341387f9bc6ea582b205b92b9a26b<br>Tested state: files 61913ce94406d734d3b0e2062dad3c5dcf3a0e02a57ac83e437337460d57fe4a<br>Tested state at end:<br>Tested state: HEAD 134252489f6341387f9bc6ea582b205b92b9a26b<br>Tested state: files 61913ce94406d734d3b0e2062dad3c5dcf3a0e02a57ac83e437337460d57fe4a<br>Tested state: unchanged during the run |
+| 2026-12-23 | Done | Review: approved. The diff read against every point and test; no file outside the list. The reviewer's `check.ps1` all OK (5197 passed, 0 failed, 169 ignored), same `Tested state` as the row above, no code warnings. Independent code review (more than one crate; a fresh agent, the owner's yes): nothing to fix, two notes. The test of a tab's filter on top would pass for None also without the filter; Any tests the same code. It is noted in `docs/test-inventory.md`. A set of about 1,000 rules could meet SQLite's limit for how deep an expression may be and give an error, not a wrong answer (read, not tried); it stays here. No line in `CHANGELOG.md`: the user notices nothing yet |

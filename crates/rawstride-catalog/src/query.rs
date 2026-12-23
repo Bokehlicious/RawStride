@@ -4,6 +4,7 @@ use rawstride_core::{
     filter::{Condition, Field, Filter, ImageValues, Row, Value},
     normalized_text,
     rating_filter::{self, LABEL_CHOICES, LabelChoice, StarCondition, StarFilter},
+    smart_collection::{Match, Rule, RuleSet},
 };
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 
@@ -25,6 +26,8 @@ pub enum SortBy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope<'a> {
     Search,
+    /// The collection before applying the tab's own filters.
+    Smart(&'a RuleSet),
     /// The folder and its descendants on this volume, using exact path spelling.
     /// An empty folder covers the whole volume.
     Folder {
@@ -360,6 +363,23 @@ fn set_texts(values: &mut ImageValues, field: Field, mut texts: Vec<String>) {
 }
 
 impl Reader {
+    /// Counts all matching non-Missing images, including disconnected volumes.
+    pub fn smart_count(&self, rules: &RuleSet) -> Result<u64, CatalogError> {
+        let mut conditions = Conditions::default();
+        conditions.push_rules(rules);
+        let predicate = conditions.clauses.join(" AND ");
+        self.connection
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM images AS i {FOLDER_JOINS}
+                      WHERE i.missing = 0 AND {predicate}"
+                ),
+                params_from_iter(conditions.params),
+                |row| read_count(row, 0),
+            )
+            .map_err(from_sqlite)
+    }
+
     /// Reads the ordered matches up to the limit, their values and editor links, and
     /// the counts in one snapshot.
     pub fn query(&self, query: &Query<'_>) -> Result<Hits, CatalogError> {
@@ -504,7 +524,7 @@ fn read_value_counts(
                 .params
                 .extend([SqlValue::Integer(first), SqlValue::Integer(last)]);
         }
-        let joins = if matches!(scope, Scope::Folder { .. }) {
+        let joins = if matches!(scope, Scope::Folder { .. } | Scope::Smart(_)) {
             FOLDER_JOINS
         } else {
             ""
@@ -625,10 +645,7 @@ impl HitsSql {
             .cloned()
             .map(SqlValue::Text)
             .collect();
-        let mut conditions = Conditions {
-            clauses: Vec::new(),
-            params: Vec::new(),
-        };
+        let mut conditions = Conditions::default();
         conditions.push_scope(query.scope);
         conditions.push_filter(query.filter, false);
         conditions.push_rating(query.rating);
@@ -1196,6 +1213,7 @@ fn placeholders(count: usize) -> String {
     vec!["?"; count].join(", ")
 }
 
+#[derive(Default)]
 struct Conditions {
     clauses: Vec<String>,
     params: Vec<SqlValue>,
@@ -1205,6 +1223,7 @@ impl Conditions {
     fn push_scope(&mut self, scope: Scope<'_>) {
         let clause = match scope {
             Scope::Search => return,
+            Scope::Smart(rules) => return self.push_rules(rules),
             Scope::Folder { volume_key, folder } => {
                 self.params.extend(
                     [volume_key, folder, folder, folder, folder]
@@ -1223,8 +1242,51 @@ impl Conditions {
         self.clauses.push(clause.into());
     }
 
+    fn push_rules(&mut self, rules: &RuleSet) {
+        let mut predicates = Vec::new();
+        for rule in rules.rules() {
+            let mut part = Conditions::default();
+            match rule {
+                Rule::Row(row) => part.push_row(row),
+                Rule::Rating(stars, condition) => part.push_rating(&rating_filter::Filter {
+                    stars: *stars,
+                    condition: *condition,
+                    ..Default::default()
+                }),
+                Rule::Label(label) => part.push_rating(&rating_filter::Filter {
+                    label: *label,
+                    ..Default::default()
+                }),
+                Rule::Folder { volume_key, folder } => {
+                    part.push_scope(Scope::Folder { volume_key, folder })
+                }
+                Rule::AnyText(text) => {
+                    // Keep the search inside this rule even when the tab joins its own search.
+                    part.push_search(text, false);
+                }
+            }
+            predicates.push(format!("({})", part.clauses.join(" AND ")));
+            self.params.extend(part.params);
+        }
+        let predicate = match rules.mode() {
+            Match::All => format!("({})", predicates.join(" AND ")),
+            Match::Any => format!("({})", predicates.join(" OR ")),
+            // A NULL comparison is also a non-match.
+            Match::None => format!("(({}) IS NOT TRUE)", predicates.join(" OR ")),
+        };
+        self.clauses.push(predicate);
+    }
+
     fn push_filter(&mut self, filter: &Filter, join_search: bool) -> bool {
-        let (search, params) = search_condition(filter.search());
+        let has_search = self.push_search(filter.search(), join_search);
+        for row in filter.rows() {
+            self.push_row(row);
+        }
+        has_search
+    }
+
+    fn push_search(&mut self, text: &str, join_search: bool) -> bool {
+        let (search, params) = search_condition(text);
         let has_search = !search.is_empty();
         if has_search {
             self.clauses.push(if join_search {
@@ -1234,7 +1296,7 @@ impl Conditions {
             });
             self.params.extend(params.into_iter().map(SqlValue::Text));
             // An unreadable record may still carry metadata from a direct catalog write.
-            for word in filter.search().split_whitespace() {
+            for word in text.split_whitespace() {
                 self.clauses.push(
                     "(i.unreadable = 0 OR EXISTS (SELECT 1 FROM image_values AS v
                        WHERE v.image_id = i.id AND v.field = 'file_name'
@@ -1243,9 +1305,6 @@ impl Conditions {
                 );
                 self.params.push(SqlValue::Text(normalized_text(word)));
             }
-        }
-        for row in filter.rows() {
-            self.push_row(row);
         }
         has_search
     }

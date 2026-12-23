@@ -3171,3 +3171,451 @@ fn hit_details_use_the_unique_indexes_without_a_scan() {
     }
     assert!(plan.iter().all(|line| !line.contains("SCAN")), "{plan:?}");
 }
+
+mod smart {
+    use super::*;
+    use rawstride_core::{
+        rating_filter::{LABEL_CHOICES, StarCondition},
+        smart_collection::{Match, Rule, RuleSet},
+    };
+
+    fn folder(volume: &str, path: &str) -> Rule {
+        Rule::Folder {
+            volume_key: volume.into(),
+            folder: path.into(),
+        }
+    }
+
+    fn row(field: Field, condition: Condition) -> Rule {
+        Rule::Row(Row::new(field, condition).unwrap())
+    }
+
+    fn red() -> Rule {
+        Rule::Label(LabelFilter::only(LabelChoice::Label("Red")))
+    }
+
+    fn catalog(directory: &TestDir) -> Reader {
+        let mut records = common_images();
+        let missing = full_image("gone.raw", "ÅSA", 10.0, 100);
+        records.extend([
+            missing.clone(),
+            image("bare.jpg"),
+            ImageRecord {
+                volume_key: OTHER_VOLUME.into(),
+                ..full_image("offline.raw", "ÅSA", 10.0, 100)
+            },
+            ImageRecord {
+                unreadable: true,
+                stars: Some(5),
+                label: Some("Red".into()),
+                ..full_image("broken.raw", "ÅSA", 10.0, 100)
+            },
+        ]);
+        let link = set_links(&records[0], vec![export_link(0, "bare.jpg")]);
+        let mut changes: Vec<_> = records.into_iter().map(Change::Upsert).collect();
+        changes.extend([mark_missing(&missing), link]);
+        directory.write(changes)
+    }
+
+    fn names(reader: &Reader, mode: Match, rules: &[Rule]) -> BTreeSet<String> {
+        let set = RuleSet::new(mode, rules.to_vec()).unwrap();
+        let hits = reader
+            .query_with_offline(&Query {
+                scope: Scope::Smart(&set),
+                filter: &Filter::default(),
+                rating: &rating_filter::Filter::default(),
+                sort: SortBy::Name,
+                descending: false,
+                connected: &[VOLUME.into()],
+                limit: None,
+            })
+            .unwrap();
+        assert_eq!(
+            reader.smart_count(&set).unwrap(),
+            hits.hits.len() as u64,
+            "{set:?}"
+        );
+        hits.hits.into_iter().map(|hit| hit.file_name).collect()
+    }
+
+    // Compare with the ordinary tab, which can express one rule of each kind together.
+    fn ordinary(reader: &Reader, rules: &[Rule]) -> Hits {
+        let mut filter = Filter::default();
+        let mut rating = rating_filter::Filter::default();
+        let mut scope = Scope::Search;
+        for rule in rules {
+            match rule {
+                Rule::Row(row) => filter.push(row.clone()),
+                Rule::Rating(stars, condition) => {
+                    rating.stars = *stars;
+                    rating.condition = *condition;
+                }
+                Rule::Label(labels) => rating.label = *labels,
+                Rule::Folder { volume_key, folder } => scope = Scope::Folder { volume_key, folder },
+                Rule::AnyText(text) => filter.set_search(text),
+            }
+        }
+        reader
+            .query_with_offline(&Query {
+                scope,
+                filter: &filter,
+                rating: &rating,
+                sort: SortBy::Name,
+                descending: false,
+                connected: &[VOLUME.into()],
+                limit: None,
+            })
+            .unwrap()
+    }
+
+    fn check_rules(reader: &Reader, universe: &BTreeSet<String>, rules: &[Rule]) {
+        let mut all = universe.clone();
+        let mut any = BTreeSet::new();
+        for rule in rules {
+            let single = ordinary(reader, std::slice::from_ref(rule));
+            let found: BTreeSet<_> = single.hits.into_iter().map(|h| h.file_name).collect();
+            all.retain(|name| found.contains(name));
+            any.extend(found);
+        }
+        let none = universe.difference(&any).cloned().collect();
+        for (mode, expected) in [(Match::All, all), (Match::Any, any), (Match::None, none)] {
+            assert_eq!(names(reader, mode, rules), expected, "{mode:?} {rules:?}");
+        }
+        let set = RuleSet::new(Match::All, rules.to_vec()).unwrap();
+        let list = reader
+            .hit_list_with_offline(&Query {
+                scope: Scope::Smart(&set),
+                filter: &Filter::default(),
+                rating: &rating_filter::Filter::default(),
+                sort: SortBy::Name,
+                descending: false,
+                connected: &[VOLUME.into()],
+                limit: None,
+            })
+            .unwrap();
+        assert_same_hits(
+            &list,
+            &ordinary(reader, rules),
+            false,
+            &format!("{rules:?}"),
+        );
+    }
+
+    #[test]
+    fn all_any_none_agree_with_individual_tab_conditions_and_mixed_rules() {
+        let directory = TestDir::new("smart-sets");
+        let reader = catalog(&directory);
+        let universe = ordinary(&reader, &[])
+            .hits
+            .into_iter()
+            .map(|h| h.file_name)
+            .collect();
+        let check = |rule| check_rules(&reader, &universe, &[rule]);
+        for field in Field::ALL {
+            for &kind in field.kinds() {
+                let condition = condition_cases(field, kind).into_iter().next().unwrap();
+                check(row(field, condition));
+            }
+        }
+        for stars in STAR_FILTERS {
+            if stars != StarFilter::All {
+                for condition in STAR_CONDITIONS {
+                    check(Rule::Rating(stars, condition));
+                }
+            }
+        }
+        for choice in LABEL_CHOICES {
+            check(Rule::Label(LabelFilter::only(choice)));
+        }
+        let mut labels = LabelFilter::only(LabelChoice::NoLabel);
+        labels.toggle(LabelChoice::Label("Red"));
+        check(Rule::Label(labels));
+        check(folder(VOLUME, "photos"));
+        check(Rule::AnyText("raw å".into()));
+        let mixed = [
+            row(Field::Iso, Condition::AtLeast(10.0)),
+            Rule::Rating(StarFilter::Stars(1), StarCondition::Exactly),
+            red(),
+            folder(VOLUME, "photos"),
+            Rule::AnyText("ÅSA night".into()),
+        ];
+        check_rules(&reader, &universe, &mixed);
+        check_rules(&reader, &universe, &mixed[..3]);
+        check_rules(&reader, &universe, &mixed[3..]);
+    }
+
+    fn without_value(test: &str, rule: Rule) {
+        let directory = TestDir::new(test);
+        let reader = catalog(&directory);
+        let found = names(&reader, Match::None, &[rule]);
+        assert!(found.contains("bare.jpg"));
+        assert!(!found.contains("ÅSA.RAW"));
+        assert!(!found.contains("gone.raw"));
+    }
+
+    #[test]
+    fn none_includes_missing_number() {
+        without_value("smart-number", row(Field::Iso, Condition::AtLeast(10.0)));
+    }
+
+    #[test]
+    fn none_includes_missing_capture_date() {
+        without_value(
+            "smart-date",
+            row(Field::CaptureDate, Condition::AtMost(100.0)),
+        );
+    }
+
+    #[test]
+    fn none_includes_missing_rating() {
+        without_value(
+            "smart-rating",
+            Rule::Rating(StarFilter::Stars(1), StarCondition::Exactly),
+        );
+    }
+
+    #[test]
+    fn none_includes_missing_label() {
+        without_value("smart-label", red());
+    }
+
+    #[test]
+    fn none_includes_missing_text_field() {
+        without_value(
+            "smart-title",
+            row(Field::Title, Condition::Is("Åsa".into())),
+        );
+    }
+
+    #[test]
+    fn none_includes_missing_keywords() {
+        without_value(
+            "smart-keywords",
+            row(Field::Keywords, Condition::Contains("night".into())),
+        );
+    }
+
+    #[test]
+    fn none_for_any_text_includes_an_image_with_only_a_nonmatching_file_name() {
+        without_value("smart-name", Rule::AnyText("Åsa".into()));
+    }
+
+    #[test]
+    fn any_requires_both_words_of_one_text_rule() {
+        let directory = TestDir::new("smart-words");
+        let reader = catalog(&directory);
+        let found = names(
+            &reader,
+            Match::Any,
+            &[
+                Rule::AnyText("raw night".into()),
+                Rule::Rating(StarFilter::Rejected, StarCondition::AtLeast),
+            ],
+        );
+        assert_eq!(
+            found,
+            BTreeSet::from(["ÅSA.RAW".into(), "ridge.jpg".into()])
+        );
+    }
+
+    #[test]
+    fn tab_filters_narrow_the_whole_collection_including_its_text_search() {
+        let directory = TestDir::new("smart-tab");
+        let base = ImageRecord {
+            label: Some("Red".into()),
+            stars: Some(3),
+            iso: Some(800.0),
+            title: Some("winter".into()),
+            ..image("oak.jpg")
+        };
+        let reader = directory.write(
+            [
+                base.clone(),
+                ImageRecord {
+                    file_name: "pine.jpg".into(),
+                    ..base.clone()
+                },
+                ImageRecord {
+                    file_name: "oak1.jpg".into(),
+                    title: None,
+                    ..base.clone()
+                },
+                ImageRecord {
+                    file_name: "oak2.jpg".into(),
+                    stars: None,
+                    ..base.clone()
+                },
+                ImageRecord {
+                    file_name: "oak3.jpg".into(),
+                    label: None,
+                    ..base.clone()
+                },
+                ImageRecord {
+                    file_name: "oak4.jpg".into(),
+                    iso: None,
+                    ..base.clone()
+                },
+                ImageRecord {
+                    file_name: "birch.jpg".into(),
+                    ..base
+                },
+            ]
+            .into_iter()
+            .map(Change::Upsert)
+            .collect(),
+        );
+        let mut filter = Filter::default();
+        filter.set_search("winter");
+        filter.push(Row::new(Field::Iso, Condition::AtLeast(800.0)).unwrap());
+        let rating = rating_filter::Filter {
+            stars: StarFilter::Stars(3),
+            label: LabelFilter::only(LabelChoice::Label("Red")),
+            ..Default::default()
+        };
+        for (mode, expected) in [
+            (Match::Any, vec!["oak.jpg", "pine.jpg"]),
+            (Match::None, vec!["birch.jpg"]),
+        ] {
+            let set = RuleSet::new(
+                mode,
+                vec![Rule::AnyText("oak".into()), Rule::AnyText("pine".into())],
+            )
+            .unwrap();
+            let query = Query {
+                scope: Scope::Smart(&set),
+                filter: &filter,
+                rating: &rating,
+                sort: SortBy::Name,
+                descending: false,
+                connected: &[VOLUME.into()],
+                limit: None,
+            };
+            let hits = reader.query(&query).unwrap();
+            assert_eq!(hit_names(&hits), expected);
+            assert_same_hits(
+                &reader.hit_list(&query).unwrap(),
+                &hits,
+                false,
+                "tab search",
+            );
+        }
+    }
+
+    #[test]
+    fn list_and_query_agree_with_limits_sorts_links_and_disconnected_volumes() {
+        let directory = TestDir::new("smart-list");
+        let reader = catalog(&directory);
+        let set = RuleSet::new(Match::Any, vec![Rule::AnyText("raw".into()), red()]).unwrap();
+        for sort in [
+            SortBy::Name,
+            SortBy::Capture,
+            SortBy::Modified,
+            SortBy::Rating,
+            SortBy::Type,
+        ] {
+            for descending in [false, true] {
+                for limit in [None, Some(2)] {
+                    let query = Query {
+                        scope: Scope::Smart(&set),
+                        filter: &Filter::default(),
+                        rating: &rating_filter::Filter::default(),
+                        sort,
+                        descending,
+                        connected: &[VOLUME.into()],
+                        limit,
+                    };
+                    let online = reader.query(&query).unwrap();
+                    let offline = reader.query_with_offline(&query).unwrap();
+                    assert_eq!((online.not_connected, online.missing), (1, 1));
+                    assert_eq!(offline.total, online.total + 1);
+                    assert_same_hits(
+                        &reader.hit_list(&query).unwrap(),
+                        &online,
+                        false,
+                        "connected",
+                    );
+                    let list = reader.hit_list_with_offline(&query).unwrap();
+                    assert_same_hits(&list, &offline, false, "with offline");
+                    if limit.is_none() {
+                        assert_eq!(reader.smart_count(&set).unwrap(), list.hits.len() as u64);
+                        assert_eq!(list.links.len(), 1);
+                    } else {
+                        assert_eq!(list.hits.len(), 2);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn folder_rules_use_exact_components_and_volume_and_allow_absent_folders() {
+        let directory = TestDir::new("smart-folder");
+        let reader = directory.write(
+            [
+                (VOLUME, "Sommar", "a"),
+                (VOLUME, r"Sommar\Juni", "b"),
+                (VOLUME, "Sommar 2", "c"),
+                (VOLUME, "sommar", "d"),
+                (OTHER_VOLUME, "Sommar", "e"),
+            ]
+            .into_iter()
+            .map(|(volume, path, name)| {
+                Change::Upsert(ImageRecord {
+                    volume_key: volume.into(),
+                    folder: path.into(),
+                    ..image(name)
+                })
+            })
+            .collect(),
+        );
+        let summer = folder(VOLUME, "Sommar");
+        let absent = folder(VOLUME, "Winter");
+        let found =
+            |mode, rules: &[Rule]| names(&reader, mode, rules).into_iter().collect::<Vec<_>>();
+        assert_eq!(found(Match::All, std::slice::from_ref(&summer)), ["a", "b"]);
+        assert_eq!(
+            found(Match::All, &[folder(VOLUME, "")]),
+            ["a", "b", "c", "d"]
+        );
+        for mode in [Match::All, Match::Any] {
+            assert!(found(mode, std::slice::from_ref(&absent)).is_empty());
+        }
+        assert_eq!(
+            found(Match::None, std::slice::from_ref(&absent)),
+            ["a", "b", "c", "d", "e"]
+        );
+        let pair = [summer, absent];
+        assert!(found(Match::All, &pair).is_empty());
+        assert_eq!(found(Match::Any, &pair), ["a", "b"]);
+        assert_eq!(found(Match::None, &pair), ["c", "d", "e"]);
+    }
+
+    #[test]
+    fn value_lists_follow_any_none_folder_and_capture_range() {
+        let directory = TestDir::new("smart-values");
+        let reader = catalog(&directory);
+        let counts = |mode, rules: &[Rule], range| {
+            let set = RuleSet::new(mode, rules.to_vec()).unwrap();
+            reader
+                .value_counts_in(Field::Camera, Scope::Smart(&set), range)
+                .unwrap()
+        };
+        let rules = [red(), folder(OTHER_VOLUME, "")];
+        assert_eq!(
+            counts(Match::Any, &rules, None),
+            [("Ridge".into(), 1), ("ÅSA".into(), 2)]
+        );
+        assert_eq!(
+            counts(Match::Any, &rules, Some((100, 100))),
+            [("ÅSA".into(), 2)]
+        );
+        assert_eq!(
+            counts(Match::None, &rules, Some((102, 103))),
+            [("Coast".into(), 1), ("åsa".into(), 1)]
+        );
+        assert_eq!(
+            counts(Match::All, &[folder(VOLUME, "elsewhere")], None),
+            [("åsa".into(), 1)]
+        );
+    }
+}

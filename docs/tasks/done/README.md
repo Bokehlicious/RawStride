@@ -665,3 +665,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T666](T666-remove-a-missing-folder-during-an-update.md) | Remove from Catalog… on a folder that is not found works also while the catalog is being updated or the update is paused (ADR 0030 K-Q178) |
 | [T667](T667-folder-delete-tests-remove-a-closed-folder.md) | The folder delete's tests wait for the program's reads before they remove a folder, and try again while something still has a file open |
 | [T668](T668-watcher-tests-wait-without-a-tight-limit.md) | The watcher's tests wait with a limit that only stops a hang, so a busy machine does not make them fail |
+| [T669](T669-smart-collection-rules-and-their-search.md) | The rules of a smart collection (All, Any or None) and the catalog's search, count and value lists by them (ADR 0030 K10a1) |

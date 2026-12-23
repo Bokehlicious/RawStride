@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T669](T669-smart-collection-rules-and-their-search.md) | K10a1: the rules of a smart collection and their search | Open |
 
 ## Writing a task (owner and reviewer)
 

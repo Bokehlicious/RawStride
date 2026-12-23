@@ -33,7 +33,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
 
 ## Part K10a1
 
-1. **The rules and their search** (`rawstride-core`, `rawstride-catalog`). The user notices nothing
+1. **The rules and their search** (T669, done; `rawstride-core`, `rawstride-catalog`). The user notices nothing
    yet. A set of rules with All, Any or None, over the fields of K-Q180: those of "Filter…", Rating,
    Label, Folder with its subfolders, and any text as the search box reads it. The catalog lists and
    counts the images of a set of rules, and a tab's own search, stars, labels and rows narrow it

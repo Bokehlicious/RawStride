@@ -15,6 +15,7 @@
 pub mod dates;
 pub mod filter;
 pub mod rating_filter;
+pub mod smart_collection;
 
 /// Formats a byte count as a human-readable string using binary units (1 KB = 1024 B).
 ///
