@@ -67,7 +67,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      and 5.1 s before the exports are taken away. A month's tab opens in 0.15 s, 1.08 s behind the
      slowest number; All Photos 1.4 s and 2.3 s. About 0.13 s per collection is every export link
      being looked up before it is known whether its original is in the collection (T670's log).
-3. **The collections and their file** (`rawstride`, plain Rust, a module of its own). The user notices
+3. **The collections and their file** (T671; `rawstride`, plain Rust, a module of its own). The user notices
    nothing yet. A list of collections, each with a name, All, Any or None, and its rules; the names'
    rules (K-Q184); the file beside `settings.txt` (K-Q187).
    - Written to a temporary file that then takes the place of the old one, as `settings.txt` and
