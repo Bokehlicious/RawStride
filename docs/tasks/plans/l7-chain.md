@@ -76,7 +76,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      hand (`catalog_answer_held` among them).
    - Chain review, 3b: the map has its own state and its own use of the tiles, not the tab's, and a long
      track is thinned out for the drawing only.
-   - 3b (L7-Q30): a preview in the window; it zooms to the track, and shows only the track and the matched images. No
+   - 3b (T682; L7-Q30): a preview in the window; it zooms to the track, and shows only the track and the matched images. No
      heading.
    - **3a in two (L7-Q22).** **3a-1** (T679, done): the command, the window, the images and their read, every list of open
      dialogs, closing. **3a-2** (T680): what follows, from T679's first draft and its cold read:
@@ -94,7 +94,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      - Two boxes, ticked: "Leave images that have a position as they are", "Include altitude".
      - *The counts,* one line each and only when not 0: those that get a position; how many replace one; left
        because they have one; no position, by each reason; L7-Q19's line. "Write {n} Images", greyed until 4b.
-   - **3a-2 in two (L7-Q23).** **3a-2a** (T680, done): the files, their rows and times, no track and calculating. **3a-2b** (T681):
+   - **3a-2 in two (L7-Q23).** **3a-2a** (T680, done): the files, their rows and times, no track and calculating. **3a-2b** (T681, done):
      the zone field, the gap, the boxes, the counts and the greyed button, as above, and from T680's cold read:
      - The zone in use is worked out before the rows are drawn: the field's only while it is shown, otherwise the
        computer's. If it changes during a frame, another frame is asked for. While the typed zone cannot be understood
