@@ -1,4 +1,4 @@
-# T692. H2: reading how a sidecar is built — Blocked
+# T692. H2: reading how a sidecar is built — In progress
 
 - **Why:** ADR 0032 H2, Q-E4, Q-E15, Q-E23, Q-E27; task 1 of `plans/h2-chain.md`. RawStride is to change a `.xmp`
   sidecar itself without touching the rest of it, so it must first know where each value stands.
@@ -58,6 +58,9 @@
 - **Rules:** `AGENTS.md` §3, §4 (clean room: from the XMP specification and RawStride's own files, not from ExifTool's
   source), §5 and §7. The dependency is approved for this crate (Q-E23), no other. No existing test is
   changed. The branch is `h2/sidecar-write`.
+- **Checks while working** (an exception from `AGENTS.md` §5 for this task, owner, 2026-12-23, since the whole
+  workspace does not build on Linux): `cargo fmt --all --check`, `cargo test -p rawstride-metadata` and
+  `cargo clippy -p rawstride-metadata --all-targets`. The reviewer runs `check.ps1` on GitHub.
 - **Done when:** `.\tools\check.ps1` is all OK (run on GitHub), and `git diff --stat` and `git status` show only
   the files above and this task's file.
 
@@ -67,3 +70,4 @@
 |---|---|---|
 | 2026-12-23 | Blocked | Written from the chain's list and its chain review. Numbered from T692: T690 and T691 are on branches of their own, and L7's branch takes the numbers from T677. Waits for its cold read, and for the owner: an agent of its own that writes the code, `rawstride-metadata` checked on its own on Linux (`AGENTS.md` §5), and `check.ps1` on GitHub on this branch |
 | 2026-12-23 | Blocked | Cold read (a fresh agent): nothing stops the task and no namespace is missing. Written in: every form not named is unchangeable, with those that were missing; a language on an ordinary list makes it unchangeable, as today; what counts as twice and as the same `rdf:about`; what a place is; the limits exactly; how ExifTool's values are compared. Not split: the strict reading and its meaning are one result, and only together can a test show it. The owner's three answers above are still waited for |
+| 2026-12-23 | In progress | The owner said yes to all three: an agent of its own writes the code and the reviewer reviews it, the crate is checked on its own on Linux, and `check.ps1` runs on GitHub on this branch |
