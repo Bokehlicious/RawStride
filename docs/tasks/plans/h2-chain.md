@@ -71,14 +71,14 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      ExifTool reads the same values from it as from its own write of the same change (in `check.ps1`, which has
      ExifTool), and its listing of everything else is unchanged.
 
-   - The split: **2a** single values and a new sidecar; **2b** lists, languages and
+   - The split: **2a** (T693) single values and a new sidecar; **2b** lists, languages and
      structures.
    - Chain review, 2b: a structure's fields that RawStride does not know are kept (Q-E31). Today they
      are left out by the reading (`build_struct`, `read.rs`) and lost when the structure is written, for example
      when a position is set on an image that has Location Created.
    - Chain review: what the engine finds is compared with what the plan's reading found, there or not and
      the value. If they differ it refuses, so a property ExifTool knows and the engine does not is never
-     written a second time.
+     written a second time. The caller does this in 4b, on the description the change is made from; the engine gives what it needs.
    - From T692: ExifTool finds no values in a file that starts directly with `x:xmpmeta` and is in UTF-16 or has
      other prefixes for `x` and `rdf`, though the engine does. The comparison above refuses it.
    - Chain review: the result is checked at every write, not only in tests: every byte outside the changed places is
