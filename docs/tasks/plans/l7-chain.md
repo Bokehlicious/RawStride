@@ -1,6 +1,6 @@
 # ADR 0028 L7: the chain
 
-The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q19 §4.17;
+The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q22 §4.17;
 the owner, 2026-12-23). Written by the reviewer, 2026-12-23, the last task's lines first.
 
 **The two parts approved by the owner, 2026-12-23** (L7-Q2, L7-Q3): L7a writes nothing, L7b writes; one
@@ -66,7 +66,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - 3a shows the line of L7-Q19 only when there are such images, and "no track" before a usable file is chosen.
    - The owner's GPX files are at most a day long, with a few thousand images (owner, 2026-12-23): no solution of
      its own for very many images.
-   - Chain review: reached from the Edit menu in the contact sheet, the map and the preview, in folder and
+   - Chain review: reached from the Edit menu in the contact sheet and the map (not the preview, L7-Q20), in folder and
      catalog tabs. Greyed with no images shown and while a batch or a save of metadata runs, so no
      capture time is read that is about to change. With only images on disks not connected it says
      "Volume not connected".
@@ -76,6 +76,22 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      hand (`catalog_answer_held` among them).
    - Chain review, 3b: the map has its own state and its own use of the tiles, not the tab's, and a long
      track is thinned out for the drawing only.
+   - **3a in two (L7-Q22).** **3a-1** (T679): the command, the window, the images and their read, every list of open
+     dialogs, closing. **3a-2**: what follows, from T679's first draft and its cold read:
+     - *GPX files:* "Add…" opens Windows' file dialog for one or several `.gpx` files; the function that takes the
+       chosen paths is one of its own, so that no test opens the dialog. Paths are made absolute. A row for each: its name, a
+       button that takes it away, and "Reading…", its error, or its number of tracks, the times it covers and its
+       skipped points when there are any.
+     - The times are local, never those of one country: in the zone the user has chosen, otherwise the computer's
+       as on that date, with the offset written out; the first and the last each with their own offset and date.
+       In UTC, said so, when the zone cannot be had or understood. `computer_zone.rs` goes only from local time to zone
+       today: it gets the offset at a UTC moment, given by the test in tests.
+     - *Time zone:* shown only when some image read has none of its own, with their number; empty is the
+       computer's; the field, hint and errors of Adjust Capture Time (`parse_zone`).
+     - *Longest gap in the track:* a drag value, whole minutes, 1 to 1,440, five from the start.
+     - Two boxes, ticked: "Leave images that have a position as they are", "Include altitude".
+     - *The counts,* one line each and only when not 0: those that get a position; how many replace one; left
+       because they have one; no position, by each reason; L7-Q19's line. "Write {n} Images", greyed until 4b.
 
 ## Part L7b: the writing
 

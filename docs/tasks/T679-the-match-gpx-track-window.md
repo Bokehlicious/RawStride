@@ -1,58 +1,56 @@
-# T679. L7: the Match GPX Track window — Blocked
+# T679. L7: the Match GPX Track window and its images — Open
 
-- **Why:** ADR 0028 L7 (§2.4 with its sketch, §4.15, §4.17), task 3a of
-  [`plans/l7-chain.md`](plans/l7-chain.md). The first part of L7 the user sees: choose track files and see how many
-  images would get a position, before anything can be written.
-- **Crates:** `rawstride`. **Files:** new modules in `src/` for the window's drawing and its texts;
-  `src/main.rs`, `src/lib.rs`, `src/metadata.rs`, `src/shell.rs`, `src/shell_text.rs`, and `src/match_gpx.rs` and
-  `src/computer_zone.rs` where the window needs more from them; `docs/glossary.md`, `docs/test-inventory.md`.
+- **Why:** ADR 0028 L7 (§2.4 with its sketch, §4.15, §4.17), task 3a-1 of
+  [`plans/l7-chain.md`](plans/l7-chain.md): the command, the window, and the images with what they hold. The GPX
+  files, the choices and the counts of the matching are the next task.
+- **Crates:** `rawstride`. **Files:** new modules in `src/` for the window's drawing and its texts; `src/main.rs`,
+  `src/lib.rs`, `src/metadata.rs`, `src/shell.rs`, `src/shell_text.rs`, and `src/match_gpx.rs` where the window needs
+  more from it; `docs/glossary.md`, `docs/test-inventory.md`.
 - **Looks like:** the window of Adjust Capture Time… (`draw_capture_window`, `draw_capture_inputs` in `main.rs`): an
   `egui::Modal` with the same heading, field borders, button row, focus on Cancel, Escape and click outside.
 - **What:**
-  1. **Edit ▸ Match GPX Track…**, after Metadata…, without a key, in the contact sheet, the map and the preview, in
-     folder and catalog tabs. Greyed when the tab shows no image, and while a batch or a save of metadata or the
-     rereading of capture times after one runs. When every image is on a disk not connected, no window
-     opens and the status line says so, as other commands do.
-  2. **The images** are fixed when the window opens: the marked ones of the list shown, and the whole list shown;
-     never only the current one. Which can be written is decided as in Set Position for Marked (disks not
-     connected, missing files, unsupported types, exports the tab knows).
-  3. **The metadata** is read when the window opens, with T677's read, in folder and catalog tabs alike (L7-Q15). A
-     read that cannot start, is stopped or ends reaches the state, so no image waits for ever.
-  4. **What the window shows,** from the top:
-     - *GPX files:* "Add…" opens Windows' file dialog for one or several `.gpx` files. A row for each file with its
-       name and a button that takes it away, and: "Reading…"; or its error; or its number of tracks, the times it
-       covers, and its skipped points when there are any. The times are local: in the zone the user has chosen,
-       otherwise the computer's as on that date, with the offset written out; in UTC, said so, when the computer's
-       cannot be had.
-     - *Images:* "The {n} marked" or "All {n} shown"; no choice when none is marked.
-     - *Time zone:* only when some image read has no zone of its own, with their number. Empty is the computer's
-       zone; the field, its hint and its errors are those of Adjust Capture Time.
-     - *Longest gap in the track:* whole minutes, 1 to 1,440, five from the start.
-     - Two boxes, ticked: "Leave images that have a position as they are", "Include altitude".
-     - *The counts,* each on a line of its own and only when it is not 0: the images that get a position; how many of
-       them replace one; the images left because they have one; no position, by each reason; not connected,
-       missing, not supported, could not be read; and L7-Q19's line, which says that these images were taken in the
-       hour of a clock change and should be checked. While images are read: how many of how many. Before a
-       usable file is chosen the window says that no track is chosen, not that images are outside it.
-     - "Write {n} Images", **always greyed in this task**, and Cancel.
-  5. The window stays usable while files and images are read, and draws a new answer without a mouse move. The
-     owner's GPX files are at most a day long, with a few thousand images: nothing special for more.
-  6. **Closing** (Cancel, Escape, a click outside, another tab, or its tab replaced) stops the read of metadata and
-     forgets the files and choices (L-Q16). Escape in an open list closes the list first.
-  7. It counts as an open dialog everywhere the program asks for one. Those lists are written by hand: every place
-     in `main.rs` that names the window of Adjust Capture Time is gone through, `catalog_answer_held` among them.
-     Keys, the wheel and dropped files do not reach the tab behind it.
-- **Tests to add:** through the menu and the drawing (`reviewing.md` §6): the command in the three views and both
-  kinds of tab, and each reason it is greyed; the images with and without marks and with a filter; each line of
-  the counts and that a 0 is not shown; the zone field shown and hidden, a zone chosen and one with an error; the
-  gap's limits; a file added, refused and taken away; the write button greyed with images to write; the read's
-  parts, its failed start and its end; closing in each way stops the read, and an answer that comes after is thrown
-  away; the window opened again starts empty; keys and the wheel stay in the window; a query answer waits while it is
-  open. No test opens Windows' file dialog.
-- **Not in this task:** the map (3b); writing (4a, 4b); dropping GPX files on the window; the change log (with the
-  writing); a setting for the choices.
-- **Rules:** nothing is written to any image, sidecar, setting or log, and no name of a GPX file is kept. No new
-  dependency. `check.ps1` runs on GitHub (the reviewer); on Linux what can be checked, as T678 did.
+  1. **Edit ▸ Match GPX Track…**, after Metadata…, without a key, in the contact sheet and the map, in folder and
+     catalog tabs; not in the preview, which has no menu bar (L7-Q20). Greyed when the tab shows no image, while a
+     batch or the editor's save runs, and while capture times are read again after one (`capture_batch_available`
+     lacks the editor's save). When every shown image is on a disk not connected, no window opens and the status
+     line says so, as other commands do.
+  2. **The images** are fixed when the window opens: the marked ones among those shown (`Selection::marked_in`), and
+     all shown (`tab.visible`), both in display order; never only the current one. One marked image counts as marked
+     (L7-Q21). Images hidden by a filter are in neither.
+     - Each image's status as Set Position for Marked decides it: on a disk not connected, missing
+       (`refused_missing`), skipped (a type without metadata support, or in `export_images`). Opening the window
+       leaves no message on the status line, unlike `filter_missing_targets`.
+  3. **The metadata** is read when the window opens, with T677's read, in folder and catalog tabs alike (L7-Q15).
+     - It has a place of its own in `MetadataCache`, not that of `request_positions`, which other commands use.
+     - A full queue is tried again on later frames and is not an error. Only a worker that has stopped, or a
+       read that ended, ends it for the state; then no image waits for ever.
+     - While it runs a frame is asked for at `WINDOW_POLL_INTERVAL`: the worker's answers wake nobody.
+  4. **What the window shows:** the heading; the choice of images, "The {n} marked" or "All {n} shown", as radio
+     buttons, and only the number when none is marked; while images are read, how many of how many (read, of read and
+     not read yet, in the chosen list); the numbers that are not 0: not connected, missing, not supported, could not
+     be read, and already with a position; and Cancel. The choice "Leave images that have a position as they are"
+     comes with the next task, and so does everything about tracks: the window says nothing about them yet.
+  5. **Closing** goes through one function, for every way: Cancel, Escape, a click outside, another tab, its tab
+     closed or replaced. It stops the read and forgets the state (L-Q16); an answer that comes after is thrown away.
+     Escape closes an open list first, as the filter window does (`Popup::is_any_open`).
+     - **Closing the program stops the read before it waits for writes:** ratings that wait to be saved can lie
+       behind it in the worker's queue, and the wait is limited (`finish_pending_writes`).
+  6. It counts as an open dialog everywhere the program asks for one. Those lists are written by hand: every place in
+     `main.rs` that names `capture_window` is gone through (query answers, the two dialog lists, the capture time
+     summary, F5 in the library, dropped files, keys, the wheel), and the tests' own lists of what is drawn.
+     - An answer of Apply Template that comes while the window is open waits until it is closed: today only the
+       metadata window holds it back, and it would start a batch behind this one.
+- **Tests to add:** through the menu and the drawing (`reviewing.md` §6): the command in the contact sheet and the
+  map and both kinds of tab, and each reason it is greyed; no mark, one, several, and marks with a filter; each status
+  and its number, and that a 0 is not shown; the read's parts and progress for the chosen list; a full queue tried
+  again; a stopped worker; an image that could not be read; each way of closing stops the read, and a late answer is
+  thrown away; the window opened again starts anew; closing the program with a rating behind the read; keys, the wheel
+  and F5 stay in the window; a query answer and Apply Template's answer wait while it is open.
+- **Not in this task:** the GPX files, zone, gap, boxes, matching and the write button (3a-2); the map (3b); writing
+  (4a, 4b); a setting; the change log (with the writing).
+- **Rules:** nothing is written to any image, sidecar, setting or log. No new dependency. Tests in `main.rs` cannot be
+  run on Linux, only type-checked for Windows; the reviewer runs `check.ps1` on GitHub. What can be a module of its
+  own is one, so that its tests also run on Linux as T678's did.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` and `git status` show only files named
   above and this task's file.
 
@@ -62,3 +60,4 @@
 |---|---|---|
 | 2026-12-23 | Blocked | Added, task 3a of [`plans/l7-chain.md`](plans/l7-chain.md). Waits for its cold read |
 | 2026-12-23 | Blocked | Cold read (a fresh agent; the reviewer checked the main points in the code): not ready, and too big for one run. **For the owner:** the preview has no menu bar, so the command cannot be reached there; whether one marked image counts as marked; the task in two (first the command, the images and their read, then the GPX rows, choices and counts). **To write in:** the offset at a UTC moment in `computer_zone.rs`, replaceable in tests; a frame asked for while the read runs; a slot of its own for the read in `MetadataCache`, ended by a stopped worker but tried again when the queue is full; greyed also while the editor saves; the answer of Apply Template waits for this window; Escape as in the filter window; each image's status without a message on the status line; progress as read of read and not read yet; a drag value for the gap; every shown image off line; one closing function that stops the read, also before the program waits for writes at closing; the draw lists of the test harnesses |
+| 2026-12-23 | Open | The owner approved the three proposals (L7-Q20, L7-Q21, L7-Q22). The findings are written in; this file is the first of the two parts, and the second part's points are in the chain, 3a-2 |

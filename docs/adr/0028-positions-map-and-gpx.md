@@ -745,8 +745,11 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q17 | The chain's size | Seven tasks: the window and its map are two, the write and its button are two. One hand check, as L7-Q2 |
 | L7-Q18 | The computer's zone cannot be had for the image's date | No position; counted as an impossible time zone. The program never guesses |
 | L7-Q19 | An image without its own zone, taken in the hour that a clock change repeats or skips | Summer time in the repeated hour and winter time in the skipped one, as Windows does. The window shows a line with their number, only when there are such images, so that the user can check them on the map |
+| L7-Q20 | The command in the preview | Not there: the preview has no menu bar. In the contact sheet and the map, as Adjust Capture Time… |
+| L7-Q21 | One marked image | Counts as marked: the window starts with that one, and the user can change to all shown. It never concerns more images than meant |
+| L7-Q22 | The window in two tasks | Yes: first the command, the images and their read, then the GPX files, the choices and the counts. Still one hand check |
 
-L7-Q18 and L7-Q19 come from T678's cold read (owner, 2026-12-23).
+L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's (owner, 2026-12-23).
 
 L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
 for images on both sides of a clock change is not needed with L7-Q5 as changed.
