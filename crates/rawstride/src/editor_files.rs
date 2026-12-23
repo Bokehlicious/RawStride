@@ -469,8 +469,12 @@ pub fn export_link(preserved: &Preserved, image_name: &str) -> ExportLink {
 }
 
 pub(crate) fn catalog_export_link(hit: &HitLink, image_name: &str) -> ExportLink {
-    let preserved = match &hit.export_preserved {
-        Some(value) if !value.is_empty() => Preserved::Name(value.clone()),
+    catalog_preserved_link(hit.export_preserved.as_deref(), image_name)
+}
+
+pub(crate) fn catalog_preserved_link(value: Option<&str>, image_name: &str) -> ExportLink {
+    let preserved = match value {
+        Some(value) if !value.is_empty() => Preserved::Name(value.to_owned()),
         _ => Preserved::Absent,
     };
     export_link(&preserved, image_name)

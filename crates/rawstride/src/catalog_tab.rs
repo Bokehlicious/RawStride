@@ -10,7 +10,7 @@ use rawstride_core::dates::{SECONDS_PER_DAY, day_number};
 use rawstride_metadata::Rating;
 
 use crate::catalog_volumes::{folder_on_letter, moved_path};
-use crate::editor_files::{ExportLink, active_program_names, catalog_export_link};
+use crate::editor_files::{ExportLink, active_program_names, catalog_preserved_link};
 use crate::filter_values::ImagePosition;
 use crate::library::{display_name, list_names};
 use crate::meta_filter::{Condition, Field, Row};
@@ -18,6 +18,7 @@ use crate::settings::ExternalProgram;
 use crate::sort::SortKey;
 use crate::tab_files::{CatalogEntry, CatalogFolder, TabFiles};
 use crate::{FileList, Tab};
+use rawstride_core::smart_collection::RuleSet;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum CatalogKind {
@@ -472,6 +473,74 @@ pub fn catalog_files_at_for_test<'a>(
     files
 }
 
+/// Both callers supply only links between images in their result. A tab supplies
+/// paths in tab order, while a count only needs snapshot-local image ids.
+struct ExportCandidates<'a, K> {
+    active: HashSet<&'a str>,
+    originals: HashMap<K, Vec<K>>,
+}
+
+impl<'a, K: Eq + std::hash::Hash + Clone> ExportCandidates<'a, K> {
+    fn new(programs: &'a [ExternalProgram]) -> Self {
+        Self {
+            active: active_program_names(programs),
+            originals: HashMap::new(),
+        }
+    }
+
+    fn consider(
+        &mut self,
+        original: &K,
+        export: &K,
+        program: &str,
+        name: &str,
+        preserved: Option<&str>,
+    ) {
+        if self.active.contains(program)
+            && catalog_preserved_link(preserved, name) == ExportLink::Confirmed
+        {
+            self.originals
+                .entry(export.clone())
+                .or_default()
+                .push(original.clone());
+        }
+    }
+
+    fn hidden(&self) -> impl Iterator<Item = (&K, &K)> {
+        self.originals.iter().filter_map(|(export, originals)| {
+            let original = originals
+                .iter()
+                .find(|original| !self.originals.contains_key(*original))?;
+            Some((export, original))
+        })
+    }
+}
+
+/// Number shown by a newly opened smart collection without additional filters (K-Q186).
+pub fn smart_collection_number(
+    reader: &rawstride_catalog::Reader,
+    rules: &RuleSet,
+    programs: &[ExternalProgram],
+    show_exports: bool,
+) -> Result<u64, CatalogError> {
+    let mut candidates = ExportCandidates::new(programs);
+    if show_exports || candidates.active.is_empty() {
+        return reader.smart_count(rules);
+    }
+    let (count, links) = reader.smart_count_with_exports(rules)?;
+    for link in links {
+        candidates.consider(
+            &link.original,
+            &link.export,
+            &link.program,
+            &link.original_name,
+            link.preserved.as_deref(),
+        );
+    }
+    // Each distinct hidden export is itself a match.
+    Ok(count - candidates.hidden().count() as u64)
+}
+
 /// Hide exports under their first eligible original in tab order (P-Q27, K-Q140).
 /// Only originals in the tab that are present and have an active profile can hide an export.
 /// Like `hidden_exports`, a candidate export cannot serve as an original. Here subfolder
@@ -483,15 +552,15 @@ pub fn catalog_hidden_exports(
     missing: &HashSet<PathBuf>,
     programs: &[ExternalProgram],
 ) -> HashMap<PathBuf, PathBuf> {
-    let active = active_program_names(programs);
-    if active.is_empty() || links.is_empty() {
+    let mut candidates = ExportCandidates::new(programs);
+    if candidates.active.is_empty() || links.is_empty() {
         return HashMap::new();
     }
 
     let images: HashMap<_, _> = (0..files.len())
         .filter_map(|index| Some((files.catalog_identity(index)?, files.path(index)?)))
         .collect();
-    let mut candidates: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+
     for index in 0..files.len() {
         let Some(original) = files.path(index).filter(|path| !missing.contains(path)) else {
             continue;
@@ -504,11 +573,7 @@ pub fn catalog_hidden_exports(
             let Some(export) = hit.link.export_file.as_deref() else {
                 continue;
             };
-            if !active.contains(hit.link.program.as_str())
-                || catalog_export_link(hit, file.file_name) != ExportLink::Confirmed
-            {
-                continue;
-            }
+
             let (folder, name) = export_location(file.folder, export);
             let identity = crate::tab_files::CatalogIdentity {
                 volume_key: file.volume_key,
@@ -516,22 +581,20 @@ pub fn catalog_hidden_exports(
                 file_name: name,
             };
             if let Some(path) = images.get(&identity) {
-                candidates
-                    .entry(path.clone())
-                    .or_default()
-                    .push(original.clone());
+                candidates.consider(
+                    &original,
+                    path,
+                    &hit.link.program,
+                    file.file_name,
+                    hit.export_preserved.as_deref(),
+                );
             }
         }
     }
 
     candidates
-        .iter()
-        .filter_map(|(export, originals)| {
-            let original = originals
-                .iter()
-                .find(|original| !candidates.contains_key(*original))?;
-            Some((export.clone(), original.clone()))
-        })
+        .hidden()
+        .map(|(export, original)| (export.clone(), original.clone()))
         .collect()
 }
 

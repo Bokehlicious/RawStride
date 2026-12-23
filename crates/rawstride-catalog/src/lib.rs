@@ -21,7 +21,7 @@ mod writer;
 
 pub use query::{
     Hit, HitDetails, HitEntry, HitFlags, HitFolder, HitKey, HitLink, HitList, HitVolume, Hits,
-    Query, Scope, SortBy, export_location, image_values,
+    Query, Scope, SmartExport, SortBy, export_location, image_values,
 };
 pub use reader::Reader;
 pub use record::{

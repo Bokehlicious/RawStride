@@ -318,6 +318,7 @@ try {
             'catalog_tab_with_250000_hits'
             'catalog_tab_with_500000_hits'
             'follow_merge_into_a_tab_of_500000'
+            'smart_collection_numbers_on_500000'
             'timing_of_apply_to_marked_in_folder_and_catalog_tabs'
             'hit_list_with_500000_images'
             'delete_group_puts_the_three_files_in_the_recycle_bin'

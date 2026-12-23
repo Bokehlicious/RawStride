@@ -987,3 +987,424 @@ fn follow_merge_into_a_tab_of_500000() {
          largest peak above the working set before: {peak_text}"
     );
 }
+
+mod smart {
+    use super::*;
+    use rawstride::{
+        ExternalProgram, catalog_hidden_exports, dxo_photolab_profile, month_capture_row,
+        smart_collection_number,
+    };
+    use rawstride_catalog::EditorLink;
+    use rawstride_core::{
+        rating_filter::{LabelChoice, LabelFilter, StarCondition, StarFilter},
+        smart_collection::{Match, Rule, RuleSet},
+    };
+
+    fn editor() -> ExternalProgram {
+        ExternalProgram {
+            name: "Editor".into(),
+            path: "editor.exe".into(),
+            profile: dxo_photolab_profile(),
+        }
+    }
+
+    fn link(original: &HitKey, export: &str, program: &str) -> Change {
+        Change::SetLinks {
+            volume_key: original.volume_key.clone(),
+            folder: original.folder.clone(),
+            file_name: original.file_name.clone(),
+            links: vec![EditorLink {
+                position: 0,
+                program: program.into(),
+                edit_file: None,
+                edit_mtime_ns: None,
+                export_file: Some(export.into()),
+                export_mtime_ns: Some(1),
+            }],
+        }
+    }
+
+    fn preserved(export: &HitKey, name: &str) -> Change {
+        Change::SetPreservedName {
+            volume_key: export.volume_key.clone(),
+            folder: export.folder.clone(),
+            file_name: export.file_name.clone(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn smart_numbers_match_the_tab_for_all_any_and_none() {
+        let path = fresh_folder("smart-number-cases").join("catalog.sqlite");
+        let mut random = Generator(42);
+        let words = vocabulary(&mut random);
+        let mut turns = Generator(1);
+        let mut changes = Vec::new();
+        let mut add = |disk, folder: &str, name: &str, selected: bool| {
+            let mut record = image(&mut random, &mut turns, &words, disk, 0, folder, 0);
+            record.file_name = name.into();
+            record.stars = Some(if selected { 5 } else { 1 });
+            let key = HitKey {
+                volume_key: record.volume_key.clone(),
+                folder: folder.into(),
+                file_name: name.into(),
+            };
+            changes.push(Change::Upsert(record));
+            key
+        };
+        let original = add(0, "photos", "a.arw", true);
+        let export = add(0, "photos", "a.jpg", true);
+        let next = add(0, "photos", "next.jpg", true);
+        let source = add(0, "photos", "sub.arw", true);
+        let nested = add(0, r"photos\out", "sub.jpg", true);
+        let parent = add(0, "photos", "b.arw", true);
+        let child = add(0, r"photos\out", "b.arw", true);
+        let shared = add(0, r"photos\out", "b.jpg", true);
+        let offline = add(1, "photos", "a.arw", true);
+        let offline_export = add(1, "photos", "a.jpg", true);
+        let skipped = add(0, "photos", "skip.arw", false);
+        let alone = add(0, "photos", "alone.jpg", true);
+        let single = add(0, "photos", "single.arw", true);
+        let excluded = add(0, "photos", "skip.jpg", false);
+        let unconfirmed = add(0, "photos", "unknown.arw", true);
+        add(0, "photos", "unknown.jpg", true);
+        let inactive = add(0, "photos", "inactive.arw", true);
+        let inactive_export = add(0, "photos", "inactive.jpg", true);
+        let missing = add(0, "photos", "gone.arw", true);
+        let orphan = add(0, "photos", "orphan.jpg", true);
+        let present = add(0, "photos", "present.arw", true);
+        let gone = add(0, "photos", "gone.jpg", true);
+        changes.extend([
+            link(&original, "a.jpg", "Editor"),
+            preserved(&export, " A.ARW "),
+            link(&export, "next.jpg", "Editor"),
+            preserved(&next, "a.jpg"),
+            link(&source, r"out\sub.jpg", "Editor"),
+            preserved(&nested, "sub.arw"),
+            link(&parent, r"out\b.jpg", "Editor"),
+            link(&child, "b.jpg", "Editor"),
+            preserved(&shared, "b.arw"),
+            link(&offline, "a.jpg", "Editor"),
+            preserved(&offline_export, "a.arw"),
+            link(&skipped, "alone.jpg", "Editor"),
+            preserved(&alone, "skip.arw"),
+            link(&single, "skip.jpg", "Editor"),
+            preserved(&excluded, "single.arw"),
+            link(&unconfirmed, "unknown.jpg", "Editor"),
+            link(&inactive, "inactive.jpg", "Inactive"),
+            preserved(&inactive_export, "inactive.arw"),
+            link(&missing, "orphan.jpg", "Editor"),
+            preserved(&orphan, "gone.arw"),
+            link(&present, "gone.jpg", "Editor"),
+            preserved(&gone, "present.arw"),
+        ]);
+        for key in [missing, gone] {
+            changes.push(Change::SetMissing {
+                volume_key: key.volume_key,
+                folder: key.folder,
+                file_name: key.file_name,
+                missing: true,
+            });
+        }
+        let writer = Writer::start(&path).unwrap();
+        writer.write(changes).unwrap().recv().unwrap().unwrap();
+        writer.close().unwrap();
+        let reader = Reader::open(&path).unwrap();
+        let inactive = ExternalProgram {
+            name: "Inactive".into(),
+            profile: Default::default(),
+            ..editor()
+        };
+        let programs = [editor(), inactive];
+        let rating = |n| Rule::Rating(StarFilter::Stars(n), StarCondition::Exactly);
+        for (mode, rules) in [
+            (
+                Match::All,
+                vec![
+                    rating(5),
+                    Rule::Rating(StarFilter::Stars(3), StarCondition::AtLeast),
+                ],
+            ),
+            (Match::Any, vec![rating(5), rating(4)]),
+            (Match::None, vec![rating(1), rating(2)]),
+        ] {
+            let set = RuleSet::new(mode, rules).unwrap();
+            let (found, hidden) = tab_counts(&reader, &set, &["volume-1".into()], &programs);
+            assert_eq!((found, hidden), (18, 4), "{mode:?}");
+            assert_eq!(
+                smart_collection_number(&reader, &set, &programs, false).unwrap(),
+                found - hidden
+            );
+            assert_eq!(
+                smart_collection_number(&reader, &set, &programs, true).unwrap(),
+                found
+            );
+            assert_eq!(
+                smart_collection_number(&reader, &set, &programs[1..], false).unwrap(),
+                found
+            );
+        }
+        let empty = RuleSet::new(Match::All, vec![rating(3)]).unwrap();
+        assert_eq!(
+            smart_collection_number(&reader, &empty, &programs, false).unwrap(),
+            0
+        );
+    }
+
+    fn add_exports(path: &Path) {
+        let list = Reader::open(path)
+            .unwrap()
+            .hit_list_with_offline(&Query {
+                scope: Scope::Search,
+                filter: &MetaFilter::default(),
+                rating: &Filter::default(),
+                sort: SortBy::Capture,
+                descending: false,
+                connected: &["volume-1".into(), "volume-2".into()],
+                limit: None,
+            })
+            .unwrap();
+        let keys = catalog_hit_keys(&list).unwrap();
+        assert_eq!(keys.len(), HALF_MILLION);
+        let writer = Writer::start(path).unwrap();
+        for batch in keys.chunks(5000) {
+            let mut changes = Vec::new();
+            let (groups, remainder) = batch.as_chunks::<10>();
+            assert!(remainder.is_empty());
+            for [original, export, ..] in groups {
+                assert_eq!(original.folder, export.folder);
+                assert_eq!(original.volume_key, export.volume_key);
+                changes.push(link(original, &export.file_name, "Editor"));
+                changes.push(preserved(export, &original.file_name));
+            }
+            writer.write(changes).unwrap().recv().unwrap().unwrap();
+        }
+        writer.close().unwrap();
+    }
+
+    fn tab_counts(
+        reader: &Reader,
+        rules: &RuleSet,
+        connected: &[String],
+        programs: &[ExternalProgram],
+    ) -> (u64, u64) {
+        let list = reader
+            .hit_list_with_offline(&Query {
+                scope: Scope::Smart(rules),
+                filter: &MetaFilter::default(),
+                rating: &Filter::default(),
+                sort: SortBy::Capture,
+                descending: true,
+                connected,
+                limit: None,
+            })
+            .unwrap();
+        let letters = connected.iter().cloned().zip(['X', 'Y']).collect();
+        let files = catalog_files(list, &letters).unwrap();
+        let hidden = catalog_hidden_exports(&files.files, &files.links, &HashSet::new(), programs);
+        (files.files.len() as u64, hidden.len() as u64)
+    }
+
+    fn collections(words: &[String]) -> Vec<(&'static str, RuleSet)> {
+        use Match::{All, Any, None};
+        let row = |field, condition| Rule::Row(Row::new(field, condition).unwrap());
+        let month = Rule::Row(month_capture_row(2020, 5).unwrap());
+        let red = Rule::Label(LabelFilter::only(LabelChoice::Label("Red")));
+        let five = Rule::Rating(StarFilter::Stars(5), StarCondition::Exactly);
+        let keyword = row(Field::Keywords, Condition::Is(words[0].clone()));
+        let empty = row(Field::Title, Condition::HasNo);
+        let folder = Rule::Folder {
+            volume_key: "volume-1".into(),
+            folder: "2005".into(),
+        };
+        let text = |s: &str| Rule::AnyText(s.into());
+        [
+            ("All images", All, vec![text("DSC")]),
+            ("One word", All, vec![text(&words[1])]),
+            (
+                "Several words",
+                All,
+                vec![text(&format!("{} {}", words[2], words[3]))],
+            ),
+            ("Short word", All, vec![text("ka")]),
+            ("Keyword", All, vec![keyword.clone()]),
+            ("May 2020", All, vec![month.clone()]),
+            ("Empty title", All, vec![empty.clone()]),
+            ("Five stars", All, vec![five.clone()]),
+            ("Red", All, vec![red.clone()]),
+            ("2005 folder", All, vec![folder.clone()]),
+            ("Red five stars", All, vec![red.clone(), five.clone()]),
+            (
+                "Rated in May",
+                All,
+                vec![
+                    month.clone(),
+                    Rule::Rating(StarFilter::Stars(3), StarCondition::AtLeast),
+                ],
+            ),
+            ("Keyword or red", Any, vec![keyword.clone(), red.clone()]),
+            ("Month or folder", Any, vec![month.clone(), folder.clone()]),
+            ("Empty or five", Any, vec![empty.clone(), five.clone()]),
+            (
+                "Word or keyword",
+                Any,
+                vec![text(&words[4]), keyword.clone()],
+            ),
+            ("Neither red nor five", None, vec![red, five]),
+            ("Outside month and folder", None, vec![month, folder]),
+            ("Title without keyword", None, vec![empty, keyword]),
+            ("Neither word", None, vec![text(&words[5]), text(&words[6])]),
+        ]
+        .into_iter()
+        .map(|(name, mode, rules)| (name, RuleSet::new(mode, rules).unwrap()))
+        .collect()
+    }
+
+    fn five_times(mut run: impl FnMut()) -> (f64, f64) {
+        median_and_longest(std::array::from_fn(|_| {
+            let start = Instant::now();
+            run();
+            start.elapsed().as_secs_f64()
+        }))
+    }
+
+    fn report(name: &str, plain: (f64, f64), number: (f64, f64), limit: f64) {
+        println!(
+            "{name}: count {:.4}/{:.4} s, number {:.4}/{:.4} s, limit {limit} s, {}",
+            plain.0,
+            plain.1,
+            number.0,
+            number.1,
+            limit_status(number.0 > limit)
+        );
+    }
+
+    fn tab_wait(path: &Path, kind: CatalogKind, before: impl Fn()) -> (f64, f64) {
+        let mut meta_filter = MetaFilter::default();
+        if let CatalogKind::Month { year, month } = kind {
+            meta_filter.push(month_capture_row(year, month).unwrap());
+        }
+        let order = SortOrder {
+            key: SortKey::Capture,
+            descending: true,
+        };
+        let request = QueryRequest {
+            kind,
+            path: path.into(),
+            tab: 1,
+            number: 1,
+            meta_filter,
+            filter: Filter::default(),
+            sort: sort_by(order.key),
+            descending: order.descending,
+            follow: None,
+        };
+        let drives = made_up_drives();
+        median_and_longest(std::array::from_fn(|_| {
+            let start = Instant::now();
+            before();
+            let reader = Reader::open(path).unwrap();
+            let (files, offline, missing) =
+                run_query_with(&reader, &request, &drives, true).unwrap();
+            drop(reader);
+            let mut tabs = Tabs::default();
+            tabs.open_catalog(
+                request.kind.clone(),
+                request.filter,
+                request.meta_filter.clone(),
+                order,
+                files,
+                (offline, missing),
+            )
+            .unwrap();
+            let elapsed = start.elapsed().as_secs_f64();
+            let tab = tabs.active().unwrap();
+            assert_eq!(tab.files.offline_count(), 0);
+            match request.kind {
+                CatalogKind::Month { .. } => assert!((900..=1100).contains(&tab.files.len())),
+                _ => assert_eq!(tab.files.len(), HALF_MILLION),
+            }
+            elapsed
+        }))
+    }
+
+    #[test]
+    #[ignore = "release measurement on 500,000 images (K-Q213)"]
+    fn smart_collection_numbers_on_500000() {
+        let path = fresh_folder("smart-collection-numbers").join("catalog.sqlite");
+        let words = write_made_up_catalog(&path, HALF_MILLION_FOLDERS);
+        add_exports(&path);
+        let reader = Reader::open(&path).unwrap();
+        let programs = [editor()];
+        let sets = collections(&words);
+        assert_eq!(sets.len(), 20);
+        let connected = ["volume-1".into(), "volume-2".into()];
+        let mut expected = Vec::new();
+        let mut slowest = (0, 0.0);
+        println!("Two connected disks, median/longest of five in seconds");
+        for (index, (name, rules)) in sets.iter().enumerate() {
+            let (found, hidden) = tab_counts(&reader, rules, &connected, &programs);
+            if index == 0 {
+                let (_, links) = reader.smart_count_with_exports(rules).unwrap();
+                assert_eq!(found, HALF_MILLION as u64);
+                assert_eq!(links.len(), HALF_MILLION / 10);
+                assert_eq!(hidden, found / 10);
+                println!("{} links, {hidden} confirmed exports", links.len());
+            }
+            let shown = found - hidden;
+            expected.push((found, shown));
+            let plain = five_times(|| assert_eq!(reader.smart_count(rules).unwrap(), found));
+            let number = five_times(|| {
+                assert_eq!(
+                    smart_collection_number(&reader, rules, &programs, false).unwrap(),
+                    shown,
+                    "{name}"
+                )
+            });
+            report(
+                &format!("{name} ({found} found, {hidden} hidden, {shown} shown)"),
+                plain,
+                number,
+                0.5,
+            );
+            if number.0 > slowest.1 {
+                slowest = (index, number.0);
+            }
+        }
+        let plain = five_times(|| {
+            for ((_, rules), &(found, _)) in sets.iter().zip(&expected) {
+                assert_eq!(reader.smart_count(rules).unwrap(), found);
+            }
+        });
+        let number = five_times(|| {
+            for ((name, rules), &(_, shown)) in sets.iter().zip(&expected) {
+                assert_eq!(
+                    smart_collection_number(&reader, rules, &programs, false).unwrap(),
+                    shown,
+                    "{name}"
+                );
+            }
+        });
+        report("All 20", plain, number, 5.0);
+        let (name, rules) = &sets[slowest.0];
+        for kind in [
+            CatalogKind::AllPhotos,
+            CatalogKind::Month {
+                year: 2020,
+                month: 5,
+            },
+        ] {
+            let alone = tab_wait(&path, kind.clone(), || {});
+            let queued = tab_wait(&path, kind.clone(), || {
+                assert_eq!(
+                    smart_collection_number(&reader, rules, &programs, false).unwrap(),
+                    expected[slowest.0].1
+                );
+            });
+            println!(
+                "{kind:?} alone {:.4}/{:.4} s, including {name} first {:.4}/{:.4} s",
+                alone.0, alone.1, queued.0, queued.1
+            );
+        }
+    }
+}

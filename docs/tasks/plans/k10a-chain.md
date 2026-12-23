@@ -48,7 +48,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
    - An empty set of rules is refused, never read as "every image".
 
    Protects the files: read only; no schema change.
-2. **The numbers measured** (T670; ignored tests beside `catalog_tab_measure.rs`; no production code beyond
+2. **The numbers measured** (T670, done; ignored tests beside `catalog_tab_measure.rs`; no production code beyond
    what the count needs). The user notices nothing. On 500,000 made-up images, 20 collections of
    mixed rules (All, Any, None; text, keywords, dates, "is empty", ratings), measured per collection
    and for all of them: the count alone, and the count as the tab shows it.
@@ -63,6 +63,10 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      whole table of editor links once, so 20 collections could mean 20 passes: measured with links in
      the made-up catalog.
    - The limits are K-Q213's. Not met: the owner chooses before task 4.
+   - **Measured 2026-12-23, not met:** one collection 0.13–0.94 s, 10 of 20 over 0.5 s; all 20 9.6 s,
+     and 5.1 s before the exports are taken away. A month's tab opens in 0.15 s, 1.08 s behind the
+     slowest number; All Photos 1.4 s and 2.3 s. About 0.13 s per collection is every export link
+     being looked up before it is known whether its original is in the collection (T670's log).
 3. **The collections and their file** (`rawstride`, plain Rust, a module of its own). The user notices
    nothing yet. A list of collections, each with a name, All, Any or None, and its rules; the names'
    rules (K-Q184); the file beside `settings.txt` (K-Q187).
@@ -87,6 +91,8 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
    Protects the user's work: a collection is never lost by a damaged file, a newer version, a full
    disk or a second window.
 4. **The section, the tab and the numbers** (`rawstride`: the library, the catalog tab, the worker).
+   **Waits for the owner's choice on K-Q213:** accept the measured times, or a task that makes the
+   count faster first.
    The user notices: the section Collections below Catalog, in the mode Catalog only, collapsible and
    its state kept; a row per collection in alphabetical order with its name and number; a click opens
    its tab, or shows the one already open, also in the other mode's tabs (K-Q125).

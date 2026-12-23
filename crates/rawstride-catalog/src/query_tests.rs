@@ -3194,6 +3194,18 @@ mod smart {
         Rule::Label(LabelFilter::only(LabelChoice::Label("Red")))
     }
 
+    #[test]
+    fn unreadable_links_fail_the_snapshot_but_plain_count_needs_no_links() {
+        let directory = TestDir::new("smart-unreadable-links");
+        let reader = directory.write(vec![Change::Upsert(image("one.jpg"))]);
+        let rules = RuleSet::new(Match::All, vec![folder(VOLUME, "photos")]).unwrap();
+        let db = rusqlite::Connection::open(directory.0.join("catalog.sqlite")).unwrap();
+        // Damage only this disposable catalog after the reader has opened it.
+        db.execute_batch("DROP TABLE editor_links").unwrap();
+        assert!(reader.smart_count_with_exports(&rules).is_err());
+        assert_eq!(reader.smart_count(&rules).unwrap(), 1);
+    }
+
     fn catalog(directory: &TestDir) -> Reader {
         let mut records = common_images();
         let missing = full_image("gone.raw", "ÅSA", 10.0, 100);

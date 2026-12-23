@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T670](T670-smart-collection-numbers-measured.md) | K10a1: the numbers of smart collections, measured | Open |
 
 ## Writing a task (owner and reviewer)
 

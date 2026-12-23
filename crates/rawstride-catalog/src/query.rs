@@ -362,22 +362,102 @@ fn set_texts(values: &mut ImageValues, field: Field, mut texts: Vec<String>) {
     values.set_value(field, Some(value));
 }
 
+/// An editor link whose two ends both match a smart collection.
+/// The image ids are meaningful only within this snapshot.
+#[derive(Debug)]
+pub struct SmartExport {
+    pub original: i64,
+    pub export: i64,
+    pub original_name: String,
+    pub program: String,
+    pub preserved: Option<String>,
+}
+
+fn smart_sql(rules: &RuleSet, projection: &str) -> (String, Vec<SqlValue>) {
+    let mut conditions = Conditions::default();
+    conditions.push_rules(rules);
+    let predicate = conditions.clauses.join(" AND ");
+    (
+        format!(
+            "SELECT {projection} FROM images AS i {FOLDER_JOINS}
+              WHERE i.missing = 0 AND {predicate}"
+        ),
+        conditions.params,
+    )
+}
+
+fn smart_exports(
+    connection: &Connection,
+    ids: &HashSet<i64>,
+) -> rusqlite::Result<Vec<SmartExport>> {
+    let mut exports = Vec::new();
+    if ids.is_empty() {
+        return Ok(exports);
+    }
+    let mut statement = connection.prepare(
+        "SELECT e.image_id, e.program, e.export_file, i.file_name, f.volume_id, f.path
+         FROM editor_links AS e CROSS JOIN images AS i ON i.id = e.image_id
+         CROSS JOIN folders AS f ON f.id = i.folder_id WHERE e.export_file IS NOT NULL",
+    )?;
+    let mut lookup = connection.prepare(
+        "SELECT i.id, i.preserved_name FROM images AS i JOIN folders AS f ON f.id = i.folder_id
+         WHERE f.volume_id = ? AND f.path = ? AND i.file_name = ?",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let original = row.get::<_, i64>(0)?;
+        if !ids.contains(&original) {
+            continue;
+        }
+        let file: String = row.get(2)?;
+        let (folder, name) = export_location(&row.get::<_, String>(5)?, &file);
+        let target = lookup
+            .query_row(params![row.get::<_, i64>(4)?, folder, name], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get(1)?))
+            })
+            .optional()?;
+        if let Some((export, preserved)) = target.filter(|(id, _)| ids.contains(id)) {
+            exports.push(SmartExport {
+                original,
+                export,
+                original_name: row.get(3)?,
+                program: row.get(1)?,
+                preserved,
+            });
+        }
+    }
+    Ok(exports)
+}
+
 impl Reader {
     /// Counts all matching non-Missing images, including disconnected volumes.
     pub fn smart_count(&self, rules: &RuleSet) -> Result<u64, CatalogError> {
-        let mut conditions = Conditions::default();
-        conditions.push_rules(rules);
-        let predicate = conditions.clauses.join(" AND ");
+        let (sql, params) = smart_sql(rules, "COUNT(*)");
         self.connection
-            .query_row(
-                &format!(
-                    "SELECT COUNT(*) FROM images AS i {FOLDER_JOINS}
-                      WHERE i.missing = 0 AND {predicate}"
-                ),
-                params_from_iter(conditions.params),
-                |row| read_count(row, 0),
-            )
+            .query_row(&sql, params_from_iter(params), |row| read_count(row, 0))
             .map_err(from_sqlite)
+    }
+
+    /// Counts the matches and finds links between them in the same read snapshot.
+    pub fn smart_count_with_exports(
+        &self,
+        rules: &RuleSet,
+    ) -> Result<(u64, Vec<SmartExport>), CatalogError> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(from_sqlite)?;
+        let (sql, params) = smart_sql(rules, "i.id");
+        let ids = transaction
+            .prepare(&sql)
+            .map_err(from_sqlite)?
+            .query_map(params_from_iter(params), |row| row.get::<_, i64>(0))
+            .map_err(from_sqlite)?
+            .collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(from_sqlite)?;
+        let exports = smart_exports(&transaction, &ids).map_err(from_sqlite)?;
+        transaction.commit().map_err(from_sqlite)?;
+        Ok((ids.len() as u64, exports))
     }
 
     /// Reads the ordered matches up to the limit, their values and editor links, and
