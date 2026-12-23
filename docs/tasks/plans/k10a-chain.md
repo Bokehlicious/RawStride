@@ -9,6 +9,8 @@ given until the task before it is Done (`reviewing.md` §6 point 5).
 **Chain review (2026-12-23, a fresh agent; the reviewer checked the code its findings rest on):** the
 order holds; no task needs a later one. Its findings are written below as requirements ("Chain
 review:") of the task they concern. The owner decided its one question the same day (K-Q214).
+Task 4 was split after it, every requirement kept word for word; 4a has had its cold read, and the
+split part is read again (`reviewing.md` §7 point 2) before 4b is written.
 
 Built on (read in the code, 2026-12-23): the filter model (`rawstride-core`'s `filter.rs` and
 `rating_filter.rs`); the catalog's search (`rawstride-catalog`'s `query.rs`); the one worker that
@@ -18,8 +20,8 @@ of "Filter…" (`filter_window.rs`, `draw_filter_window`).
 
 ## The split
 
-Seven tasks, more than the four or five of `reviewing.md` §6, and more than one thing for the owner
-to notice. Two parts, each with its own hand check:
+Eight tasks (seven until task 4 was split in 4a and 4b, the owner, 2026-12-23), more than the four or
+five of `reviewing.md` §6, and more than one thing for the owner to notice. Two parts, each with its own hand check:
 
 - **K10a1, tasks 1–5:** making, opening, changing and removing a smart collection, with its number.
 - **K10a2, tasks 6–7:** the Folder rule, and saving what a tab shows.
@@ -90,17 +92,29 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
 
    Protects the user's work: a collection is never lost by a damaged file, a newer version, a full
    disk or a second window.
-4. **The section, the tab and the numbers** (`rawstride`: the library, the catalog tab, the worker).
-   The measured times are accepted (owner, 2026-12-23, K-Q213); no task makes the count faster first.
-   The user notices: the section Collections below Catalog, in the mode Catalog only, collapsible and
-   its state kept; a row per collection in alphabetical order with its name and number; a click opens
-   its tab, or shows the one already open, also in the other mode's tabs (K-Q125).
+4. **The section, the tab and the numbers**, in two tasks (the owner, 2026-12-23): each has a result of
+   its own to check, and the count in the background is reviewed by itself.
+
+   **4a. The section and the tab** (T672; `rawstride`: the library, the catalog tab). The user notices:
+   the section Collections below Catalog, in the mode Catalog only, collapsible and its state kept;
+   a row per collection in alphabetical order with its name; a click opens its tab, or shows the one
+   already open, also in the other mode's tabs (K-Q125).
    - Looks like: the rows of the library's Catalog section (`draw_catalog_rows`) and its heading
      (`draw_library_band`).
    - The tab is a catalog tab like the others: it follows the catalog without F5, sorts, shows the
      map, offline and Missing images as they do. Its title is the collection's name. Show All clears
      the tab's own search and filter and shows the whole collection (K-Q182); nothing done in the tab
      changes the collection.
+   - Chain review: the section shows K-Q208's message, and a collection that cannot be opened (task 3)
+     as a row that says so. An empty collection has a text of its own in its tab; today's speaks of a
+     search.
+   - Chain review: "Filter…" in the tab takes its value lists from the collection's rules, and asks
+     again when the rules have changed.
+   - The catalog off, damaged or held by another window: no section, as the Catalog section.
+
+   **4b. The numbers** (`rawstride`: the worker, the library's rows, the signal). The measured times are
+   accepted (owner, 2026-12-23, K-Q213); no task makes the count faster first. The user notices: each
+   row of 4a has its number of images. A collection that cannot be opened has none.
    - The numbers are counted one collection at a time, behind every request of an open tab, so
      working never waits for more than one count. They are counted again when the catalog's images
      change, a collection changes, or an editor profile or Show Exports as Own Images changes. While
@@ -116,12 +130,6 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      value lists and the library, and not among the value lists, which each new search clears. At
      most one is sent at a time. When the catalog is turned off or replaced, the waiting ones are
      dropped and a late answer is thrown away, so Start a New Catalog… waits for one count at most.
-   - Chain review: the section shows K-Q208's message, and a collection that cannot be opened (task 3)
-     as a row that says so. An empty collection has a text of its own in its tab; today's speaks of a
-     search.
-   - Chain review: "Filter…" in the tab takes its value lists from the collection's rules, and asks
-     again when the rules have changed.
-   - The catalog off, damaged or held by another window: no section, as the Catalog section.
 5. **The window: New, Edit and Remove** (`rawstride`: the window, the menus, the texts, the
    glossary). The user notices: the plus sign on the section's heading opens the window (K-Q180);
    Edit… and Remove… in a collection's right-click menu (K-Q181, K-Q185).
