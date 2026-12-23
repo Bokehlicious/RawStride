@@ -24,7 +24,7 @@ dependencies before T675 and is used by `rawstride` only.
    file is refused (L6-Q1, L6-Q3–L6-Q6, L6-Q10–L6-Q12).
 
    Protects the files: the GPX file is opened for reading only. A damaged file is never used in part.
-2. **Matching images to tracks** (`rawstride-map`; its number when T675 is Done). From the tracks of one
+2. **Matching images to tracks** (T676; `rawstride-map`). From the tracks of one
    or more files, the images' capture times, the chosen zone, the clock's error and the longest gap: for
    each image a position with or without altitude, or why it has none (outside the track, in a gap too
    long, no capture time). L6-Q2, L6-Q3, L6-Q6–L6-Q9, L6-Q13.
