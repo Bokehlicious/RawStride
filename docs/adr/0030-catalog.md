@@ -973,7 +973,8 @@ until after the map.
 K9 after L7, 2026-12-13):** the owner does not need the GPX functions yet. K9 comes after L5;
 ADR 0028 L8 may still come after it. Until K9 the map in a catalog tab shows the cap in the status
 line (ADR 0028 L-Q19). Since ADR 0035 FO4a comes after K9, renaming and moving folders in the
-catalog tree (§5.8, "The same") is built by FO4a, not by K9's tasks.
+catalog tree (§5.8, "The same") is built by FO4a, not by K9's tasks. **Changed by the owner,
+2026-12-23:** L6 is made beside K10a; L7 still comes after K10 (ADR 0028 §5).
 
 **Placed in the step plan (owner, 2026-11-19):** last, after ADR 0029, in
 [`adr-0018-0025-steps.md`](../tasks/plans/adr-0018-0025-steps.md) as order 11; the owner expects

@@ -27,6 +27,8 @@
   questions (§4.11), L-Q7 among them; `png` approved as a direct dependency (L9-Q11).
 - **Decided by the owner, 2026-12-17:** L5's walkthrough, the step's goal (§4.13), and L5's
   questions (§4.14), L5-Q15 among them, which changes L3-Q14.
+- **Decided by the owner, 2026-12-23:** L6 moved forward, beside ADR 0030 K10a and without a hand
+  check (§5); L6's and L7's walkthrough, the steps' goal (§4.15).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -657,6 +659,41 @@ filmstrip act only on the map itself, never over its zoom buttons or its attribu
 egui 0.37 the map's `contains_pointer()` is also true over those controls, so the map's surface is
 `contains_pointer()` less the controls' column and the link's rectangle as drawn in the last frame.
 
+### 4.15 L6's and L7's walkthrough (approved by the owner, 2026-12-23)
+
+The goal of both steps, since L6 shows the user nothing on its own; L7's hand check follows it
+(`docs/tasks/reviewing.md` §12).
+
+The owner comes home from a trip. The camera has no GPS, but the phone recorded a track each day.
+The owner opens the trip's folder, marks the images and chooses **Match GPX Track** in the Edit
+menu.
+
+The owner adds two track files. The window shows which times they cover and draws the track on a
+map, with the images where they end up. Under the map stands, for example: 82 matched, 4 outside
+the track, 2 already have a position.
+
+The track's times are in UTC. An image's own time zone is used when it has one, otherwise the zone
+chosen in the window. If the camera's clock was 37 seconds wrong, the owner types that in, and the
+images move on the map. A capture time already corrected in RawStride is used as corrected.
+
+An image between two track points is placed between them, in proportion to the time. Where the
+track was broken for more than five minutes, the image gets no position. That limit can be changed.
+
+Nothing has been written so far. **Write 82 Images** writes the positions as a task that can be
+stopped, and files that fail are listed. RAW files are never changed; the position goes to the
+sidecar. Images that already have a position are left alone unless the owner chooses otherwise.
+RawStride then forgets the track (L-Q16).
+
+**Proposed with it, decided in L6's and L7's questions:**
+1. An image without a capture time is counted separately and gets no position.
+2. A track file that is damaged or has no times gives a clear error; the other files can still be
+   used.
+3. Two tracks that cover the same time, from a phone and a watch for example, need a rule.
+4. The tests use made-up tracks, not the owner's own: the repository is public.
+
+**Later:** the undo of a whole run is decided in L7 (L-Q6); the offset worked out from a photo of a
+clock comes after it (L-Q14).
+
 ## 5. Steps
 
 Each step ends with tests (GR11) and the owner's hand check; steps that change the preview also
@@ -680,6 +717,9 @@ with it; source A stays the default and L9's map is turned on by the user (L-Q2)
 order was L1–L7, then L8 and L9. **Placed in the step plan** as order 11a (owner, 2026-12-03),
 before ADR 0032 H2, which waits for L7 and not for L8. **ADR 0030 K9 and K10 and ADR 0035's
 steps within one drive come between L5 and L6 (owner, 2026-12-14);** H2 still waits for L7.
+**L6 moved forward, beside ADR 0030 K10a and without a hand check (owner, 2026-12-23):** it is
+calculation only and shows the user nothing. L7 still comes after K10, and its hand check covers
+the matching too.
 
 ## 6. Not included
 
