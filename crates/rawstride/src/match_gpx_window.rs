@@ -98,7 +98,9 @@ impl MatchGpxWindow {
                     ui.add_space(PANEL_ROW_SPACING);
                     // A fixed id: the files' rows would change those of the choices, which would
                     // lose the focus.
-                    fixed_scope(ui, "match-gpx-track-images", |ui| self.draw_images(ui));
+                    fixed_scope(ui, "match-gpx-track-images", |ui| {
+                        self.draw_images(ui, from_dialog)
+                    });
                     asked
                 })
                 .inner;
@@ -154,21 +156,29 @@ impl MatchGpxWindow {
         (add, remove)
     }
 
-    fn draw_images(&mut self, ui: &mut egui::Ui) {
+    /// A click `from_dialog` leaves the choice of images as it is.
+    fn draw_images(&mut self, ui: &mut egui::Ui, from_dialog: bool) {
         let marked = self.gpx.list_len(ImageList::Marked);
         let shown = self.gpx.list_len(ImageList::Shown);
         if marked == 0 {
             ui.label(match_gpx_images_text(shown));
         } else {
             let mut choices = self.gpx.choices();
+            let mut clicked = None;
             ui.horizontal_wrapped(|ui| {
                 for (list, count) in [(ImageList::Marked, marked), (ImageList::Shown, shown)] {
-                    with_field_border(ui, |ui| {
-                        ui.radio_value(&mut choices.list, list, match_gpx_list_text(list, count))
+                    let radio = with_field_border(ui, |ui| {
+                        ui.radio(choices.list == list, match_gpx_list_text(list, count))
                     });
+                    if radio.clicked() {
+                        clicked = Some(list);
+                    }
                 }
             });
-            self.gpx.set_choices(choices);
+            if let Some(list) = clicked.filter(|_| !from_dialog) {
+                choices.list = list;
+                self.gpx.set_choices(choices);
+            }
         }
         let result = self.gpx.result();
         let counts = result.counts;

@@ -49857,6 +49857,64 @@ mod tests {
                     window.frame(vec![]);
                     window.frame(escape);
                     assert!(!is_open(&window));
+
+                    // The choice of images, which decides what is matched: first with the marked
+                    // chosen, then with all shown.
+                    window.photos(3);
+                    open(&mut window, &[0]);
+                    let (marked, shown) = ("The 1 marked", "All 3 shown");
+                    let reading = ["Reading metadata: 0 of 1", "Reading metadata: 0 of 3"];
+                    for (chosen, other, [now, then]) in [
+                        (marked, shown, reading),
+                        (shown, marked, [reading[1], reading[0]]),
+                    ] {
+                        let is_chosen = |window: &mut MapWindow, chosen: &str, read: &str| {
+                            let lines = [FILES, marked, shown, read, NO_TRACK];
+                            assert_eq!(texts(window), lines);
+                            let dots = [marked, shown].map(|text| has_dot(window, text));
+                            assert_eq!(dots, [chosen == marked, chosen == shown], "{read}");
+                        };
+                        is_chosen(&mut window, chosen, now);
+                        let shapes = window.frame(vec![]);
+                        let place = visible_menu_label(&shapes, other).unwrap();
+
+                        window.click_text("Add…");
+                        window.frame(click(place));
+                        is_chosen(&mut window, chosen, now);
+
+                        window.click_text("Add…");
+                        let moved = egui::Event::PointerMoved(place);
+                        window.frame(vec![moved, button(place, true)]);
+                        window.frame(vec![]);
+                        window.frame(vec![button(place, false)]);
+                        is_chosen(&mut window, chosen, now);
+
+                        window.time += 1.0;
+                        window.frame(click(place));
+                        is_chosen(&mut window, other, then);
+                    }
+                }
+
+                /// Whether the radio button before `text` is drawn as chosen: a dot in its ring.
+                fn has_dot(window: &mut MapWindow, text: &str) -> bool {
+                    let shapes = window.frame(vec![]);
+                    let label = shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(label) if label.galley.text() == text => {
+                            Some(label.visual_bounding_rect())
+                        }
+                        _ => None,
+                    });
+                    let before = label.unwrap().left_center();
+                    let circles = shapes.iter().filter(|shape| {
+                        matches!(&shape.shape, egui::Shape::Circle(circle)
+                            if (circle.center.y - before.y).abs() < 5.0
+                                && (0.0..25.0).contains(&(before.x - circle.center.x)))
+                    });
+                    match circles.count() {
+                        1 => false,
+                        2 => true,
+                        count => panic!("{count} circles before {text}"),
+                    }
                 }
 
                 #[test]
