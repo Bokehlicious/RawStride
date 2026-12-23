@@ -79,6 +79,7 @@ mod selection;
 mod settings;
 mod shell;
 mod shell_text;
+mod smart_collections;
 mod sort;
 mod style_lab;
 mod tab_files;
@@ -373,6 +374,9 @@ pub use shell_text::{
     sort_direction_text, sort_key_text, sorting_text, status_line_text, submenu_text, theme_text,
     thumb_button_hover_text, too_many_files_text, update_error_text, update_text,
     update_window_title, version_text, window_title,
+};
+pub use smart_collections::{
+    CollectionError, CollectionId, SmartCollection, SmartCollections, smart_collections_path,
 };
 pub use sort::{
     CaptureRead, CaptureReader, CaptureTime, CaptureTimes, SORT_KEYS, SortKey, SortOrder, SortPlan,
