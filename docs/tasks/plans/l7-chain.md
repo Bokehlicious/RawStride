@@ -28,7 +28,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
 
 ## Part L7a: the window, nothing is written
 
-1. **What the images hold** (T677; `rawstride-metadata`). The user notices nothing. For the chosen images: the capture time in use
+1. **What the images hold** (T677, done; `rawstride-metadata`). The user notices nothing. For the chosen images: the capture time in use
    (ADR 0020: XMP before Exif) with its fraction and its own zone, and whether the image has a position,
    the camera's included; or that it could not be read.
    - The same answer in a folder tab and a catalog tab.
