@@ -3470,6 +3470,39 @@ mod smart {
         );
     }
 
+    /// The search reads these images by their stars, so it does not give them in the order of
+    /// their ids, which the lookup of the links needs.
+    #[test]
+    fn links_are_found_when_the_search_gives_the_images_in_another_order() {
+        let directory = TestDir::new("smart-order");
+        let starred = |name: &str, stars| ImageRecord {
+            stars: Some(stars),
+            ..image(name)
+        };
+        let mut changes = Vec::new();
+        let mut expected = Vec::new();
+        for (index, (original, export)) in [(5, 3), (4, 5), (3, 4), (5, 4), (3, 5), (4, 3)]
+            .into_iter()
+            .enumerate()
+        {
+            let raw = starred(&format!("{index}.raw"), original);
+            let jpg = format!("{index}.jpg");
+            changes.extend([
+                Change::Upsert(raw.clone()),
+                Change::Upsert(starred(&jpg, export)),
+                set_links(&raw, vec![export_link(0, &jpg)]),
+            ]);
+            expected.push(raw.file_name);
+        }
+        let reader = directory.write(changes);
+        let three = Rule::Rating(StarFilter::Stars(3), StarCondition::AtLeast);
+        let set = RuleSet::new(Match::All, vec![three]).unwrap();
+        let (count, links) = reader.smart_count_with_exports(&set).unwrap();
+        let mut originals: Vec<_> = links.into_iter().map(|link| link.original_name).collect();
+        originals.sort();
+        assert_eq!((count, originals), (12, expected));
+    }
+
     #[test]
     fn the_lookup_of_an_export_beside_its_original_reads_no_whole_table() {
         let directory = TestDir::new("smart-export-plan");
