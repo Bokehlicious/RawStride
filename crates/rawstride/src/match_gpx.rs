@@ -4,20 +4,27 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rawstride_map::{CaptureTime, LatLon, MatchOptions, MatchedPosition, NoPosition, TrackMatcher};
+use rawstride_map::{
+    CaptureTime, GpxTime, LatLon, MatchOptions, MatchedPosition, NoPosition, TrackMatcher,
+};
 use rawstride_metadata::{
     ImagePosition, ImageTime, ImageZone, TimeAndPosition, TimeAndPositionRead,
 };
 
-use crate::computer_zone::{ZoneAt, ZoneAtTime};
+use crate::capture_shift::parse_zone;
+use crate::computer_zone::{OffsetAt, ZoneAt, ZoneAtTime};
 use crate::match_gpx_files::{GpxFiles, ListedGpx, ReadGpx};
 
 /// The longest gap from the start (L6-Q3).
 const LONGEST_GAP: Duration = Duration::from_secs(5 * 60);
+
+/// The longest gaps that can be chosen, in minutes.
+pub const LONGEST_GAP_MINUTES: RangeInclusive<u32> = 1..=1_440;
 
 /// The largest altitude the write takes, in metres either way.
 const MAX_ALTITUDE: f64 = 100_000.0;
@@ -58,6 +65,39 @@ pub enum ZoneChoice {
     Minutes(i16),
     /// The user has given one that cannot be understood: no position either.
     NotUnderstood,
+}
+
+impl ZoneChoice {
+    /// What `text` in the zone's field means. The field is shown only for the `without_zone` images
+    /// that have a capture time but no zone; while it is hidden its text changes nothing.
+    pub fn from_field(text: &str, without_zone: usize) -> Self {
+        if without_zone == 0 {
+            return Self::Computer;
+        }
+        match parse_zone(text) {
+            Ok(None) => Self::Computer,
+            Ok(Some(minutes)) => Self::Minutes(minutes),
+            Err(_) => Self::NotUnderstood,
+        }
+    }
+
+    /// The offset that a file's times are shown with, in minutes east of UTC; `None` for UTC
+    /// itself, when no zone is known. `computer` gives the computer's.
+    pub fn offset_at(self, moment: GpxTime, computer: &OffsetAt) -> Option<i16> {
+        match self {
+            Self::Computer => computer(moment),
+            Self::Minutes(minutes) => Some(minutes),
+            Self::NotUnderstood => None,
+        }
+    }
+}
+
+/// The number typed for the longest gap, `None` when it is not one: egui's own reading takes "inf"
+/// and "nan" for numbers too. Spaces between the digits are allowed.
+pub fn typed_gap(text: &str) -> Option<f64> {
+    let digits: String = text.split_whitespace().collect();
+    let minutes: f64 = digits.parse().ok()?;
+    minutes.is_finite().then_some(minutes)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +157,13 @@ pub struct MatchCounts {
     pub read: usize,
     /// Of the images read, the ones with a capture time but no zone of their own.
     pub without_zone: usize,
+}
+
+impl MatchCounts {
+    /// No image of the list waits for its metadata.
+    pub fn all_read(&self) -> bool {
+        !self.not_written.contains_key(&NotWritten::NotReadYet)
+    }
 }
 
 /// The result for the choices, files and images as they are now.
@@ -989,6 +1036,65 @@ mod tests {
         window.choose(|choices| choices.zone = ZoneChoice::Computer);
         assert_eq!(window.written(), expected(17.0, 10.0));
         assert_eq!(window.state.result().counts.without_zone, 1);
+    }
+
+    #[test]
+    fn the_fields_text_is_the_zone_only_while_some_image_has_none() {
+        for (text, zone) in [
+            ("", ZoneChoice::Computer),
+            ("  ", ZoneChoice::Computer),
+            ("+05:45", ZoneChoice::Minutes(345)),
+            ("-03:30", ZoneChoice::Minutes(-210)),
+            ("+5", ZoneChoice::NotUnderstood),
+            ("+14:01", ZoneChoice::NotUnderstood),
+        ] {
+            assert_eq!(ZoneChoice::from_field(text, 1), zone, "{text}");
+            assert_eq!(ZoneChoice::from_field(text, 0), ZoneChoice::Computer);
+        }
+    }
+
+    #[test]
+    fn the_files_times_have_the_offset_of_the_zone_in_use() {
+        let computer: OffsetAt = Box::new(|moment| {
+            (moment.seconds >= DAY).then_some(if moment.seconds == DAY { 120 } else { 60 })
+        });
+        let at =
+            |zone: ZoneChoice, seconds| zone.offset_at(GpxTime { seconds, nanos: 0 }, &computer);
+        assert_eq!(at(ZoneChoice::Computer, DAY), Some(120));
+        assert_eq!(at(ZoneChoice::Computer, DAY + 1), Some(60));
+        assert_eq!(at(ZoneChoice::Computer, 0), None);
+        assert_eq!(at(ZoneChoice::Minutes(345), DAY), Some(345));
+        assert_eq!(at(ZoneChoice::Minutes(345), 0), Some(345));
+        assert_eq!(at(ZoneChoice::NotUnderstood, DAY), None);
+    }
+
+    #[test]
+    fn a_typed_gap_is_a_number_or_nothing() {
+        for (text, gap) in [
+            ("5", Some(5.0)),
+            (" 1 440 ", Some(1_440.0)),
+            ("0", Some(0.0)),
+            ("-3", Some(-3.0)),
+            ("2.5", Some(2.5)),
+            ("", None),
+            ("5 min", None),
+            ("nan", None),
+            ("inf", None),
+        ] {
+            assert_eq!(typed_gap(text), gap, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn all_are_read_when_none_of_the_chosen_list_waits() {
+        let mut window = Window::new(writable(&["a"]), writable(&["a", "b"]));
+        assert!(!window.state.result().counts.all_read());
+        window.read("a", Ok(at(12, 0, UTC)));
+        assert!(window.state.result().counts.all_read());
+        window.choose(|choices| choices.list = ImageList::Shown);
+        assert!(!window.state.result().counts.all_read());
+        window.state.end_read();
+        assert!(window.state.result().counts.all_read());
     }
 
     #[test]

@@ -1,13 +1,16 @@
-//! The Match GPX Track window (ADR 0028 L7): the GPX files, the images and what they hold. It
-//! writes nothing.
+//! The Match GPX Track window (ADR 0028 L7): the GPX files, the images, the choices and how many
+//! images get a position. It writes nothing.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rawstride::computer_zone::OffsetAt;
-use rawstride::match_gpx::{ImageList, MatchGpx};
+use rawstride::match_gpx::{ImageList, LONGEST_GAP_MINUTES, MatchGpx, ZoneChoice, typed_gap};
 use rawstride::{
-    MatchGpxWindowText as Text, match_gpx_file_names, match_gpx_file_text, match_gpx_images_text,
-    match_gpx_list_text, match_gpx_not_written_text, match_gpx_reading_text, match_gpx_window_text,
+    CaptureWindowText, MatchGpxWindowText as Text, capture_window_text, match_gpx_count_lines,
+    match_gpx_file_names, match_gpx_file_text, match_gpx_images_text, match_gpx_list_text,
+    match_gpx_reading_text, match_gpx_window_text, match_gpx_write_text, match_gpx_zone_text,
+    parse_zone, zone_error_text,
 };
 use rawstride_metadata::TimeAndPositionRead;
 
@@ -22,8 +25,10 @@ pub(crate) enum Request {
 
 pub(crate) struct MatchGpxWindow {
     gpx: MatchGpx,
-    /// The zone that the files' times are shown in.
+    /// The computer's zone, for the files' times.
     offset_at: OffsetAt,
+    /// The text of the zone's field, kept while the field is hidden.
+    zone: String,
     /// The images' metadata is still being read.
     reading: bool,
     focus_cancel: bool,
@@ -37,6 +42,7 @@ impl MatchGpxWindow {
         Self {
             gpx,
             offset_at,
+            zone: String::new(),
             reading: true,
             focus_cancel: true,
             dialog_input_until: None,
@@ -84,6 +90,8 @@ impl MatchGpxWindow {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
         let from_dialog = self.has_dialog_input(ctx);
+        // The answers taken in can show the zone's field, and with it bring its text into use.
+        let files_zone = self.update_zone();
         let focus_cancel = std::mem::take(&mut self.focus_cancel);
         let screen = ctx.content_rect();
         let modal = egui::Modal::new(egui::Id::unique("match-gpx-track")).show(ctx, |ui| {
@@ -91,22 +99,31 @@ impl MatchGpxWindow {
             ui.set_width((screen.width() * 0.9).min(540.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.heading(match_gpx_window_text(Text::Title));
-            let (add, remove) = egui::ScrollArea::vertical()
+            let ((add, remove), write) = egui::ScrollArea::vertical()
                 .max_height(screen.height() * 0.75)
                 .show(ui, |ui| {
-                    let asked = self.draw_files(ui);
+                    let asked = self.draw_files(ui, files_zone);
                     ui.add_space(PANEL_ROW_SPACING);
                     // A fixed id: the files' rows would change those of the choices, which would
                     // lose the focus.
                     fixed_scope(ui, "match-gpx-track-images", |ui| {
                         self.draw_images(ui, from_dialog)
                     });
-                    asked
+                    self.draw_choices(ui, from_dialog);
+                    if self.update_zone() != files_zone {
+                        // The files' times are drawn already.
+                        ctx.request_repaint();
+                    }
+                    ui.add_space(PANEL_ROW_SPACING);
+                    (asked, self.draw_counts(ui))
                 })
                 .inner;
             ui.add_space(PANEL_ROW_SPACING);
             let cancel = fixed_scope(ui, "match-gpx-track-cancel", |ui| {
-                ui.button(match_gpx_window_text(Text::Cancel))
+                button_row(ui, true, |ui| {
+                    ui.add_enabled(false, egui::Button::new(write));
+                    ui.button(match_gpx_window_text(Text::Cancel))
+                })
             });
             if focus_cancel {
                 cancel.request_focus();
@@ -130,8 +147,17 @@ impl MatchGpxWindow {
         }
     }
 
-    /// Whether Add… was clicked, and the file to take away.
-    fn draw_files(&mut self, ui: &mut egui::Ui) -> (bool, Option<PathBuf>) {
+    /// Brings the zone in use up to date with its field and with the images that need one.
+    fn update_zone(&mut self) -> ZoneChoice {
+        let without_zone = self.gpx.result().counts.without_zone;
+        let mut choices = self.gpx.choices();
+        choices.zone = ZoneChoice::from_field(&self.zone, without_zone);
+        self.gpx.set_choices(choices);
+        choices.zone
+    }
+
+    /// Whether Add… was clicked, and the file to take away. The times are shown in `zone`.
+    fn draw_files(&mut self, ui: &mut egui::Ui, zone: ZoneChoice) -> (bool, Option<PathBuf>) {
         let add = fixed_scope(ui, "match-gpx-track-files", |ui| {
             button_row(ui, true, |ui| {
                 ui.label(match_gpx_window_text(Text::Files));
@@ -149,7 +175,8 @@ impl MatchGpxWindow {
                     if ui.button(match_gpx_window_text(Text::Remove)).clicked() {
                         remove = Some(file.path.clone());
                     }
-                    ui.label(match_gpx_file_text(&file.state, &self.offset_at));
+                    let offset_at = |moment| zone.offset_at(moment, &self.offset_at);
+                    ui.label(match_gpx_file_text(&file.state, offset_at));
                 });
             });
         }
@@ -180,21 +207,91 @@ impl MatchGpxWindow {
                 self.gpx.set_choices(choices);
             }
         }
-        let result = self.gpx.result();
-        let counts = result.counts;
-        if let Some(text) = match_gpx_reading_text(counts) {
+        if let Some(text) = match_gpx_reading_text(self.gpx.result().counts) {
             ui.label(text);
         }
-        for (&reason, &count) in &counts.not_written {
-            if let Some(text) = match_gpx_not_written_text(reason, count) {
-                ui.label(text);
-            }
+    }
+
+    /// The zone, the longest gap and the two boxes. They are drawn from copies: input `from_dialog`
+    /// leaves the choices as they are.
+    fn draw_choices(&mut self, ui: &mut egui::Ui, from_dialog: bool) {
+        let without_zone = self.gpx.result().counts.without_zone;
+        let mut zone = self.zone.clone();
+        let mut choices = self.gpx.choices();
+        if without_zone > 0 {
+            fixed_scope(ui, "match-gpx-track-zone", |ui| {
+                button_row(ui, true, |ui| {
+                    let label = ui.label(match_gpx_zone_text(without_zone));
+                    with_field_border(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut zone)
+                                .desired_width(170.0)
+                                .hint_text(capture_window_text(CaptureWindowText::ZoneHint)),
+                        )
+                    })
+                    .labelled_by(label.id);
+                    if let Err(error) = parse_zone(&zone) {
+                        ui.label(zone_error_text(&error));
+                    }
+                });
+            });
         }
-        if result.without_tracks {
-            ui.label(match_gpx_window_text(Text::NoTrack));
-        } else if result.calculating {
-            ui.label(match_gpx_window_text(Text::Calculating));
+        let mut minutes = choices.longest_gap.as_secs() / 60;
+        fixed_scope(ui, "match-gpx-track-gap", |ui| {
+            button_row(ui, true, |ui| {
+                let label = ui.label(match_gpx_window_text(Text::LongestGap));
+                with_field_border(ui, |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut minutes)
+                            .range(LONGEST_GAP_MINUTES)
+                            .custom_parser(typed_gap)
+                            .suffix(match_gpx_window_text(Text::LongestGapSuffix)),
+                    )
+                })
+                .labelled_by(label.id);
+            });
+        });
+        choices.longest_gap = Duration::from_secs(minutes * 60);
+        for (id, ticked, text) in [
+            (
+                "match-gpx-track-keep",
+                &mut choices.keep_positions,
+                Text::KeepPositions,
+            ),
+            (
+                "match-gpx-track-altitude",
+                &mut choices.write_altitude,
+                Text::IncludeAltitude,
+            ),
+        ] {
+            fixed_scope(ui, id, |ui| {
+                with_field_border(ui, |ui| ui.checkbox(ticked, match_gpx_window_text(text)));
+            });
         }
+        if !from_dialog {
+            self.zone = zone;
+            self.gpx.set_choices(choices);
+        } else if zone != self.zone || choices != self.gpx.choices() {
+            // This frame shows what was not kept.
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The lines of the counts. Gives the text of the button that writes, from the same result.
+    fn draw_counts(&mut self, ui: &mut egui::Ui) -> String {
+        let result = self.gpx.result();
+        for line in match_gpx_count_lines(result.counts, result.without_tracks, result.calculating)
+        {
+            ui.label(line);
+        }
+        match_gpx_write_text(result.counts)
+    }
+
+    /// The altitudes of the images to be written, which the window does not show.
+    #[cfg(test)]
+    pub fn altitudes(&mut self) -> Vec<Option<f64>> {
+        let result = self.gpx.result();
+        result.to_write().map(|image| image.altitude).collect()
     }
 }
 

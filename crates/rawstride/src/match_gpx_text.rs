@@ -28,6 +28,12 @@ pub enum MatchGpxWindowText {
     NoTrack,
     /// GPX files are being read or their tracks prepared.
     Calculating,
+    LongestGap,
+    /// Follows the longest gap's number.
+    LongestGapSuffix,
+    /// The box that leaves images with a position as they are.
+    KeepPositions,
+    IncludeAltitude,
     Cancel,
 }
 
@@ -42,6 +48,10 @@ pub fn match_gpx_window_text(text: MatchGpxWindowText) -> &'static str {
         MatchGpxWindowText::FileType => "GPX files",
         MatchGpxWindowText::NoTrack => "No track is chosen",
         MatchGpxWindowText::Calculating => "Calculating…",
+        MatchGpxWindowText::LongestGap => "Longest gap in the track",
+        MatchGpxWindowText::LongestGapSuffix => " min",
+        MatchGpxWindowText::KeepPositions => "Leave images that have a position as they are",
+        MatchGpxWindowText::IncludeAltitude => "Include altitude",
         MatchGpxWindowText::Cancel => "Cancel",
     }
 }
@@ -177,9 +187,97 @@ pub fn match_gpx_reading_text(counts: &MatchCounts) -> Option<String> {
     (waiting > 0).then(|| format!("Reading metadata: {read} of {total}"))
 }
 
+/// The label of the zone's field, for the images with a capture time but no zone (L7-Q28).
+pub fn match_gpx_zone_text(count: usize) -> String {
+    if count == 1 {
+        "Time zone for the 1 image without one (empty: this computer's)".to_owned()
+    } else {
+        format!("Time zone for the {count} images without one (empty: this computer's)")
+    }
+}
+
+/// The button that writes (L7-Q27): without a number when there is nothing to write and until every
+/// image has been read. While the tracks are calculated there is nothing to write.
+pub fn match_gpx_write_text(counts: &MatchCounts) -> String {
+    match counts.to_write {
+        1 if counts.all_read() => "Write 1 Image".to_owned(),
+        count if count > 0 && counts.all_read() => format!("Write {count} Images"),
+        _ => "Write Images".to_owned(),
+    }
+}
+
+/// The lines of the counts, in their order (L7-Q29). In place of the number of images that get a
+/// position stands why it is not known: `without_tracks` or `calculating`.
+pub fn match_gpx_count_lines(
+    counts: &MatchCounts,
+    without_tracks: bool,
+    calculating: bool,
+) -> Vec<String> {
+    /// The other reasons have no line.
+    const REASONS: [NotWritten; 9] = [
+        NotWritten::NotConnected,
+        NotWritten::Missing,
+        NotWritten::Skipped,
+        NotWritten::Unreadable,
+        NotWritten::HasPosition,
+        NotWritten::OutsideTracks,
+        NotWritten::GapTooLong,
+        NotWritten::NoCaptureTime,
+        NotWritten::ImpossibleZone,
+    ];
+
+    let to_write = if without_tracks {
+        Some(match_gpx_window_text(MatchGpxWindowText::NoTrack).to_owned())
+    } else if calculating {
+        Some(match_gpx_window_text(MatchGpxWindowText::Calculating).to_owned())
+    } else {
+        match_gpx_to_write_text(counts.to_write)
+    };
+    let reasons = REASONS
+        .into_iter()
+        .filter_map(|reason| match_gpx_not_written_text(reason, *counts.not_written.get(&reason)?));
+    [
+        to_write,
+        match_gpx_replaced_text(counts.replaced),
+        match_gpx_clock_change_text(counts.in_clock_change),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(reasons)
+    .collect()
+}
+
+fn match_gpx_to_write_text(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 image gets a position.".to_owned()),
+        _ => Some(format!("{count} images get a position.")),
+    }
+}
+
+fn match_gpx_replaced_text(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 of them has a position that is replaced.".to_owned()),
+        _ => Some(format!("{count} of them have a position that is replaced.")),
+    }
+}
+
+fn match_gpx_clock_change_text(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => {
+            Some("1 image was taken in the hour of a clock change: check it on the map.".to_owned())
+        }
+        _ => Some(format!(
+            "{count} images were taken in the hour of a clock change: check them on the map."
+        )),
+    }
+}
+
 /// The line for the images that are not to be written for `reason`, `None` for none and for the
 /// reasons the window does not show.
-pub fn match_gpx_not_written_text(reason: NotWritten, count: usize) -> Option<String> {
+fn match_gpx_not_written_text(reason: NotWritten, count: usize) -> Option<String> {
     if count == 0 {
         return None;
     }
@@ -201,12 +299,19 @@ pub fn match_gpx_not_written_text(reason: NotWritten, count: usize) -> Option<St
         }
         NotWritten::HasPosition if one => "1 image already has a position.".to_owned(),
         NotWritten::HasPosition => format!("{count} images already have a position."),
-        NotWritten::NotReadYet
-        | NotWritten::NoCaptureTime
-        | NotWritten::ImpossibleZone
-        | NotWritten::NoTrack
-        | NotWritten::GapTooLong
-        | NotWritten::OutsideTracks => return None,
+        NotWritten::OutsideTracks if one => "1 image is outside the track.".to_owned(),
+        NotWritten::OutsideTracks => format!("{count} images are outside the track."),
+        NotWritten::GapTooLong if one => "1 image is in too long a gap in the track.".to_owned(),
+        NotWritten::GapTooLong => format!("{count} images are in too long a gap in the track."),
+        NotWritten::NoCaptureTime if one => "1 image has no capture time.".to_owned(),
+        NotWritten::NoCaptureTime => format!("{count} images have no capture time."),
+        NotWritten::ImpossibleZone if one => {
+            "1 image has a time zone that cannot be used.".to_owned()
+        }
+        NotWritten::ImpossibleZone => {
+            format!("{count} images have a time zone that cannot be used.")
+        }
+        NotWritten::NotReadYet | NotWritten::NoTrack => return None,
     })
 }
 
@@ -231,6 +336,16 @@ mod tests {
         assert_eq!(match_gpx_window_text(FileType), "GPX files");
         assert_eq!(match_gpx_window_text(NoTrack), "No track is chosen");
         assert_eq!(match_gpx_window_text(Calculating), "Calculating…");
+        assert_eq!(
+            match_gpx_window_text(LongestGap),
+            "Longest gap in the track"
+        );
+        assert_eq!(match_gpx_window_text(LongestGapSuffix), " min");
+        assert_eq!(
+            match_gpx_window_text(KeepPositions),
+            "Leave images that have a position as they are"
+        );
+        assert_eq!(match_gpx_window_text(IncludeAltitude), "Include altitude");
         assert_eq!(match_gpx_window_text(Cancel), "Cancel");
         assert_eq!(
             match_gpx_not_opened_text("Out of memory."),
@@ -401,6 +516,26 @@ mod tests {
                 "1 image already has a position.",
                 "3 images already have a position.",
             ),
+            (
+                NotWritten::OutsideTracks,
+                "1 image is outside the track.",
+                "3 images are outside the track.",
+            ),
+            (
+                NotWritten::GapTooLong,
+                "1 image is in too long a gap in the track.",
+                "3 images are in too long a gap in the track.",
+            ),
+            (
+                NotWritten::NoCaptureTime,
+                "1 image has no capture time.",
+                "3 images have no capture time.",
+            ),
+            (
+                NotWritten::ImpossibleZone,
+                "1 image has a time zone that cannot be used.",
+                "3 images have a time zone that cannot be used.",
+            ),
         ] {
             let text = |count| match_gpx_not_written_text(reason, count);
             assert_eq!(text(0), None);
@@ -410,5 +545,106 @@ mod tests {
         for reason in [NotWritten::NotReadYet, NotWritten::NoTrack] {
             assert_eq!(match_gpx_not_written_text(reason, 3), None);
         }
+    }
+
+    #[test]
+    fn the_counts_have_their_order_and_no_line_for_nothing() {
+        let lines = |counts: &MatchCounts| match_gpx_count_lines(counts, false, false);
+        assert_eq!(lines(&MatchCounts::default()), [""; 0]);
+        let mut counts = MatchCounts {
+            to_write: 1,
+            replaced: 1,
+            in_clock_change: 1,
+            ..MatchCounts::default()
+        };
+        assert_eq!(
+            lines(&counts),
+            [
+                "1 image gets a position.",
+                "1 of them has a position that is replaced.",
+                "1 image was taken in the hour of a clock change: check it on the map.",
+            ]
+        );
+        (counts.to_write, counts.replaced, counts.in_clock_change) = (7, 3, 2);
+        counts.not_written = [
+            (NotWritten::NotConnected, 2),
+            (NotWritten::Missing, 2),
+            (NotWritten::Skipped, 2),
+            (NotWritten::NotReadYet, 2),
+            (NotWritten::Unreadable, 2),
+            (NotWritten::HasPosition, 2),
+            (NotWritten::NoCaptureTime, 2),
+            (NotWritten::ImpossibleZone, 2),
+            (NotWritten::NoTrack, 2),
+            (NotWritten::GapTooLong, 2),
+            (NotWritten::OutsideTracks, 2),
+        ]
+        .into();
+        assert_eq!(
+            lines(&counts),
+            [
+                "7 images get a position.",
+                "3 of them have a position that is replaced.",
+                "2 images were taken in the hour of a clock change: check them on the map.",
+                "2 images skipped: their disk is not connected.",
+                "2 images skipped: their files were not found.",
+                "2 images skipped: they are exports, or their file type is not supported.",
+                "2 images skipped: their metadata could not be read.",
+                "2 images already have a position.",
+                "2 images are outside the track.",
+                "2 images are in too long a gap in the track.",
+                "2 images have no capture time.",
+                "2 images have a time zone that cannot be used.",
+            ]
+        );
+    }
+
+    #[test]
+    fn without_tracks_or_while_calculating_the_first_line_says_so() {
+        let counts = MatchCounts {
+            not_written: [(NotWritten::NoTrack, 4), (NotWritten::NoCaptureTime, 1)].into(),
+            ..MatchCounts::default()
+        };
+        let timeless = "1 image has no capture time.";
+        assert_eq!(
+            match_gpx_count_lines(&counts, true, false),
+            ["No track is chosen", timeless]
+        );
+        assert_eq!(
+            match_gpx_count_lines(&counts, false, true),
+            ["Calculating…", timeless]
+        );
+    }
+
+    #[test]
+    fn the_write_button_has_a_number_only_when_every_image_is_read() {
+        let text = |to_write, waiting| {
+            let mut counts = MatchCounts {
+                to_write,
+                ..MatchCounts::default()
+            };
+            if waiting > 0 {
+                counts.not_written.insert(NotWritten::NotReadYet, waiting);
+            }
+            match_gpx_write_text(&counts)
+        };
+        assert_eq!(text(0, 0), "Write Images");
+        assert_eq!(text(1, 0), "Write 1 Image");
+        assert_eq!(text(212, 0), "Write 212 Images");
+        assert_eq!(text(0, 1), "Write Images");
+        assert_eq!(text(1, 1), "Write Images");
+        assert_eq!(text(212, 1), "Write Images");
+    }
+
+    #[test]
+    fn the_zones_label_holds_the_number_of_images() {
+        assert_eq!(
+            match_gpx_zone_text(1),
+            "Time zone for the 1 image without one (empty: this computer's)"
+        );
+        assert_eq!(
+            match_gpx_zone_text(12),
+            "Time zone for the 12 images without one (empty: this computer's)"
+        );
     }
 }

@@ -42213,10 +42213,18 @@ mod tests {
             /// 2026-10-25 01:00 UTC, when `gpx_zone` goes from summer to winter time.
             const GPX_AUTUMN: i64 = 1_792_890_000;
 
-            /// `Loupe::computer_zone` in the tests: +02:00 until `GPX_AUTUMN`, then +01:00.
+            /// `Loupe::computer_zone` in the tests: +02:00 until `GPX_AUTUMN`, then +01:00. The
+            /// local hour from 02:00 comes twice that day and is taken as summer time.
             fn gpx_zone() -> rawstride::computer_zone::ComputerZone {
                 rawstride::computer_zone::ComputerZone {
-                    at_local: Box::new(|_| None),
+                    at_local: Box::new(|local| {
+                        let hour = (local.year, local.month, local.day, local.hour);
+                        let change = (2026, 10, 25, 2);
+                        Some(rawstride::computer_zone::ZoneAtTime {
+                            minutes: if hour <= change { 120 } else { 60 },
+                            in_clock_change: hour == change,
+                        })
+                    }),
                     offset_at: Box::new(|moment| {
                         Some(if moment.seconds < GPX_AUTUMN { 120 } else { 60 })
                     }),
@@ -48542,6 +48550,9 @@ mod tests {
                 const FILES: &str = "GPX files";
                 const NO_TRACK: &str = "No track is chosen";
                 const CALCULATING: &str = "Calculating…";
+                const GAP: &str = "Longest gap in the track";
+                const KEEP: &str = "Leave images that have a position as they are";
+                const ALTITUDE: &str = "Include altitude";
                 const NONE: HeldPosition = HeldPosition::Missing;
                 const CAMERA: HeldPosition = HeldPosition::Found {
                     latitude: 20.0,
@@ -48582,17 +48593,32 @@ mod tests {
                     worker: &mut FakeSubmit,
                     images: &[(&PathBuf, Result<HeldPosition, &str>)],
                 ) {
+                    let results = images.iter().map(|(path, held)| {
+                        let held = held.map(|position| TimeAndPosition {
+                            capture_time: None,
+                            position,
+                        });
+                        (path.to_path_buf(), held.map_err(str::to_owned))
+                    });
+                    answer_with(window, worker, results.collect());
+                }
+
+                /// As `answer`, with images whose capture times count.
+                fn answer_holding(
+                    window: &mut MapWindow,
+                    worker: &mut FakeSubmit,
+                    images: &[(&PathBuf, TimeAndPosition)],
+                ) {
+                    let results = images.iter().map(|&(path, held)| (path.clone(), Ok(held)));
+                    answer_with(window, worker, results.collect());
+                }
+
+                fn answer_with(
+                    window: &mut MapWindow,
+                    worker: &mut FakeSubmit,
+                    results: Vec<TimeAndPositionRead>,
+                ) {
                     let id = worker.times_reads.last().unwrap().0;
-                    let results: Vec<TimeAndPositionRead> = images
-                        .iter()
-                        .map(|(path, held)| {
-                            let held = held.map(|position| TimeAndPosition {
-                                capture_time: None,
-                                position,
-                            });
-                            (path.to_path_buf(), held.map_err(str::to_owned))
-                        })
-                        .collect();
                     worker.events.push_back(WorkerEvent::TimesAndPositionsRead {
                         id,
                         done: results.len(),
@@ -48613,11 +48639,10 @@ mod tests {
                     assert!(window.loupe.metadata.poll(worker).is_empty());
                 }
 
-                /// The window's texts from its title on, without its buttons.
-                fn texts(window: &mut MapWindow) -> Vec<String> {
-                    window.frame(vec![]);
-                    let texts: Vec<String> = window
-                        .frame(vec![])
+                /// The window's texts from its title on, without the buttons that are always there or
+                /// in each file's row. The write button's text is last.
+                fn all_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+                    let texts: Vec<String> = shapes
                         .iter()
                         .filter_map(|shape| match &shape.shape {
                             egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
@@ -48629,7 +48654,23 @@ mod tests {
                     let mut texts = texts[title + 1..].to_vec();
                     assert_eq!(texts.pop().as_deref(), Some("Cancel"));
                     assert_eq!(texts[..2], ["GPX files", "Add…"]);
-                    texts.retain(|text| !["Add…", "Remove"].contains(&text.as_str()));
+                    // An empty field has an empty text beside its hint.
+                    texts.retain(|text| !["Add…", "Remove", ""].contains(&text.as_str()));
+                    texts
+                }
+
+                /// `all_texts` of the settled window without what is always there: the gap, the two
+                /// boxes and the write button, which must be in their places.
+                fn texts(window: &mut MapWindow) -> Vec<String> {
+                    window.frame(vec![]);
+                    let mut texts = all_texts(&window.frame(vec![]));
+                    let button = texts.pop().unwrap();
+                    assert!(button.starts_with("Write "), "{button}");
+                    let place = |text| texts.iter().position(|shown| shown == text);
+                    let (gap, keep, altitude) = (place(GAP), place(KEEP), place(ALTITUDE));
+                    let (gap, altitude) = (gap.unwrap(), altitude.unwrap());
+                    assert!(keep.is_some_and(|keep| gap < keep && keep + 1 == altitude));
+                    texts.drain(gap..=altitude);
                     texts
                 }
 
@@ -48797,8 +48838,8 @@ mod tests {
                         "The 2 marked",
                         "All 5 shown",
                         "Reading metadata: 1 of 2",
-                        "1 image already has a position.",
                         NO_TRACK,
+                        "1 image already has a position.",
                     ];
                     assert_eq!(texts(&mut window), marked);
 
@@ -48815,19 +48856,26 @@ mod tests {
                         "The 2 marked",
                         "All 5 shown",
                         "Reading metadata: 4 of 5",
+                        NO_TRACK,
                         "1 image skipped: its metadata could not be read.",
                         "2 images already have a position.",
-                        NO_TRACK,
+                        "1 image has no capture time.",
                     ];
                     assert_eq!(texts(&mut window), shown);
                     answer(&mut window, &mut worker, &[(&files[4], Ok(NONE))]);
                     finish(&mut window, &mut worker);
-                    let read = [shown[0], shown[1], shown[2], shown[4], shown[5], shown[6]];
+                    let timeless = "2 images have no capture time.";
+                    let read = [
+                        shown[0], shown[1], shown[2], shown[4], shown[5], shown[6], timeless,
+                    ];
                     assert_eq!(texts(&mut window), read);
 
                     // Nothing was wrong with the marked ones: no line for a 0.
                     window.click_text("The 2 marked");
-                    let read = [marked[0], marked[1], marked[2], marked[4], marked[5]];
+                    let timeless = "1 image has no capture time.";
+                    let read = [
+                        marked[0], marked[1], marked[2], marked[4], marked[5], timeless,
+                    ];
                     assert_eq!(texts(&mut window), read);
                     assert!(worker.edits_writes.is_empty());
                 }
@@ -48873,9 +48921,9 @@ mod tests {
                     let lines = [
                         FILES,
                         "3 images",
+                        NO_TRACK,
                         "2 images skipped: they are exports, or their file type is not supported.",
                         "1 image skipped: its metadata could not be read.",
-                        NO_TRACK,
                     ];
                     assert_eq!(texts(&mut window), lines);
                 }
@@ -48891,8 +48939,8 @@ mod tests {
                         FILES,
                         "2 images",
                         "Reading metadata: 0 of 1",
-                        "1 image skipped: its disk is not connected.",
                         NO_TRACK,
+                        "1 image skipped: its disk is not connected.",
                     ];
                     assert_eq!(texts(&mut window), lines);
                     window.click_text("Cancel");
@@ -48914,9 +48962,9 @@ mod tests {
                     let lines = [
                         FILES,
                         "2 images",
+                        NO_TRACK,
                         "1 image skipped: its disk is not connected.",
                         "1 image skipped: its file was not found.",
-                        NO_TRACK,
                     ];
                     assert_eq!(texts(&mut window), lines);
                     assert_eq!(window.loupe.message, None);
@@ -48957,8 +49005,8 @@ mod tests {
                     let lines = [
                         FILES,
                         "2 images",
-                        "2 images skipped: their metadata could not be read.",
                         NO_TRACK,
+                        "2 images skipped: their metadata could not be read.",
                     ];
                     assert_eq!(texts(&mut window), lines);
                     assert!(worker.times_reads.is_empty());
@@ -49364,8 +49412,9 @@ mod tests {
                     let lines = [
                         FILES,
                         "2 images",
-                        "1 image already has a position.",
                         NO_TRACK,
+                        "1 image already has a position.",
+                        "1 image has no capture time.",
                     ];
                     assert_eq!(texts(&mut window), lines);
                     assert_eq!(bytes(&files), before);
@@ -49504,7 +49553,7 @@ mod tests {
                     let reads = Reads::of(&mut window);
                     let mut worker = open(&mut window, &[]);
                     finish(&mut window, &mut worker);
-                    let lines = [FILES, "1 image", UNREAD, NO_TRACK];
+                    let lines = [FILES, "1 image", NO_TRACK, UNREAD];
                     assert_eq!(texts(&mut window), lines);
                     (window, reads)
                 }
@@ -49550,8 +49599,8 @@ mod tests {
                         "day1.gpx",
                         "Reading…",
                         "1 image",
-                        UNREAD,
                         CALCULATING,
+                        UNREAD,
                     ];
                     assert_eq!(texts(&mut window), reading);
                     reads.answer("day1.gpx", Ok(day_1()));
@@ -49597,7 +49646,7 @@ mod tests {
                         // The reads that waited for room start when an answer is taken in.
                         reads.wait_for_line(&mut window, text);
                     }
-                    lines.extend(["1 image", UNREAD, NO_TRACK]);
+                    lines.extend(["1 image", NO_TRACK, UNREAD]);
                     reads.wait_for(&mut window, &lines);
                 }
 
@@ -49614,8 +49663,8 @@ mod tests {
                         "good.gpx",
                         "Reading…",
                         "1 image",
-                        UNREAD,
                         CALCULATING,
+                        UNREAD,
                     ];
                     reads.wait_for(&mut window, &waiting);
                     reads.answer("good.gpx", Ok(day_1()));
@@ -49624,7 +49673,7 @@ mod tests {
                     ];
                     reads.wait_for(&mut window, &used);
                     remove(&mut window, "good.gpx");
-                    let refused = [FILES, "bad.gpx", damaged, "1 image", UNREAD, NO_TRACK];
+                    let refused = [FILES, "bad.gpx", damaged, "1 image", NO_TRACK, UNREAD];
                     assert_eq!(texts(&mut window), refused);
                 }
 
@@ -49639,8 +49688,8 @@ mod tests {
                         "a.gpx",
                         "Reading…",
                         "1 image",
-                        UNREAD,
                         CALCULATING,
+                        UNREAD,
                     ];
                     assert_eq!(texts(&mut window), both);
                     add(&mut window, &["A.GPX"]);
@@ -49650,7 +49699,7 @@ mod tests {
                     // One while it is read: its answer is thrown away.
                     let late = reads.of_file("b.gpx");
                     remove(&mut window, "b.gpx");
-                    let one = [FILES, "a.gpx", "Reading…", "1 image", UNREAD, CALCULATING];
+                    let one = [FILES, "a.gpx", "Reading…", "1 image", CALCULATING, UNREAD];
                     assert_eq!(texts(&mut window), one);
                     late.send(Ok(track(&[0]))).unwrap();
                     reads.answer("a.gpx", Ok(day_1()));
@@ -49659,7 +49708,7 @@ mod tests {
 
                     // One that is read.
                     remove(&mut window, "a.gpx");
-                    let none = [FILES, "1 image", UNREAD, NO_TRACK];
+                    let none = [FILES, "1 image", NO_TRACK, UNREAD];
                     assert_eq!(texts(&mut window), none);
                 }
 
@@ -49674,8 +49723,8 @@ mod tests {
                         "gpx-file-relative.gpx",
                         "Reading…",
                         "1 image",
-                        UNREAD,
                         CALCULATING,
+                        UNREAD,
                     ];
                     assert_eq!(texts(&mut window), one);
                     reads.of_file(absolute.to_str().unwrap());
@@ -49919,7 +49968,6 @@ mod tests {
 
                 #[test]
                 fn the_focus_stays_when_rows_and_lines_come_and_go() {
-                    let focused = |window: &MapWindow| window.ctx.memory(|memory| memory.focused());
                     let mut window = MapWindow::new("gpx-file-focus");
                     let files = window.photos(2);
                     let mut reads = Reads::of(&mut window);
@@ -49929,11 +49977,12 @@ mod tests {
                     assert!(cancel.is_some());
                     add(&mut window, &["bad.gpx", "phone/day.gpx", "watch/day.gpx"]);
                     texts(&mut window);
-                    // Cancel is last: the way round is Add…, the three rows, the two choices.
+                    // Cancel is last: the way round is Add…, the three rows, the two choices of
+                    // images, the gap and the two boxes.
                     window
                         .ctx
                         .memory_mut(|memory| memory.request_focus(cancel.unwrap()));
-                    let stops: Vec<_> = (0..7)
+                    let stops: Vec<_> = (0..10)
                         .map(|_| {
                             window.key(egui::Key::Tab, false);
                             // From the last button the focus comes round in the next frame.
@@ -49942,7 +49991,7 @@ mod tests {
                         })
                         .collect();
                     assert_eq!(stops.last().copied(), cancel);
-                    assert_eq!(stops.iter().collect::<HashSet<_>>().len(), 7);
+                    assert_eq!(stops.iter().collect::<HashSet<_>>().len(), 10);
 
                     let focus = |window: &mut MapWindow, index: usize| {
                         window
@@ -49962,7 +50011,7 @@ mod tests {
                     answer(&mut window, &mut worker, &[(&files[0], Ok(CAMERA))]);
                     finish(&mut window, &mut worker);
                     stays(&mut window, 3, "the images' answer");
-                    for index in [0, 5, 6] {
+                    for index in [0, 5, 6, 7, 8, 9] {
                         focus(&mut window, index);
                         let name = format!("more-{index}.gpx");
                         window.loupe.add_gpx_files(vec![window.dir.join(&name)]);
@@ -50062,6 +50111,856 @@ mod tests {
                     assert!(!lines[4].contains(folder) && !lines[4].contains("gone"));
                     assert_eq!(lines[5..], ["1 image", UNREAD]);
                     assert_eq!(std::fs::read(&path).unwrap(), gpx.as_bytes());
+                }
+
+                // ---------- the choices and the counts (T681) ----------
+
+                use rawstride_metadata::{ImageTime, ImageZone};
+
+                const HINT: &str = "for example +02:00";
+                const ZONE_ERROR: &str =
+                    "Type the time zone as +hh:mm or -hh:mm, from -14:00 to +14:00.";
+                const ZONE_1: &str =
+                    "Time zone for the 1 image without one (empty: this computer's)";
+                const UTC: ImageZone = ImageZone::Minutes(0);
+                const NO_ZONE: ImageZone = ImageZone::Missing;
+
+                /// An image taken on 2026-07-15 without a position.
+                fn taken(hour: u8, minute: u8, zone: ImageZone) -> TimeAndPosition {
+                    taken_on(7, 15, hour, minute, zone)
+                }
+
+                fn taken_on(
+                    month: u8,
+                    day: u8,
+                    hour: u8,
+                    minute: u8,
+                    zone: ImageZone,
+                ) -> TimeAndPosition {
+                    TimeAndPosition {
+                        capture_time: Some(ImageTime {
+                            year: 2026,
+                            month,
+                            day,
+                            hour,
+                            minute,
+                            second: 30,
+                            nanosecond: 0,
+                            zone,
+                        }),
+                        position: NONE,
+                    }
+                }
+
+                /// `day_1` with a point each minute, each at 12 m.
+                fn minutes_of_day_1() -> GpxFile {
+                    let times: Vec<_> = (372..=887).map(|minute| DAY + minute * 60).collect();
+                    let mut file = track(&times);
+                    for point in &mut file.tracks[0].points {
+                        point.altitude = Some(12.0);
+                    }
+                    file
+                }
+
+                /// The window on images that hold `held`, all read, and without files.
+                fn open_holding(
+                    name: &str,
+                    marked: &[usize],
+                    held: &[TimeAndPosition],
+                ) -> (MapWindow, Reads) {
+                    let mut window = MapWindow::new(name);
+                    let files = window.photos(held.len());
+                    let reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, marked);
+                    let images: Vec<_> = files.iter().zip(held).map(|(f, h)| (f, *h)).collect();
+                    answer_holding(&mut window, &mut worker, &images);
+                    finish(&mut window, &mut worker);
+                    (window, reads)
+                }
+
+                /// Adds one file and waits until its tracks are used.
+                fn use_track(window: &mut MapWindow, reads: &mut Reads, name: &str, file: GpxFile) {
+                    add(window, &[name]);
+                    reads.answer(name, Ok(file));
+                    wait_for_tracks(window, reads);
+                }
+
+                fn wait_for_tracks(window: &mut MapWindow, reads: &Reads) {
+                    reads.wait_until(window, "the tracks", |shown| {
+                        !shown.iter().any(|line| line == CALCULATING)
+                    });
+                }
+
+                /// The lines under the box for the altitude in this frame, and the write button's
+                /// text.
+                fn counts(shapes: &[egui::epaint::ClippedShape]) -> (Vec<String>, String) {
+                    let mut texts = all_texts(shapes);
+                    let button = texts.pop().unwrap();
+                    let above = texts.iter().position(|text| text == ALTITUDE).unwrap();
+                    (texts.split_off(above + 1), button)
+                }
+
+                /// As `counts`, when the window has settled.
+                fn assert_counts(window: &mut MapWindow, lines: &[&str], button: &str) {
+                    window.frame(vec![]);
+                    let shown = counts(&window.frame(vec![]));
+                    assert_eq!(
+                        shown,
+                        (lines.iter().map(|l| l.to_string()).collect(), button.into())
+                    );
+                }
+
+                /// The place of the zone's field: the text after its label.
+                fn zone_place(window: &mut MapWindow) -> egui::Pos2 {
+                    place_after(window, "Time zone for the ")
+                }
+
+                fn gap_place(window: &mut MapWindow) -> egui::Pos2 {
+                    place_after(window, GAP)
+                }
+
+                fn place_after(window: &mut MapWindow, label: &str) -> egui::Pos2 {
+                    window.frame(vec![]);
+                    let shapes = window.frame(vec![]);
+                    let mut texts = shapes.iter().filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if !text.galley.text().is_empty() => Some(text),
+                        _ => None,
+                    });
+                    let found = texts.find(|text| text.galley.text().starts_with(label));
+                    assert!(found.is_some(), "no {label}");
+                    texts.next().unwrap().visual_bounding_rect().center()
+                }
+
+                /// The text in the field for the gap, "5 min", or only the number while it is
+                /// typed.
+                fn gap_text(window: &mut MapWindow) -> String {
+                    window.frame(vec![]);
+                    let texts = all_texts(&window.frame(vec![]));
+                    let from = texts.iter().position(|text| text == GAP).unwrap();
+                    let to = texts.iter().position(|text| text == KEEP).unwrap();
+                    texts[from + 1..to].concat()
+                }
+
+                fn typed(text: &str) -> Vec<egui::Event> {
+                    vec![egui::Event::Text(text.to_owned())]
+                }
+
+                /// Replaces all of the text in the field with the focus.
+                fn replace(window: &mut MapWindow, text: &str) {
+                    window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::COMMAND);
+                    if text.is_empty() {
+                        window.key(egui::Key::Delete, false);
+                    } else {
+                        window.frame(typed(text));
+                    }
+                }
+
+                fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }
+                }
+
+                /// A whole click in one frame.
+                fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        press(pos, true),
+                        press(pos, false),
+                    ]
+                }
+
+                fn text_place(window: &mut MapWindow, text: &str) -> egui::Pos2 {
+                    window.frame(vec![]);
+                    visible_menu_label(&window.frame(vec![]), text).unwrap()
+                }
+
+                /// Whether the box before `text` is drawn with its tick, a line of three points.
+                fn has_tick(window: &mut MapWindow, text: &str) -> bool {
+                    window.frame(vec![]);
+                    let shapes = window.frame(vec![]);
+                    let label = shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(label) if label.galley.text() == text => {
+                            Some(label.visual_bounding_rect())
+                        }
+                        _ => None,
+                    });
+                    let before = label.unwrap().left_center();
+                    shapes.iter().any(|shape| {
+                        matches!(&shape.shape, egui::Shape::Path(path)
+                        if path.points.len() == 3 && path.points.iter().all(|point| {
+                            (point.y - before.y).abs() < 10.0
+                                && (0.0..25.0).contains(&(before.x - point.x))
+                        }))
+                    })
+                }
+
+                fn focused(window: &MapWindow) -> Option<egui::Id> {
+                    window.ctx.memory(|memory| memory.focused())
+                }
+
+                #[test]
+                fn each_count_has_its_line_for_one_and_for_several_images() {
+                    for (count, name) in [(1, "gpx-lines-1"), (3, "gpx-lines-3")] {
+                        let mut placed = taken(12, 0, UTC);
+                        placed.position = CAMERA;
+                        let timeless = TimeAndPosition {
+                            capture_time: None,
+                            position: NONE,
+                        };
+                        let held: Vec<_> = [
+                            taken(20, 0, UTC),
+                            taken(9, 30, UTC),
+                            timeless,
+                            taken(12, 0, ImageZone::Unreadable),
+                            placed,
+                            // 00:30 UTC, in `gpx_zone`'s summer time.
+                            taken_on(10, 25, 2, 30, NO_ZONE),
+                        ]
+                        .into_iter()
+                        .flat_map(|held| std::iter::repeat_n(held, count))
+                        .collect();
+                        let (mut window, mut reads) = open_holding(name, &[], &held);
+                        // A gap from 09:00 to 10:00, and the clock change in a track of its own.
+                        let mut file = minutes_of_day_1();
+                        let gap = DAY + 9 * 3_600..DAY + 10 * 3_600;
+                        file.tracks[0].points.retain(|point| {
+                            point.time.seconds <= gap.start || point.time.seconds >= gap.end
+                        });
+                        let change: Vec<_> = (-60..=60).map(|m| GPX_AUTUMN + m * 60).collect();
+                        file.tracks.extend(track(&change).tracks);
+
+                        let line = |one: &str, several: &str| {
+                            (if count == 1 { one } else { several }).to_owned()
+                        };
+                        let had = line(
+                            "1 image already has a position.",
+                            "3 images already have a position.",
+                        );
+                        let outside = line(
+                            "1 image is outside the track.",
+                            "3 images are outside the track.",
+                        );
+                        let in_gap = line(
+                            "1 image is in too long a gap in the track.",
+                            "3 images are in too long a gap in the track.",
+                        );
+                        let no_time = line(
+                            "1 image has no capture time.",
+                            "3 images have no capture time.",
+                        );
+                        let bad_zone = line(
+                            "1 image has a time zone that cannot be used.",
+                            "3 images have a time zone that cannot be used.",
+                        );
+                        let gets = line("1 image gets a position.", "3 images get a position.");
+                        let clock = line(
+                            "1 image was taken in the hour of a clock change: check it on the \
+                             map.",
+                            "3 images were taken in the hour of a clock change: check them on \
+                             the map.",
+                        );
+                        let replaced = line(
+                            "1 of them has a position that is replaced.",
+                            "3 of them have a position that is replaced.",
+                        );
+
+                        // Without a track, and while it is calculated, only what is known.
+                        let known = [had.as_str(), &no_time, &bad_zone];
+                        let with = |first| [&[first][..], &known].concat();
+                        assert_counts(&mut window, &with(NO_TRACK), "Write Images");
+                        add(&mut window, &["day.gpx"]);
+                        assert_counts(&mut window, &with(CALCULATING), "Write Images");
+                        reads.answer("day.gpx", Ok(file));
+                        wait_for_tracks(&mut window, &reads);
+                        let all = [&gets, &clock, &had, &outside, &in_gap, &no_time, &bad_zone];
+                        let button = line("Write 1 Image", "Write 3 Images");
+                        assert_counts(&mut window, &all.map(String::as_str), &button);
+
+                        window.click_text(KEEP);
+                        let both = format!("{} images get a position.", 2 * count);
+                        let all = [
+                            &both, &replaced, &clock, &outside, &in_gap, &no_time, &bad_zone,
+                        ];
+                        let button = format!("Write {} Images", 2 * count);
+                        assert_counts(&mut window, &all.map(String::as_str), &button);
+                    }
+                }
+
+                #[test]
+                fn the_zone_moves_the_images_and_the_files_times_and_hidden_it_changes_nothing() {
+                    let own = taken(8, 0, UTC);
+                    // 08:00 UTC in the computer's zone, 04:15 UTC in +05:45.
+                    let without = taken(10, 0, NO_ZONE);
+                    let (mut window, mut reads) = open_holding("gpx-zone", &[0], &[own, without]);
+                    let marked = "The 1 marked";
+                    use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                    let lists = [marked, "All 2 shown"];
+                    let one = ["1 image gets a position."];
+                    let two = ["2 images get a position."];
+                    let hidden = [&[FILES, "day1.gpx", DAY_1][..], &lists, &one].concat();
+                    assert_eq!(texts(&mut window), hidden);
+
+                    window.click_text(lists[1]);
+                    let shown = |times, field: &[&'static str], counts: &[&'static str]| {
+                        let above = [FILES, "day1.gpx", times, lists[0], lists[1], ZONE_1];
+                        [&above[..], field, counts].concat()
+                    };
+                    assert_eq!(texts(&mut window), shown(DAY_1, &[HINT], &two));
+                    assert_counts(&mut window, &two, "Write 2 Images");
+
+                    let place = zone_place(&mut window);
+                    window.click(place);
+                    window.frame(typed("+05:45"));
+                    let nepal = "1 track, 2026-07-15 11:57–20:32 (UTC+05:45)";
+                    let outside = [one[0], "1 image is outside the track."];
+                    let chosen = shown(nepal, &["+05:45"], &outside);
+                    assert_eq!(texts(&mut window), chosen);
+                    assert_counts(&mut window, &outside, "Write 1 Image");
+
+                    // Not understood: never the computer's.
+                    replace(&mut window, "+5");
+                    let utc = "1 track, 2026-07-15 06:12–14:47 (UTC)";
+                    let bad = [one[0], "1 image has a time zone that cannot be used."];
+                    let wrong = shown(utc, &["+5", ZONE_ERROR], &bad);
+                    assert_eq!(texts(&mut window), wrong);
+                    assert_counts(&mut window, &bad, "Write 1 Image");
+
+                    // Hidden by the other choice of images, and shown again with its text.
+                    window.click_text(marked);
+                    assert_eq!(texts(&mut window), hidden);
+                    window.click_text(lists[1]);
+                    assert_eq!(texts(&mut window), wrong);
+
+                    let place = zone_place(&mut window);
+                    window.click(place);
+                    replace(&mut window, "+05:45");
+                    window.click_text(marked);
+                    assert_eq!(texts(&mut window), hidden);
+                    window.click_text(lists[1]);
+                    assert_eq!(texts(&mut window), chosen);
+
+                    let place = zone_place(&mut window);
+                    window.click(place);
+                    replace(&mut window, "");
+                    assert_eq!(texts(&mut window), shown(DAY_1, &[HINT], &two));
+                }
+
+                #[test]
+                fn the_zones_label_has_the_number_of_the_chosen_images_without_one() {
+                    let mut no_time = taken(8, 0, NO_ZONE);
+                    no_time.capture_time = None;
+                    let mut placed = taken(9, 0, NO_ZONE);
+                    placed.position = CAMERA;
+                    let held = [
+                        taken(8, 0, NO_ZONE),
+                        placed,
+                        taken(8, 0, UTC),
+                        taken(8, 0, ImageZone::Unreadable),
+                        no_time,
+                    ];
+                    let (mut window, _reads) = open_holding("gpx-zone-label", &[0, 2], &held);
+                    let label = |window: &mut MapWindow| texts(window)[3].clone();
+                    assert_eq!(label(&mut window), ZONE_1);
+                    window.click_text("All 5 shown");
+                    let two = "Time zone for the 2 images without one (empty: this computer's)";
+                    assert_eq!(label(&mut window), two);
+                }
+
+                #[test]
+                fn the_counts_and_the_button_are_right_in_the_frame_of_the_change() {
+                    let own = taken(8, 0, UTC);
+                    let without = taken(10, 0, NO_ZONE);
+                    let (mut window, mut reads) =
+                        open_holding("gpx-same-frame", &[1], &[own, without]);
+                    use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                    let counted = |lines: &[&str], button: &str| {
+                        let lines: Vec<_> = lines.iter().map(|l| l.to_string()).collect();
+                        (lines, button.to_owned())
+                    };
+                    let outside = "1 image is outside the track.";
+                    let one = "1 image gets a position.";
+
+                    let place = zone_place(&mut window);
+                    window.click(place);
+                    let shapes = window.frame(typed("+05:45"));
+                    assert_eq!(counts(&shapes), counted(&[outside], "Write Images"));
+
+                    // The list, whose images need the zone of the field or do not.
+                    let all = text_place(&mut window, "All 2 shown");
+                    let shapes = window.frame(click_events(all));
+                    assert_eq!(counts(&shapes), counted(&[one, outside], "Write 1 Image"));
+
+                    let place = zone_place(&mut window);
+                    window.click(place);
+                    window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::COMMAND);
+                    let shapes = window.frame(typed("+02:00"));
+                    let two = "2 images get a position.";
+                    assert_eq!(counts(&shapes), counted(&[two], "Write 2 Images"));
+
+                    let marked = text_place(&mut window, "The 1 marked");
+                    let shapes = window.frame(click_events(marked));
+                    assert_eq!(counts(&shapes), counted(&[one], "Write 1 Image"));
+                }
+
+                #[test]
+                fn a_list_that_shows_the_zone_counts_with_it_in_the_same_frame() {
+                    let own = taken(8, 0, UTC);
+                    let without = taken(10, 0, NO_ZONE);
+                    let (mut window, mut reads) =
+                        open_holding("gpx-list-frame", &[0], &[own, without]);
+                    use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                    window.click_text("All 2 shown");
+                    let place = zone_place(&mut window);
+                    window.click(place);
+                    window.frame(typed("+05:45"));
+                    window.click_text("The 1 marked");
+                    let all = text_place(&mut window, "All 2 shown");
+                    let shapes = window.frame(click_events(all));
+                    // The window grows with the field in the next frame, so the lines at its end are
+                    // not painted yet. With the computer's zone it would be 2 images.
+                    assert_eq!(counts(&shapes).1, "Write 1 Image");
+                    let lines = ["1 image gets a position.", "1 image is outside the track."];
+                    assert_counts(&mut window, &lines, "Write 1 Image");
+                }
+
+                /// The answer that shows the field brings its text into use before the rows are
+                /// drawn.
+                #[test]
+                fn the_files_times_follow_the_zone_in_the_frame_of_a_metadata_answer() {
+                    let mut window = MapWindow::new("gpx-zone-answer");
+                    let files = window.photos(2);
+                    let mut reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[0]);
+                    let without = taken(10, 0, NO_ZONE);
+                    answer_holding(&mut window, &mut worker, &[(&files[1], without)]);
+                    use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                    window.click_text("All 2 shown");
+                    let place = zone_place(&mut window);
+                    window.click(place);
+                    window.frame(typed("+05:45"));
+                    window.click_text("The 1 marked");
+                    assert_eq!(texts(&mut window)[2], DAY_1);
+                    answer_holding(&mut window, &mut worker, &[(&files[0], without)]);
+                    let shown = all_texts(&window.frame(vec![]));
+                    assert_eq!(shown[2], "1 track, 2026-07-15 11:57–20:32 (UTC+05:45)");
+                    assert!(
+                        shown
+                            .iter()
+                            .any(|line| line == "1 image is outside the track.")
+                    );
+                }
+
+                #[test]
+                fn the_longest_gap_counts_while_it_is_typed_and_stays_within_its_ends() {
+                    // Gaps of 1, 3, 8, 1,440 and 1,500 minutes, with an image in each.
+                    let six = DAY + 6 * 3_600;
+                    let day = 1_440;
+                    let points = [0, 1, 4, 12, 12 + day, 12 + day + 1_500];
+                    let held = [
+                        taken(6, 0, UTC),
+                        taken(6, 2, UTC),
+                        taken(6, 8, UTC),
+                        taken(18, 0, UTC),
+                        taken_on(7, 16, 18, 0, UTC),
+                    ];
+                    let (mut window, mut reads) = open_holding("gpx-gap", &[], &held);
+                    let file = track(&points.map(|minute| six + minute * 60));
+                    use_track(&mut window, &mut reads, "gaps.gpx", file);
+                    let gets = |window: &mut MapWindow, count: usize| {
+                        let image = |count, one: &str, several: &str| match count {
+                            1 => format!("1 image {one}"),
+                            _ => format!("{count} images {several}"),
+                        };
+                        let lines = [
+                            image(count, "gets a position.", "get a position."),
+                            image(
+                                5 - count,
+                                "is in too long a gap in the track.",
+                                "are in too long a gap in the track.",
+                            ),
+                        ];
+                        let button = match count {
+                            1 => "Write 1 Image".to_owned(),
+                            _ => format!("Write {count} Images"),
+                        };
+                        assert_counts(window, &lines.each_ref().map(String::as_str), &button);
+                    };
+                    assert_eq!(gap_text(&mut window), "5 min");
+                    gets(&mut window, 2);
+
+                    for (text, in_use, count) in [
+                        ("10", "10 min", 3),
+                        ("0", "1 min", 1),
+                        ("2000", "1440 min", 4),
+                        ("8", "8 min", 3),
+                        ("-7", "1 min", 1),
+                        ("1440", "1440 min", 4),
+                        ("1", "1 min", 1),
+                        ("7.9", "7 min", 2),
+                    ] {
+                        let place = gap_place(&mut window);
+                        window.click(place);
+                        replace(&mut window, text);
+                        assert_eq!(gap_text(&mut window), text);
+                        gets(&mut window, count);
+                        window.key(egui::Key::Tab, false);
+                        assert_eq!(gap_text(&mut window), in_use, "{text}");
+                        gets(&mut window, count);
+                    }
+                    for text in ["", "x", "nan", "inf"] {
+                        let place = gap_place(&mut window);
+                        window.click(place);
+                        replace(&mut window, "10");
+                        replace(&mut window, text);
+                        assert_eq!(gap_text(&mut window), text);
+                        gets(&mut window, 3);
+                        window.key(egui::Key::Tab, false);
+                        assert_eq!(gap_text(&mut window), "10 min", "{text:?}");
+                        gets(&mut window, 3);
+                    }
+                }
+
+                #[test]
+                fn each_box_changes_what_is_to_be_written_both_ways() {
+                    let mut placed = taken(9, 0, UTC);
+                    placed.position = CAMERA;
+                    let (mut window, mut reads) =
+                        open_holding("gpx-boxes", &[], &[taken(8, 0, UTC), placed]);
+                    use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                    let altitudes = |window: &mut MapWindow| {
+                        let dialog = window.loupe.match_gpx.as_mut().unwrap();
+                        dialog.window.altitudes()
+                    };
+                    let kept = [
+                        "1 image gets a position.",
+                        "1 image already has a position.",
+                    ];
+                    let replaced = [
+                        "2 images get a position.",
+                        "1 of them has a position that is replaced.",
+                    ];
+                    for _ in 0..2 {
+                        assert!(has_tick(&mut window, KEEP));
+                        assert_counts(&mut window, &kept, "Write 1 Image");
+                        window.click_text(KEEP);
+                        assert!(!has_tick(&mut window, KEEP));
+                        assert_counts(&mut window, &replaced, "Write 2 Images");
+                        window.click_text(KEEP);
+
+                        assert!(has_tick(&mut window, ALTITUDE));
+                        assert_eq!(altitudes(&mut window), [Some(12.0)]);
+                        window.click_text(ALTITUDE);
+                        assert!(!has_tick(&mut window, ALTITUDE));
+                        assert_eq!(altitudes(&mut window), [None]);
+                        assert_counts(&mut window, &kept, "Write 1 Image");
+                        window.click_text(ALTITUDE);
+                    }
+                }
+
+                #[test]
+                fn the_write_button_has_no_number_until_every_chosen_image_is_read() {
+                    let mut window = MapWindow::new("gpx-button");
+                    let files = window.photos(3);
+                    let mut reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[0, 1]);
+                    use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                    let read = taken(8, 0, UTC);
+                    assert_counts(&mut window, &[], "Write Images");
+                    answer_holding(&mut window, &mut worker, &[(&files[0], read)]);
+                    let (one, two) = ("1 image gets a position.", "2 images get a position.");
+                    assert_counts(&mut window, &[one], "Write Images");
+                    answer_holding(&mut window, &mut worker, &[(&files[1], read)]);
+                    assert_counts(&mut window, &[two], "Write 2 Images");
+                    // The third image is only among all shown.
+                    window.click_text("All 3 shown");
+                    assert_counts(&mut window, &[two], "Write Images");
+                    let failed = [(&files[2], Err("unreadable"))];
+                    answer(&mut window, &mut worker, &failed);
+                    let lines = [two, "1 image skipped: its metadata could not be read."];
+                    assert_counts(&mut window, &lines, "Write 2 Images");
+                    // Another file: nothing is known until its tracks are ready.
+                    add(&mut window, &["day2.gpx"]);
+                    assert_counts(&mut window, &[CALCULATING, lines[1]], "Write Images");
+                }
+
+                #[test]
+                fn the_write_button_is_faded_and_neither_a_key_nor_a_click_reaches_it() {
+                    for (count, button) in [
+                        (0, "Write Images"),
+                        (1, "Write 1 Image"),
+                        (2, "Write 2 Images"),
+                    ] {
+                        let mut held = vec![taken(20, 0, NO_ZONE)];
+                        held.extend(vec![taken(8, 0, UTC); count]);
+                        let name = format!("gpx-button-{count}");
+                        let (mut window, mut reads) = open_holding(&name, &[0], &held);
+                        use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                        window.click_text(&format!("All {} shown", held.len()));
+                        texts(&mut window);
+                        let shapes = window.frame(vec![]);
+                        let place = visible_menu_label(&shapes, button).unwrap();
+                        let cancel = visible_menu_label(&shapes, "Cancel").unwrap();
+                        assert!(place.x < cancel.x, "{place:?} {cancel:?}");
+                        // Beside it: the letters, not the buttons, differ in height.
+                        assert!((place.y - cancel.y).abs() < 3.0, "{place:?} {cancel:?}");
+                        assert_ne!(text_look(&shapes, button), text_look(&shapes, "Cancel"));
+
+                        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+                            let mut stops = Vec::new();
+                            for _ in 0..24 {
+                                window.key_with_modifiers(egui::Key::Tab, false, modifiers);
+                                window.frame(vec![]);
+                                let id = focused(&window).expect("the focus is somewhere");
+                                let rect = window.ctx.read_response(id).unwrap().rect;
+                                assert!(!rect.contains(place), "{button}");
+                                stops.push(id);
+                            }
+                            // Add…, Remove, two lists, the zone, the gap, two boxes and Cancel.
+                            let different: HashSet<_> = stops.iter().collect();
+                            assert_eq!(different.len(), 9, "{button}");
+                        }
+                        let before = texts(&mut window);
+                        window.click(place);
+                        assert!(is_open(&window));
+                        assert_eq!(texts(&mut window), before);
+                        assert_eq!(window.loupe.metadata.pending_writes(), 0);
+                    }
+                }
+
+                #[test]
+                fn typing_goes_on_when_the_last_metadata_answer_and_a_files_answer_come() {
+                    let (zone, gap) = (["+0", "5:", "45"], ["1", "2", "0"]);
+                    for (name, [first, second, third]) in [("zone", zone), ("gap", gap)] {
+                        let mut window = MapWindow::new(&format!("gpx-typing-{name}"));
+                        let files = window.photos(3);
+                        let mut reads = Reads::of(&mut window);
+                        let mut worker = open(&mut window, &[]);
+                        // The zone's field is there from the start, or comes while the gap is typed.
+                        let zone = if name == "zone" { NO_ZONE } else { UTC };
+                        let held = taken(8, 0, zone);
+                        answer_holding(&mut window, &mut worker, &[(&files[0], held)]);
+                        add(&mut window, &["day1.gpx"]);
+                        let place = match name {
+                            "zone" => zone_place(&mut window),
+                            _ => gap_place(&mut window),
+                        };
+                        window.click(place);
+                        let field = focused(&window);
+                        assert!(field.is_some(), "{name}");
+                        window.frame(typed(first));
+
+                        let last = [(&files[1], taken(20, 0, NO_ZONE))];
+                        answer_holding(&mut window, &mut worker, &last);
+                        answer(&mut window, &mut worker, &[(&files[2], Err("unreadable"))]);
+                        finish(&mut window, &mut worker);
+                        let lines = texts(&mut window);
+                        assert!(
+                            !lines
+                                .iter()
+                                .any(|line| line.starts_with("Reading metadata"))
+                        );
+                        assert_eq!(focused(&window), field, "{name}: the last metadata");
+                        window.frame(typed(second));
+
+                        reads.answer("day1.gpx", Ok(minutes_of_day_1()));
+                        wait_for_tracks(&mut window, &reads);
+                        assert_eq!(focused(&window), field, "{name}: a file's answer");
+                        // A new row above the fields.
+                        window
+                            .loupe
+                            .add_gpx_files(vec![window.dir.join("day2.gpx")]);
+                        assert!(texts(&mut window).iter().any(|line| line == "day2.gpx"));
+                        assert_eq!(focused(&window), field, "{name}: a row comes");
+                        window.frame(typed(third));
+                        if name == "zone" {
+                            let lines = texts(&mut window);
+                            assert!(lines.iter().any(|line| line == "+05:45"), "{lines:?}");
+                        } else {
+                            assert_eq!(gap_text(&mut window), "120");
+                        }
+                        assert_eq!(focused(&window), field, "{name}");
+                    }
+                }
+
+                #[test]
+                fn escape_in_a_field_closes_the_window() {
+                    for name in ["zone", "gap"] {
+                        let held = [taken(8, 0, NO_ZONE)];
+                        let (mut window, _reads) =
+                            open_holding(&format!("gpx-escape-{name}"), &[], &held);
+                        let place = match name {
+                            "zone" => zone_place(&mut window),
+                            _ => gap_place(&mut window),
+                        };
+                        window.click(place);
+                        window.frame(typed("1"));
+                        assert!(window.ctx.egui_wants_keyboard_input(), "{name}");
+                        window.key(egui::Key::Escape, false);
+                        assert!(!is_open(&window), "{name}");
+                    }
+                }
+
+                #[test]
+                fn the_window_opened_again_has_the_choices_as_from_the_start() {
+                    let held = taken(8, 0, NO_ZONE);
+                    let (mut window, _reads) = open_holding("gpx-choices-again", &[], &[held]);
+                    let start = |window: &mut MapWindow| {
+                        let lines = [FILES, "1 image", ZONE_1, HINT, NO_TRACK];
+                        assert_eq!(texts(window), lines);
+                        assert_eq!(gap_text(window), "5 min");
+                        assert!(has_tick(window, KEEP) && has_tick(window, ALTITUDE));
+                    };
+                    start(&mut window);
+                    let place = zone_place(&mut window);
+                    window.click(place);
+                    window.frame(typed("+05:45"));
+                    let place = gap_place(&mut window);
+                    window.click(place);
+                    replace(&mut window, "30");
+                    window.click_text(KEEP);
+                    window.click_text(ALTITUDE);
+                    assert_eq!(texts(&mut window)[3], "+05:45");
+                    assert_eq!(gap_text(&mut window), "30 min");
+                    assert!(!has_tick(&mut window, KEEP) && !has_tick(&mut window, ALTITUDE));
+
+                    window.click_text("Cancel");
+                    let mut worker = open(&mut window, &[]);
+                    let path = window.dir.join("frame-0.jpg");
+                    answer_holding(&mut window, &mut worker, &[(&path, held)]);
+                    finish(&mut window, &mut worker);
+                    start(&mut window);
+                }
+
+                #[test]
+                fn input_from_the_dialogs_time_changes_none_of_the_choices() {
+                    let held = [taken(10, 0, NO_ZONE)];
+                    let (mut window, mut reads) = open_holding("gpx-dialog-choices", &[], &held);
+                    use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                    let one = ["1 image gets a position."];
+                    let start = |window: &mut MapWindow, what: &str| {
+                        let lines = [FILES, "day1.gpx", DAY_1, "1 image", ZONE_1, HINT, one[0]];
+                        assert_eq!(texts(window), lines, "{what}");
+                        assert_eq!(gap_text(window), "5 min", "{what}");
+                        for text in [KEEP, ALTITUDE] {
+                            assert!(has_tick(window, text), "{what}: {text}");
+                        }
+                        assert_counts(window, &one, "Write 1 Image");
+                    };
+                    start(&mut window, "from the start");
+
+                    // On the zone: pressed and held, a character, released.
+                    let place = zone_place(&mut window);
+                    let moved = egui::Event::PointerMoved(place);
+                    let on_zone = [
+                        vec![moved, press(place, true)],
+                        typed("7"),
+                        vec![press(place, false)],
+                    ];
+                    window.click_text("Add…");
+                    for events in on_zone.clone() {
+                        window.frame(events);
+                    }
+                    start(&mut window, "the zone");
+                    // The same input later is the user's.
+                    window.time += 1.0;
+                    for events in on_zone {
+                        window.frame(events);
+                    }
+                    assert_eq!(texts(&mut window)[5..7], ["7", ZONE_ERROR]);
+                    replace(&mut window, "");
+                    start(&mut window, "the zone emptied");
+
+                    // On the gap: pressed, moved sideways and released.
+                    let place = gap_place(&mut window);
+                    let to = |right: f32| place + egui::vec2(right, 0.0);
+                    let on_gap = [
+                        vec![egui::Event::PointerMoved(place), press(place, true)],
+                        vec![egui::Event::PointerMoved(to(40.0))],
+                        vec![egui::Event::PointerMoved(to(80.0))],
+                        vec![press(to(80.0), false)],
+                    ];
+                    window.click_text("Add…");
+                    for events in on_gap.clone() {
+                        window.frame(events);
+                    }
+                    start(&mut window, "the gap");
+                    window.time += 1.0;
+                    for events in on_gap {
+                        window.frame(events);
+                    }
+                    let dragged = gap_text(&mut window);
+                    assert!(dragged != "5 min" && dragged.ends_with(" min"), "{dragged}");
+                    let place = gap_place(&mut window);
+                    window.click(place);
+                    replace(&mut window, "5");
+                    window.key(egui::Key::Tab, false);
+                    start(&mut window, "the gap put back");
+
+                    // On a box: a click, and a press released later.
+                    for text in [KEEP, ALTITUDE] {
+                        let place = text_place(&mut window, text);
+                        window.click_text("Add…");
+                        window.frame(click_events(place));
+                        start(&mut window, text);
+
+                        window.click_text("Add…");
+                        let moved = egui::Event::PointerMoved(place);
+                        window.frame(vec![moved, press(place, true)]);
+                        window.frame(vec![]);
+                        window.frame(vec![press(place, false)]);
+                        start(&mut window, text);
+
+                        window.time += 1.0;
+                        window.frame(click_events(place));
+                        assert!(!has_tick(&mut window, text), "{text}");
+                        window.time += 1.0;
+                        window.frame(click_events(place));
+                        start(&mut window, text);
+                    }
+                }
+
+                /// With the program's own readers of images and of GPX files.
+                #[test]
+                fn real_images_with_a_time_and_a_zone_are_matched_and_not_written() {
+                    let mut window = MapWindow::new("gpx-match-real");
+                    let files = window.photos(2);
+                    // 06:30 and 18:00 UTC.
+                    for (path, time) in files.iter().zip(["08:30:00", "20:00:00"]) {
+                        let result = rawstride_metadata::ExifTool::start()
+                            .unwrap()
+                            .execute(&[
+                                "-overwrite_original".into(),
+                                format!("-EXIF:DateTimeOriginal=2026:07:15 {time}"),
+                                "-EXIF:OffsetTimeOriginal=+02:00".into(),
+                                path.display().to_string(),
+                            ])
+                            .unwrap();
+                        assert!(result.contains("1 image files updated"), "{result}");
+                    }
+                    let gpx = "<gpx><trk><trkseg>\
+                         <trkpt lat=\"59.5\" lon=\"18.25\"><time>2026-07-15T06:29:00Z</time></trkpt>\
+                         <trkpt lat=\"59.6\" lon=\"18.25\"><time>2026-07-15T06:31:00Z</time></trkpt>\
+                         </trkseg></trk></gpx>";
+                    std::fs::write(window.dir.join("day1.gpx"), gpx).unwrap();
+                    let before = bytes(&files);
+                    choose(&mut window);
+                    add(&mut window, &["day1.gpx"]);
+                    window.wait_for_text("Write 1 Image");
+                    let lines = [
+                        FILES,
+                        "day1.gpx",
+                        "1 track, 2026-07-15 08:29–08:31 (UTC+02:00)",
+                        "2 images",
+                        "1 image gets a position.",
+                        "1 image is outside the track.",
+                    ];
+                    assert_eq!(texts(&mut window), lines);
+                    assert_eq!(bytes(&files), before);
+                    assert_eq!(window.loupe.metadata.pending_writes(), 0);
                 }
             }
         }
