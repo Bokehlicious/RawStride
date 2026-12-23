@@ -784,10 +784,27 @@ struct IndexWrite {
     is_marks: bool,
     /// A batch of image records: its commit adds or changes images (T609).
     is_records: bool,
+    /// Its commit can change the number of a smart collection.
+    changes_numbers: bool,
     images: Vec<(InFlight, bool)>,
     _counted: Option<Arc<CountedWork>>,
     following: Option<PendingBatch>,
     fill_reply: Option<Sender<()>>,
+}
+
+/// A batch still on its way to the writer when `stop` dropped its run.
+struct StoppedWrite {
+    receipt: Receiver<()>,
+    is_records: bool,
+    changes_numbers: bool,
+}
+
+/// Whether the change can alter which images a smart collection holds or hides (ADR 0030 K-Q186).
+fn changes_numbers(change: &Change) -> bool {
+    !matches!(
+        change,
+        Change::SetThumbnail { .. } | Change::SetRootProfiles { .. } | Change::SeeVolume { .. }
+    )
 }
 
 type FillCounts = Vec<(ItemId, IndexRoot, Result<u64, CatalogError>)>;
@@ -807,6 +824,8 @@ struct Run {
     indexing: bool,
     /// A batch of image records was committed since the last poll (T609).
     records_committed: bool,
+    /// A batch that can change a collection's number was committed since the last poll.
+    numbers_committed: bool,
 }
 
 impl Run {
@@ -853,6 +872,7 @@ impl Run {
             fill_count: None,
             indexing: false,
             records_committed: false,
+            numbers_committed: false,
         }
     }
 
@@ -875,6 +895,7 @@ impl Run {
                 continue;
             }
             self.records_committed |= write.is_records;
+            self.numbers_committed |= write.changes_numbers;
             if let Some(reply) = write.fill_reply {
                 let _ = reply.send(());
             }
@@ -1170,9 +1191,12 @@ pub struct CatalogIndex {
     fill_failed: bool,
     /// A batch that adds or changes images was committed since `take_images_committed` (T609).
     images_committed: bool,
-    /// The commit receipts of batches of image records still in flight when `stop` dropped
-    /// their run: each counts as committed when it comes (T609).
-    stopped_records: Vec<Receiver<()>>,
+    /// A batch that can change the number of a smart collection was committed since
+    /// `take_numbers_committed`.
+    numbers_committed: bool,
+    /// The batches of image records and of marks still in flight when `stop` dropped their run:
+    /// each counts as committed when its receipt comes (T609).
+    stopped_writes: Vec<StoppedWrite>,
     #[cfg(test)]
     upsert_batches: Vec<usize>,
     #[cfg(test)]
@@ -1204,7 +1228,8 @@ impl CatalogIndex {
             run: None,
             fill_failed: false,
             images_committed: false,
-            stopped_records: Vec::new(),
+            numbers_committed: false,
+            stopped_writes: Vec::new(),
             #[cfg(test)]
             upsert_batches: Vec::new(),
             #[cfg(test)]
@@ -1409,14 +1434,19 @@ impl CatalogIndex {
         self.fill_failed = false;
         if let Some(run) = self.run.take() {
             run.shared.stop.store(true, Relaxed);
-            // The records already committed, and those still on their way to the writer, are
-            // not lost to `take_images_committed` (T609).
+            // What is already committed, and what is still on its way to the writer, is not lost
+            // to `take_images_committed` (T609) and `take_numbers_committed`.
             self.images_committed |= run.records_committed;
-            self.stopped_records.extend(
+            self.numbers_committed |= run.numbers_committed;
+            self.stopped_writes.extend(
                 run.writes
                     .into_iter()
-                    .filter(|write| write.is_records)
-                    .map(|write| write.receipt),
+                    .filter(|write| write.is_records || write.changes_numbers)
+                    .map(|write| StoppedWrite {
+                        receipt: write.receipt,
+                        is_records: write.is_records,
+                        changes_numbers: write.changes_numbers,
+                    }),
             );
             for disk in run.disks {
                 let mut queue = lock(&disk.queue);
@@ -1476,17 +1506,30 @@ impl CatalogIndex {
     /// Batches of thumbnails or of marks only are not counted. `poll` collects the commits; those
     /// of a stopped run's batches still in flight are seen here once the catalog has polled them.
     pub fn take_images_committed(&mut self) -> bool {
-        let mut committed = std::mem::take(&mut self.images_committed);
-        self.stopped_records
-            .retain(|receipt| match receipt.try_recv() {
+        self.collect_stopped_writes();
+        std::mem::take(&mut self.images_committed)
+    }
+
+    /// Whether a batch that can change the number of a smart collection was committed since the
+    /// last call (ADR 0030 K-Q186): those of `take_images_committed`, and images marked Missing or
+    /// found again and editor links. Stored thumbnails are not counted. The commits are collected
+    /// as for `take_images_committed`.
+    pub fn take_numbers_committed(&mut self) -> bool {
+        self.collect_stopped_writes();
+        std::mem::take(&mut self.numbers_committed)
+    }
+
+    fn collect_stopped_writes(&mut self) {
+        self.stopped_writes
+            .retain(|write| match write.receipt.try_recv() {
                 Ok(()) => {
-                    committed = true;
+                    self.images_committed |= write.is_records;
+                    self.numbers_committed |= write.changes_numbers;
                     false
                 }
                 Err(TryRecvError::Empty) => true,
                 Err(TryRecvError::Disconnected) => false,
             });
-        committed
     }
 
     /// The caller polls the catalog first so that answered writes free their slots.
@@ -1498,6 +1541,7 @@ impl CatalogIndex {
         let mut fill_error = None;
         let collected = run.collect_writes();
         self.images_committed |= std::mem::take(&mut run.records_committed);
+        self.numbers_committed |= std::mem::take(&mut run.numbers_committed);
         if !collected {
             self.stop();
             return notices;
@@ -1682,6 +1726,7 @@ impl CatalogIndex {
                 }
                 changes
             };
+            let changes_numbers = changes.iter().any(changes_numbers);
             let result = catalog.write_with_receipt(changes).map(|receipt| {
                 for (number, files) in rereads {
                     let mark = ImportMark {
@@ -1707,6 +1752,7 @@ impl CatalogIndex {
                     receipt,
                     is_marks,
                     is_records,
+                    changes_numbers,
                     images,
                     _counted: counted,
                     following,
@@ -3743,6 +3789,79 @@ mod tests {
         assert!(fixture.image(&root, "new.jpg").is_some());
         assert!(fixture.index.take_images_committed());
         assert!(!fixture.index.take_images_committed());
+    }
+
+    #[test]
+    fn marks_and_links_are_reported_for_the_collections_numbers_and_not_as_images() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        fixture.register_root(&root);
+        fixture.index.set_profiles(editor_programs());
+        let image = Fixture::put(&root, "IMG_1.ARW");
+        let away = fixture.dir.join("away.ARW");
+        let mut scan = |what: &str, images: bool, numbers: bool| {
+            fixture.scan(&root, false);
+            let index = &mut fixture.index;
+            assert_eq!(index.take_images_committed(), images, "{what}: images");
+            assert_eq!(index.take_numbers_committed(), numbers, "{what}: numbers");
+            assert!(!index.take_numbers_committed(), "{what}: reported once");
+        };
+        scan("a new image", true, true);
+        scan("nothing new", false, false);
+        fs::rename(&image, &away).unwrap();
+        scan("marked Missing", false, true);
+        fs::rename(&away, &image).unwrap();
+        scan("found again", false, true);
+        Fixture::put(&root, "IMG_1.ARW.dop");
+        scan("an editor link", false, true);
+        scan("nothing new again", false, false);
+    }
+
+    #[test]
+    fn marks_in_flight_when_the_run_stops_are_reported_for_the_collections_numbers() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        let image = Fixture::put(&root, "gone.jpg");
+        fixture.scan(&root, false);
+        assert!(fixture.index.take_images_committed());
+        assert!(fixture.index.take_numbers_committed());
+        fs::remove_file(image).unwrap();
+        fixture.index.start(vec![root.clone()], false);
+        // Poll until the batch of marks is sent and its commit not yet collected.
+        until(|| {
+            fixture.poll();
+            fixture
+                .index
+                .run
+                .as_ref()
+                .is_some_and(|run| run.writes.iter().any(|write| write.is_marks))
+        });
+        fixture.index.stop();
+        assert!(fixture.index.run.is_none());
+        until(|| {
+            assert_eq!(fixture.catalog.poll(), []);
+            fixture.catalog.pending_writes() == 0
+        });
+        assert!(fixture.missing(&root, "gone.jpg"));
+        assert!(!fixture.index.take_images_committed());
+        assert!(fixture.index.take_numbers_committed());
+        assert!(!fixture.index.take_numbers_committed());
+    }
+
+    #[test]
+    fn a_thumbnail_only_commit_is_not_reported_for_the_collections_numbers() {
+        let mut fixture = Fixture::new();
+        let root = fixture.root("photos", "one");
+        Fixture::put_jpeg(&root, "old.jpg", 80);
+        fixture.seed_without_thumbnails(&root, &[("old.jpg", false, false)]);
+        fixture.fill_hook(vec![root.clone()], Arc::new(|_| {}));
+        let mut notices = Vec::new();
+        fixture.finish_fill(&mut notices);
+        assert!(
+            fixture.thumbnail(&root, "old.jpg").is_some(),
+            "the fill stored the thumbnail; notices: {notices:?}"
+        );
+        assert!(!fixture.index.take_numbers_committed());
     }
 
     #[test]

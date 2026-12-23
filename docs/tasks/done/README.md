@@ -669,3 +669,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T670](T670-smart-collection-numbers-measured.md) | The number of a smart collection, the images its tab shows, and its measurement on 500,000 images (ADR 0030 K10a1, K-Q213) |
 | [T671](T671-smart-collections-and-their-file.md) | The list of smart collections and its file beside the settings: names, identities, safe saving, and what a newer version wrote is kept (ADR 0030 K10a1) |
 | [T672](T672-the-collections-section-and-tab.md) | The library's section Collections and a collection's catalog tab, and what happens to open tabs when the collections are read again (ADR 0030 K10a1) |
+| [T673](T673-the-collections-numbers.md) | The number of images in each collection's row, counted one at a time behind the open tabs and only while the numbers are seen (ADR 0030 K10a1, K-Q186, K-Q216) |

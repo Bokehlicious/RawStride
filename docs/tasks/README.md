@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T673](T673-the-collections-numbers.md) | K10a1: the numbers of the collections | Open |
 
 ## Writing a task (owner and reviewer)
 

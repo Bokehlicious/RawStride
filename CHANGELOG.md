@@ -47,8 +47,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 #### Catalog
 
-- Collections: a section below Catalog in the library's Catalog mode, with your smart collections. A
-  click opens a tab with the images that match the collection's rules, and the tab follows the catalog.
+- Collections: a section below Catalog in the library's Catalog mode, with your smart collections
+  and the number of images in each. A click opens a tab with the images that match the collection's
+  rules, and the tab and the number follow the catalog.
   Collections cannot be made in RawStride yet, so the section is empty for now.
 
 #### Interface

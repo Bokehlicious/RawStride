@@ -23,6 +23,7 @@ mod catalog_thumbs;
 mod catalog_volume_move;
 mod catalog_volumes;
 pub mod clipping;
+mod collection_numbers;
 mod compare;
 mod deletes;
 mod deletes_text;
@@ -166,6 +167,7 @@ pub use catalog_volumes::{
     CatalogPlace, Nesting, PlaceRefusal, RootState, catalog_place, folder_on_letter, lies_under,
     moved_path, nesting, relative_path, root_state, volume_key,
 };
+pub use collection_numbers::{CollectionCount, CollectionNumbers, NextCount};
 pub use compare::{Compare, Layout, follow, open_indexes, sides};
 pub use deletes::{
     DeleteBatch, DeletePlan, DeleteResult, DeleteStep, image_partners, plan_delete,

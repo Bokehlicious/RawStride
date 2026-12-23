@@ -1,5 +1,5 @@
 //! Catalog searches run on one worker, with only the newest waiting query kept; value counts
-//! for catalog tabs are queued behind it.
+//! for catalog tabs are queued behind it, and the count of a smart collection behind everything.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -13,8 +13,10 @@ use rawstride_catalog::{CatalogError, HitDetails, HitKey, Query, Reader, Scope, 
 
 use crate::catalog_tab::{
     CatalogFiles, CatalogKind, CatalogSearch, catalog_files, month_capture_range,
+    smart_collection_number,
 };
 use crate::catalog_volumes::{RootState, root_state};
+use crate::collection_numbers::CollectionCount;
 use crate::filter::Filter;
 use crate::library::{Drive, read_drives};
 use crate::library_catalog::{
@@ -268,6 +270,12 @@ pub enum CatalogRequest {
         volume_key: String,
         folder: String,
     },
+    /// The number of a smart collection (ADR 0030 K-Q186), behind every other request.
+    /// `CollectionNumbers` has at most one sent at a time.
+    CollectionNumber {
+        path: PathBuf,
+        count: CollectionCount,
+    },
 }
 
 pub type DetailsResult = Result<Vec<(HitKey, Option<HitDetails>)>, CatalogError>;
@@ -304,6 +312,10 @@ pub enum CatalogAnswer {
         folder: String,
         result: Result<usize, CatalogError>,
     },
+    CollectionNumber {
+        number: u64,
+        result: Result<u64, CatalogError>,
+    },
 }
 
 #[derive(Debug)]
@@ -322,6 +334,7 @@ struct Pending {
     value_counts: VecDeque<WaitingCounts>,
     details: VecDeque<CatalogRequest>,
     library: Option<(PathBuf, u64)>,
+    collection: Option<(PathBuf, CollectionCount)>,
     closed: bool,
 }
 
@@ -332,7 +345,8 @@ struct Inbox {
 }
 
 impl Inbox {
-    /// The waiting query first, then details, follow queries, value counts and the library.
+    /// The waiting query first, then details, follow queries, value counts, the library and the
+    /// number of a collection.
     fn recv(&self) -> Option<CatalogRequest> {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let mut pending = self
@@ -344,6 +358,7 @@ impl Inbox {
                     && pending.value_counts.is_empty()
                     && pending.details.is_empty()
                     && pending.library.is_none()
+                    && pending.collection.is_none()
             })
             .unwrap_or_else(PoisonError::into_inner);
         if pending.closed {
@@ -371,6 +386,12 @@ impl Inbox {
                     .library
                     .take()
                     .map(|(path, number)| CatalogRequest::Library { path, number })
+            })
+            .or_else(|| {
+                pending
+                    .collection
+                    .take()
+                    .map(|(path, count)| CatalogRequest::CollectionNumber { path, count })
             })
     }
 }
@@ -460,6 +481,12 @@ fn run_request(request: CatalogRequest) -> CatalogAnswer {
             volume_key,
             folder,
         },
+        CatalogRequest::CollectionNumber { path, count } => CatalogAnswer::CollectionNumber {
+            number: count.number,
+            result: Reader::open(&path).and_then(|reader| {
+                smart_collection_number(&reader, &count.rules, &count.programs, count.show_exports)
+            }),
+        },
     }
 }
 
@@ -533,6 +560,9 @@ impl CatalogQueries {
                 }
             }
             CatalogRequest::Library { path, number } => pending.library = Some((path, number)),
+            CatalogRequest::CollectionNumber { path, count } => {
+                pending.collection = Some((path, count));
+            }
             CatalogRequest::ValueCounts {
                 field,
                 path,
@@ -580,6 +610,18 @@ impl CatalogQueries {
         pending.follows.len() != before
     }
 
+    /// Drops the waiting count of a collection. Returns whether one was waiting: it gets no
+    /// answer, while one already running still answers.
+    pub fn drop_waiting_collection(&self) -> bool {
+        self.inbox
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .collection
+            .take()
+            .is_some()
+    }
+
     pub fn try_recv(&self) -> Option<CatalogAnswer> {
         self.answers.try_recv().ok()
     }
@@ -597,6 +639,7 @@ impl Drop for CatalogQueries {
         pending.follows.clear();
         pending.value_counts.clear();
         pending.library = None;
+        pending.collection = None;
         self.inbox.changed.notify_one();
     }
 }
@@ -1677,6 +1720,134 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    fn collection_count(number: u64) -> CollectionCount {
+        use rawstride_core::rating_filter::{StarCondition, StarFilter};
+        use rawstride_core::smart_collection::{Match, Rule, RuleSet};
+
+        let rule = Rule::Rating(StarFilter::Stars(5), StarCondition::Exactly);
+        CollectionCount {
+            number,
+            rules: RuleSet::new(Match::None, vec![rule]).unwrap(),
+            programs: Vec::new(),
+            show_exports: false,
+        }
+    }
+
+    #[test]
+    fn a_collections_number_waits_behind_every_request_and_is_not_among_the_value_counts() {
+        let dir = TestDir::new();
+        let path = dir.catalog(vec![image("disk", "a.jpg"), image("disk", "b.jpg")]);
+        let (wake, woke) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (started, active) = mpsc::channel();
+        let (queries, thread) =
+            CatalogQueries::start_gated(Box::new(move || wake.send(()).unwrap()), gate, started);
+        queries.send(query(path.clone(), 1, 1));
+        active
+            .recv_timeout(TIMEOUT)
+            .expect("the first query starts");
+        // Sent before all the others.
+        queries.send(CatalogRequest::CollectionNumber {
+            path: path.clone(),
+            count: collection_count(7),
+        });
+        queries.send(CatalogRequest::Library {
+            path: path.clone(),
+            number: 2,
+        });
+        let values = || CatalogRequest::ValueCounts {
+            field: Field::City,
+            path: path.clone(),
+            kind: CatalogKind::AllPhotos,
+            number: 3,
+        };
+        queries.send(values());
+        queries.drop_waiting_counts();
+        queries.send(values());
+        queries.send(follow(path.clone(), 4, 4, CatalogKeys::default()));
+        queries.send(CatalogRequest::Details {
+            path: path.clone(),
+            tab: 5,
+            number: 5,
+            keys: Vec::new(),
+        });
+        queries.send(query(path.clone(), 6, 6));
+
+        let mut order = Vec::new();
+        for _ in 0..7 {
+            release.send(()).unwrap();
+            woke.recv_timeout(TIMEOUT)
+                .unwrap_or_else(|error| panic!("an answer after {order:?}: {error}"));
+            order.push(match queries.try_recv().unwrap() {
+                CatalogAnswer::Query(answer) if answer.follow => "follow",
+                CatalogAnswer::Query(_) => "query",
+                CatalogAnswer::Details { .. } => "details",
+                CatalogAnswer::ValueCounts { .. } => "values",
+                CatalogAnswer::Library { .. } => "library",
+                CatalogAnswer::CollectionNumber { number, result } => {
+                    assert_eq!((number, result.unwrap()), (7, 2));
+                    "collection"
+                }
+                other => panic!("unexpected answer: {other:?}"),
+            });
+        }
+        assert_eq!(
+            order,
+            [
+                "query",
+                "query",
+                "details",
+                "follow",
+                "values",
+                "library",
+                "collection"
+            ]
+        );
+        drop(queries);
+        drop(release);
+        join_worker(thread);
+    }
+
+    #[test]
+    fn a_dropped_collection_count_tells_whether_it_was_waiting() {
+        let dir = TestDir::new();
+        let path = dir.catalog(Vec::new());
+        let (wake, woke) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (started, active) = mpsc::channel();
+        let (queries, thread) =
+            CatalogQueries::start_gated(Box::new(move || wake.send(()).unwrap()), gate, started);
+        let send = |number| {
+            queries.send(CatalogRequest::CollectionNumber {
+                path: path.clone(),
+                count: collection_count(number),
+            });
+        };
+        assert!(!queries.drop_waiting_collection());
+        send(1);
+        active.recv_timeout(TIMEOUT).expect("the first count runs");
+        // The running one is not dropped and still answers.
+        assert!(!queries.drop_waiting_collection());
+        send(2);
+        assert!(queries.drop_waiting_collection());
+        assert!(!queries.drop_waiting_collection());
+        send(3);
+        for expected in [1, 3] {
+            release.send(()).unwrap();
+            woke.recv_timeout(TIMEOUT)
+                .unwrap_or_else(|error| panic!("the answer to count {expected}: {error}"));
+            let answer = queries.try_recv();
+            assert!(
+                matches!(answer, Some(CatalogAnswer::CollectionNumber { number, result: Ok(0) })
+                    if number == expected),
+                "{answer:?}"
+            );
+        }
+        drop(queries);
+        drop(release);
+        join_worker(thread);
     }
 
     #[test]

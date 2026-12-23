@@ -12,7 +12,7 @@ use crate::catalog_volumes::{RootState, folder_on_letter, lies_under, moved_path
 use crate::library::{Drive, DriveKind, folder_key};
 use crate::library_text::{
     CatalogRowText, catalog_folder_row_text, catalog_library_disk_name, catalog_row_text,
-    collection_row_text,
+    collection_number_row_text, collection_row_text,
 };
 use crate::smart_collections::{CollectionId, SmartCollection};
 
@@ -65,6 +65,17 @@ pub struct CollectionRow {
 impl CollectionRow {
     pub fn selected(&self, kind: Option<&CatalogKind>) -> bool {
         matches!(kind, Some(CatalogKind::Collection { id, .. }) if *id == self.id)
+    }
+
+    /// Shows the number of images, or the name alone while it is not known. A collection that
+    /// cannot be opened has none.
+    pub fn show_number(&mut self, images: Option<u64>) {
+        if let Some(CatalogKind::Collection { name, .. }) = &self.kind {
+            self.text = match images {
+                Some(images) => collection_number_row_text(name, images),
+                None => collection_row_text(name, true),
+            };
+        }
     }
 }
 

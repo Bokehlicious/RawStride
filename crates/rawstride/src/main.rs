@@ -157,7 +157,7 @@ use rawstride::{
     errors_heading_text, import_done_text, import_route_text, importing_text, pending_write_text,
     pending_writes, tasks_text,
 };
-use rawstride::{CollectionId, SmartCollections};
+use rawstride::{CollectionId, CollectionNumbers, NextCount, SmartCollections};
 use rawstride::{
     Compare, Layout, compare_side_text, follow, offline_side_text, open_indexes, sides,
 };
@@ -355,6 +355,9 @@ const CATALOG_VALUES_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// A catalog tab's follow query goes no sooner than this after the tab's previous answer
 /// (ADR 0030 K-Q152, T609).
 const FOLLOW_INTERVAL: Duration = Duration::from_secs(2);
+/// While catalog writes keep coming, the collections are counted again no sooner than this after
+/// the last number came (ADR 0030 K-Q186, K-Q213).
+const COLLECTION_COUNT_INTERVAL: Duration = Duration::from_secs(5);
 /// How long an import with "Eject" waits for the watches on the card's drive to end before it
 /// starts anyway (ADR 0026 §3.2, T248); the window is blocked meanwhile, once per import.
 const EJECT_WATCH_WAIT: Duration = Duration::from_secs(2);
@@ -3440,6 +3443,10 @@ struct Loupe {
     /// The collections were read again and their open tabs have not taken it yet
     /// (`follow_collections`).
     collections_follow_due: bool,
+    /// The collections' numbers and which is counted next (ADR 0030 K-Q186).
+    collection_numbers: CollectionNumbers,
+    /// `COLLECTION_COUNT_INTERVAL`; a field so the tests can set 0.
+    collection_count_interval: Duration,
     catalog_query_dirty: HashSet<u64>,
     catalog_query_queue: VecDeque<(QueryRequest, SortOrder)>,
     /// The query on the worker: its tab, number, order and whether it is a follow query (T609).
@@ -4596,6 +4603,7 @@ impl Loupe {
             self.map_tiles_failed = false;
         }
         self.settings = chosen.clone();
+        self.follow_collection_settings();
         self.pending_options = Some(chosen.edit_options());
         self.send_pending_options();
         let saved = match &self.settings_path {
@@ -5239,8 +5247,15 @@ impl Loupe {
         {
             ui.label(line);
         }
+        // The file is renamed, which fails while the worker counts a collection in it.
         let start = self.catalog.can_start_new()
-            && ui.button(catalog_text(CatalogText::StartNew)).clicked();
+            && ui
+                .add_enabled(
+                    !self.collection_numbers.count_unanswered(),
+                    egui::Button::new(catalog_text(CatalogText::StartNew)),
+                )
+                .on_disabled_hover_text(catalog_being_updated_text())
+                .clicked();
         if let Some(line) = &self.settings_catalog_recovery {
             ui.label(line);
         }
@@ -5753,6 +5768,7 @@ impl Loupe {
         } = moved;
         self.catalog_index.forget_root(&volume_key, &from);
         self.catalog_places = None;
+        self.collection_numbers.catalog_changed();
         self.library_catalog
             .catalog_folder_moved(&volume_key, &from, &place.path);
         self.tabs
@@ -6033,6 +6049,7 @@ impl Loupe {
             self.catalog_index.forget_root(&volume_key, path);
         }
         self.catalog_places = None;
+        self.collection_numbers.catalog_changed();
         self.library_catalog
             .catalog_volume_moved(&volume_key, &place.volume_key);
         let name = new_volume_name(&place);
@@ -6453,6 +6470,7 @@ impl Loupe {
         }
         let mut refresh = false;
         let mut images_changed = false;
+        let mut missing_changed = false;
         let mut open_last_import = false;
         for (number, result) in writes.batches {
             if let Some((new, change)) = self.folder_catalog.remove(&number) {
@@ -6570,6 +6588,9 @@ impl Loupe {
             images_changed |= result
                 .as_ref()
                 .is_ok_and(|report| report.upserted > 0 || report.removed > 0);
+            missing_changed |= result
+                .as_ref()
+                .is_ok_and(|report| report.missing_changed > 0);
         }
         if self.index_after_folder_changes && self.folder_catalog.is_empty() {
             self.index_after_folder_changes = false;
@@ -6583,6 +6604,10 @@ impl Loupe {
         images_changed |= self.catalog_index.take_images_committed();
         if images_changed {
             self.catalog_images_changed();
+        }
+        // The collections' numbers follow more than the tabs do (K-Q155, K-Q215).
+        if self.catalog_index.take_numbers_committed() || images_changed || missing_changed {
+            self.collection_numbers.catalog_changed();
         }
         // A late result never switches the set: not while Last Import is open only in the hidden
         // Folders set, which `open_catalog_kind_on` would show once the switch is free (T622
@@ -7179,6 +7204,14 @@ impl Loupe {
                 })
                 .map_err(|error| collections_error_text(self.collections_path.as_deref(), &error)),
         );
+        if let Some(Ok(read)) = &self.collections {
+            self.collection_numbers
+                .set_collections(read.rows.iter().filter_map(|row| match &row.kind {
+                    Some(CatalogKind::Collection { id, rules, .. }) => Some((*id, rules)),
+                    _ => None,
+                }));
+        }
+        self.show_collection_numbers();
         self.collections_follow_due = true;
         self.follow_collections();
     }
@@ -7189,6 +7222,77 @@ impl Loupe {
             read.list.close();
         }
         self.collections_follow_due = false;
+        // The waiting count would open the file again, and gets no answer once it is dropped.
+        if let Ok(queries) = &self.catalog_queries
+            && queries.drop_waiting_collection()
+        {
+            self.collection_numbers.dropped();
+        }
+        self.collection_numbers.close();
+    }
+
+    /// Writes the numbers as known now into the collections' rows.
+    fn show_collection_numbers(&mut self) {
+        if let Some(Ok(read)) = &mut self.collections {
+            for row in &mut read.rows {
+                row.show_number(self.collection_numbers.number(row.id));
+            }
+        }
+    }
+
+    /// Takes the numbers away when the saved editor profiles or Show Exports as Own Images are
+    /// others than those they were counted with.
+    fn follow_collection_settings(&mut self) {
+        if self.collection_numbers.set_settings(
+            &self.settings.external_programs,
+            self.settings.shell.exports_as_images,
+        ) {
+            self.show_collection_numbers();
+        }
+    }
+
+    /// Whether this frame draws the rows of the section Collections (ADR 0030 K-Q216).
+    fn collection_numbers_seen(&self) -> bool {
+        let shell = &self.settings.shell;
+        self.catalog.state() == &CatalogState::Open
+            && self.tabs.mode() == LibraryMode::Catalog
+            && shell.library_collections == ColumnState::Open
+            && shell.left_column == ColumnState::Open
+            && !shell.columns_hidden
+            && !self.in_preview()
+    }
+
+    /// Sends the next count of a collection's images, one at a time and only while the numbers are
+    /// seen; the worker takes it behind everything else. The answer wakes the window, so a frame
+    /// is asked for only when a count is due later: after a round's pause or a failure's.
+    fn send_collection_numbers(&mut self, ctx: &egui::Context) {
+        self.follow_collection_settings();
+        if !self.collection_numbers_seen() {
+            return;
+        }
+        let (Ok(queries), Some(path)) = (&self.catalog_queries, self.catalog.path()) else {
+            return;
+        };
+        match self
+            .collection_numbers
+            .next(Instant::now(), self.collection_count_interval)
+        {
+            NextCount::Nothing => {}
+            NextCount::After(wait) => ctx.request_repaint_after(wait),
+            NextCount::Send(count) => queries.send(CatalogRequest::CollectionNumber {
+                path: path.to_owned(),
+                count,
+            }),
+        }
+    }
+
+    /// The answer to a count, also one from before the catalog was off. A failed count is tried
+    /// again by itself and is no error of the user's to see.
+    fn apply_collection_number(&mut self, number: u64, result: Result<u64, CatalogError>) {
+        self.follow_collection_settings();
+        self.collection_numbers
+            .answer(number, result.ok(), Instant::now());
+        self.show_collection_numbers();
     }
 
     /// Gives the collections' open tabs, in both sets, their names and rules as last read; the tab
@@ -8298,6 +8402,9 @@ impl Loupe {
                     result,
                 } => {
                     self.remove_folder_counted(volume_key, folder, result);
+                }
+                CatalogAnswer::CollectionNumber { number, result } => {
+                    self.apply_collection_number(number, result);
                 }
                 CatalogAnswer::Library { number, result } => {
                     if number == self.library_catalog_number
@@ -15804,6 +15911,7 @@ impl Loupe {
         let shell = &mut self.settings.shell;
         shell.exports_as_images = !shell.exports_as_images;
         self.exports_stale = true;
+        self.follow_collection_settings();
     }
 
     /// View ▸ Show Exports on Thumbnails (ADR 0030 §5.9, K-Q141, T571).
@@ -31039,6 +31147,7 @@ impl eframe::App for Loupe {
         self.send_catalog_queries(&ctx);
         self.send_catalog_follow(&ctx);
         self.send_catalog_details(&ctx);
+        self.send_collection_numbers(&ctx);
         self.repaint_for_held_answers(&ctx);
         // Apply Template's list is read again at the next opening of the menu (T303).
         if !egui::Popup::is_any_open(&ctx) {
@@ -31634,6 +31743,8 @@ fn prepare_loupe(
             collections_path,
             collections: None,
             collections_follow_due: false,
+            collection_numbers: CollectionNumbers::default(),
+            collection_count_interval: COLLECTION_COUNT_INTERVAL,
             catalog_query_dirty: HashSet::new(),
             catalog_query_queue: VecDeque::new(),
             catalog_query_running: None,
@@ -68304,6 +68415,768 @@ mod tests {
                             assert!(search.names().is_empty());
                             search.wait_for_answer("the new rules' images");
                             assert_eq!(search.names(), ["cedar.jpg"]);
+                        }
+
+                        /// T673: the numbers of the collections (ADR 0030 K-Q186, K-Q215, K-Q216).
+                        mod numbers {
+                            use super::*;
+                            use crate::{CatalogText, NextCount, VolumeCache, catalog_text};
+                            use rawstride::{
+                                CatalogAnswer, CatalogPlace, catalog_being_updated_text,
+                                catalog_place,
+                            };
+                            use rawstride_catalog::CatalogError;
+
+                            /// A disk that is not connected.
+                            const OFFLINE: &str = "NTFS:0673-0001";
+
+                            impl SearchWindow {
+                                /// In the mode Catalog, each collection counted.
+                                fn with_numbers(
+                                    name: &str,
+                                    collections: &[(&str, RuleSet)],
+                                ) -> Option<Self> {
+                                    let mut search = Self::with_collections(name, collections)?;
+                                    search.show_catalog_mode();
+                                    search.settle_numbers();
+                                    Some(search)
+                                }
+
+                                /// The end of a frame, as far as the numbers go; whether a count is now
+                                /// on its way.
+                                fn sends_count(&mut self) -> bool {
+                                    let Window { ctx, loupe, .. } = &mut self.window;
+                                    loupe.send_collection_numbers(ctx);
+                                    loupe.collection_numbers.count_unanswered()
+                                }
+
+                                /// Counts until nothing is due, without the pause between two rounds.
+                                fn settle_numbers(&mut self) {
+                                    self.window.loupe.collection_count_interval = Duration::ZERO;
+                                    until_named("the collections' numbers", || {
+                                        self.window.loupe.poll_catalog_queries();
+                                        !self.sends_count()
+                                    });
+                                }
+
+                                /// The rows as drawn: each of `rows` is there, word for word.
+                                #[track_caller]
+                                fn assert_rows(&mut self, rows: &[&str]) {
+                                    let shapes = self.library_shapes();
+                                    for row in rows {
+                                        assert!(
+                                            visible_menu_label(&shapes, row).is_some(),
+                                            "no row {row}; the rows are {:?}",
+                                            self.row_texts()
+                                        );
+                                    }
+                                }
+
+                                fn row_texts(&self) -> Vec<String> {
+                                    let Some(Ok(read)) = &self.window.loupe.collections else {
+                                        return Vec::new();
+                                    };
+                                    read.rows.iter().map(|row| row.text.clone()).collect()
+                                }
+
+                                /// Gives image `index` the stars.
+                                fn rate(&mut self, index: usize, stars: i8) {
+                                    let mut record = self.record(index);
+                                    record.stars = Some(stars);
+                                    self.write_changes(vec![Change::Upsert(record)]);
+                                }
+
+                                /// When the end of a frame asks for the next frame; `Duration::MAX` for
+                                /// none. In a context of its own, which nothing else wakes.
+                                fn next_frame(&mut self) -> Duration {
+                                    let ctx = egui::Context::default();
+                                    let delay = |end: &mut dyn FnMut(&egui::Context)| {
+                                        let mut output = ctx
+                                            .run_ui(egui::RawInput::default(), |ui| end(ui.ctx()));
+                                        output.textures_delta.clear();
+                                        output.viewport_output[&egui::ViewportId::ROOT]
+                                            .repaint_delay
+                                    };
+                                    until_named("a frame that asks for no other", || {
+                                        delay(&mut |_| {}) == Duration::MAX
+                                    });
+                                    delay(&mut |ctx| self.window.loupe.send_collection_numbers(ctx))
+                                }
+
+                                /// Sends the next count and waits until its answer has been left, not
+                                /// taken: the worker has then closed the file.
+                                fn leave_count(&mut self) {
+                                    self.settle_worker();
+                                    let left = Arc::new(AtomicUsize::new(0));
+                                    let queries = CatalogQueries::start(Box::new({
+                                        let left = left.clone();
+                                        move || {
+                                            left.fetch_add(1, Relaxed);
+                                        }
+                                    }));
+                                    self.window.loupe.catalog_queries = Ok(queries.unwrap());
+                                    assert!(self.sends_count(), "a count is due");
+                                    until_named("the count's answer to be left", || {
+                                        left.load(Relaxed) == 1
+                                    });
+                                }
+
+                                fn photos(&self) -> CatalogPlace {
+                                    catalog_place(&self.window.dir.0.join("Photos")).unwrap()
+                                }
+                            }
+
+                            fn in_folder(volume_key: &str, folder: &str) -> RuleSet {
+                                let rule = Rule::Folder {
+                                    volume_key: volume_key.into(),
+                                    folder: folder.into(),
+                                };
+                                RuleSet::new(Match::All, vec![rule]).unwrap()
+                            }
+
+                            /// A thumbnail can still be read in the folder.
+                            fn rename(from: &Path, to: &Path) {
+                                until_named("the folder to be renamed", || {
+                                    std::fs::rename(from, to).is_ok()
+                                });
+                            }
+
+                            /// An original with an export that a confirmed link hides under it, both with
+                            /// 5 stars.
+                            fn linked_pair(search: &SearchWindow) -> Vec<Change> {
+                                let record = |name: &str| ImageRecord {
+                                    volume_key: OFFLINE.into(),
+                                    folder: "Trip".into(),
+                                    file_name: name.into(),
+                                    stars: Some(5),
+                                    ..search.record(0)
+                                };
+                                let [original, export] =
+                                    [record("IMG_1.ARW"), record("IMG_1_DxO.jpg")];
+                                let links =
+                                    store_edit_link(&original, None, Some((&export.file_name, 20)));
+                                let preserved = Change::SetPreservedName {
+                                    volume_key: export.volume_key.clone(),
+                                    folder: export.folder.clone(),
+                                    file_name: export.file_name.clone(),
+                                    name: original.file_name.clone(),
+                                };
+                                vec![
+                                    Change::Upsert(original),
+                                    Change::Upsert(export),
+                                    preserved,
+                                    links,
+                                ]
+                            }
+
+                            // ---------- the rows ----------
+
+                            #[test]
+                            fn a_row_has_the_number_of_images_that_a_newly_opened_tab_shows() {
+                                let Some(mut search) = SearchWindow::with_collections(
+                                    "numbers-rows",
+                                    &[("Best", any(&[5])), ("Two", any(&[2]))],
+                                ) else {
+                                    return;
+                                };
+                                enable_edit_profile(&mut search);
+                                let mut changes = linked_pair(&search);
+                                let record = search.record(2);
+                                changes.extend((0..1232).map(|index| {
+                                    Change::Upsert(ImageRecord {
+                                        volume_key: OFFLINE.into(),
+                                        file_name: format!("row-{index:04}.jpg"),
+                                        ..record.clone()
+                                    })
+                                }));
+                                search.write_changes(changes);
+                                search.show_catalog_mode();
+                                // Not counted yet: the names alone.
+                                search.assert_rows(&["Best", "Two"]);
+                                search.settle_numbers();
+                                search.assert_rows(&["Best (1,234)", "Two (0)"]);
+
+                                let Some(Ok(read)) = &search.window.loupe.collections else {
+                                    panic!("the collections are not read");
+                                };
+                                let kind = read.rows[0].kind.clone().unwrap();
+                                search.open_kind(kind);
+                                search.window.loupe.follow_hidden_exports();
+                                assert_eq!(search.tab().files.len(), 1235);
+                                assert_eq!(search.tab().visible.len(), 1234);
+                                // The tab's title has no number.
+                                assert_eq!(search.title(), "Best");
+                            }
+
+                            #[test]
+                            fn a_collection_that_cannot_be_opened_is_not_counted() {
+                                let Some(mut search) = SearchWindow::with_collections(
+                                    "numbers-future",
+                                    &[("Later", any(&[1])), ("Now", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                let file = search.collections_file();
+                                let text = std::fs::read_to_string(&file).unwrap();
+                                std::fs::write(&file, text.replacen("\"any\"", "\"future\"", 1))
+                                    .unwrap();
+                                search.lose_catalog();
+                                search.open_again(Again::Settings);
+                                search.show_catalog_mode();
+                                let loupe = &mut search.window.loupe;
+                                let NextCount::Send(count) = loupe
+                                    .collection_numbers
+                                    .next(Instant::now(), Duration::ZERO)
+                                else {
+                                    panic!("a count is due");
+                                };
+                                assert_eq!(count.rules, any(&[5]));
+                                loupe.apply_collection_number(count.number, Ok(1));
+                                assert!(!search.sends_count(), "no second collection to count");
+                                search.assert_rows(&["Later (cannot be opened)", "Now (1)"]);
+                            }
+
+                            #[test]
+                            fn a_failed_count_shows_no_number_and_holds_up_no_other() {
+                                let Some(mut search) = SearchWindow::with_numbers(
+                                    "numbers-failed",
+                                    &[("Best", any(&[5])), ("Some", any(&[1, 3]))],
+                                ) else {
+                                    return;
+                                };
+                                search.assert_rows(&["Best (1)", "Some (2)"]);
+                                search.rate(0, 5);
+                                assert!(search.sends_count());
+                                let mut answered = None;
+                                until_named("the answer to the first count", || {
+                                    // The library's answer can come before it.
+                                    let queries = search.window.loupe.catalog_queries.as_ref();
+                                    if let Some(CatalogAnswer::CollectionNumber {
+                                        number, ..
+                                    }) = queries.unwrap().try_recv()
+                                    {
+                                        answered = Some(number);
+                                    }
+                                    answered.is_some()
+                                });
+                                let number = answered.unwrap();
+                                let loupe = &mut search.window.loupe;
+                                loupe.apply_collection_number(number, Err(CatalogError::Closed));
+                                assert_eq!(loupe.tasks.errors().count(), 0);
+                                search.assert_rows(&["Best", "Some (2)"]);
+                                search.settle_numbers();
+                                search.assert_rows(&["Best", "Some (1)"]);
+                                // The failed one is tried again later, in a frame asked for then.
+                                let wait = search.next_frame();
+                                assert!(
+                                    !wait.is_zero() && wait <= Duration::from_secs(5),
+                                    "{wait:?}"
+                                );
+                            }
+
+                            // ---------- what counts them again ----------
+
+                            #[test]
+                            fn each_kind_of_write_gives_a_new_number() {
+                                let Some(mut search) = SearchWindow::with_collections(
+                                    "numbers-writes",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                enable_edit_profile(&mut search);
+                                search.show_catalog_mode();
+                                search.settle_numbers();
+                                search.assert_rows(&["Best (1)"]);
+                                let cedar = search.record(2);
+                                let missing = |missing| Change::SetMissing {
+                                    volume_key: cedar.volume_key.clone(),
+                                    folder: cedar.folder.clone(),
+                                    file_name: cedar.file_name.clone(),
+                                    missing,
+                                };
+                                let mut pair = linked_pair(&search);
+                                // Only the index writes links (`the_marks_of_the_index…`).
+                                assert!(matches!(pair.pop(), Some(Change::SetLinks { .. })));
+                                for (what, changes, row) in [
+                                    ("marked Missing", vec![missing(true)], "Best (0)"),
+                                    ("found again", vec![missing(false)], "Best (1)"),
+                                    ("added", pair, "Best (3)"),
+                                    (
+                                        "a folder removed",
+                                        vec![Change::RemoveFolder {
+                                            volume_key: OFFLINE.into(),
+                                            path: "Trip".into(),
+                                        }],
+                                        "Best (1)",
+                                    ),
+                                    (
+                                        "removed",
+                                        vec![Change::Remove {
+                                            volume_key: cedar.volume_key.clone(),
+                                            folder: cedar.folder.clone(),
+                                            file_name: cedar.file_name.clone(),
+                                        }],
+                                        "Best (0)",
+                                    ),
+                                    (
+                                        "added again",
+                                        vec![Change::Upsert(cedar.clone())],
+                                        "Best (1)",
+                                    ),
+                                ] {
+                                    let old = search.row_texts();
+                                    search.write_changes(changes);
+                                    assert_eq!(search.row_texts(), old, "{what}: until the answer");
+                                    search.settle_numbers();
+                                    assert_eq!(search.row_texts(), [row], "{what}");
+                                }
+                                search.rate(1, 5);
+                                search.settle_numbers();
+                                search.assert_rows(&["Best (2)"]);
+                            }
+
+                            #[test]
+                            fn a_seen_disk_and_a_stored_thumbnail_send_no_count() {
+                                let Some(mut search) = SearchWindow::with_numbers(
+                                    "numbers-unchanged",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                let loupe = &mut search.window.loupe;
+                                assert!(loupe.catalog.see_volumes(&crate::read_drives()).is_some());
+                                search.window.finish();
+                                assert!(!search.sends_count());
+                                let cedar = search.record(2);
+                                search.write_changes(vec![Change::SetThumbnail {
+                                    volume_key: cedar.volume_key,
+                                    folder: cedar.folder,
+                                    file_name: cedar.file_name,
+                                    size: cedar.size,
+                                    mtime: cedar.mtime_ns,
+                                    orientation: None,
+                                    jpeg: None,
+                                }]);
+                                assert!(!search.sends_count());
+                                search.assert_rows(&["Best (1)"]);
+                            }
+
+                            #[test]
+                            fn the_marks_of_the_index_and_of_the_window_give_new_numbers() {
+                                let Some(mut search) = SearchWindow::with_numbers(
+                                    "numbers-marks",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                enable_edit_profile(&mut search);
+                                let loupe = &mut search.window.loupe;
+                                loupe
+                                    .catalog_index
+                                    .set_profiles(loupe.settings.external_programs.clone());
+                                let cedar = search.paths[2].clone();
+                                let away = search.window.dir.0.join("cedar-away.jpg");
+                                // The first update stores what the images lack, the thumbnails among it.
+                                search.command(Command::UpdateCatalog);
+                                search.window.finish();
+                                search.settle_numbers();
+                                search.command(Command::UpdateCatalog);
+                                search.window.finish();
+                                assert!(!search.sends_count(), "an update without a change");
+
+                                // An edit file beside an image: a link, and no image added or changed.
+                                std::fs::write(cedar.with_file_name("cedar.jpg.dop"), b"edit")
+                                    .unwrap();
+                                search.command(Command::UpdateCatalog);
+                                search.window.finish();
+                                assert!(search.sends_count(), "a link from the index");
+                                search.settle_numbers();
+
+                                for (from, to, row) in
+                                    [(&cedar, &away, "Best (0)"), (&away, &cedar, "Best (1)")]
+                                {
+                                    rename(from, to);
+                                    search.command(Command::UpdateCatalog);
+                                    search.window.finish();
+                                    search.settle_numbers();
+                                    assert_eq!(search.row_texts(), [row], "marked by the index");
+                                }
+
+                                let Some(Ok(read)) = &search.window.loupe.collections else {
+                                    panic!("the collections are not read");
+                                };
+                                let kind = read.rows[0].kind.clone().unwrap();
+                                search.window.loupe.open_catalog_kind(kind);
+                                search.wait_for_answer("the collection's images");
+                                rename(&cedar, &away);
+                                let loupe = &mut search.window.loupe;
+                                assert_eq!(
+                                    loupe.mark_missing(&cedar, &mut VolumeCache::new()),
+                                    Some(true)
+                                );
+                                search.window.finish();
+                                search.settle_numbers();
+                                assert_eq!(
+                                    search.row_texts(),
+                                    ["Best (0)"],
+                                    "marked by the window"
+                                );
+                                rename(&away, &cedar);
+                                search.window.loupe.clear_missing(&cedar, &cedar);
+                                search.window.finish();
+                                search.settle_numbers();
+                                assert_eq!(
+                                    search.row_texts(),
+                                    ["Best (1)"],
+                                    "cleared by the window"
+                                );
+                            }
+
+                            /// The collection finds the images only at the folder's new place. Its count is
+                            /// sent in the frame that knows the move is done, before the check of the new
+                            /// place that the move starts can have written anything.
+                            #[test]
+                            fn a_folder_located_or_followed_and_a_volume_moved_give_new_numbers() {
+                                #[derive(Clone, Copy, Debug, PartialEq)]
+                                enum Way {
+                                    Locate,
+                                    Follow,
+                                    Volume,
+                                }
+                                for way in [Way::Locate, Way::Follow, Way::Volume] {
+                                    let Some(search) =
+                                        SearchWindow::new(&format!("numbers-{way:?}"))
+                                    else {
+                                        return;
+                                    };
+                                    let old = search.window.dir.0.join("Photos");
+                                    let new = search.window.dir.0.join("Moved");
+                                    let place = search.photos();
+                                    let folder = if way == Way::Volume {
+                                        place.path.clone()
+                                    } else {
+                                        format!(
+                                            "{}Moved",
+                                            place.path.strip_suffix("Photos").unwrap()
+                                        )
+                                    };
+                                    let rules = in_folder(&place.volume_key, &folder);
+                                    let mut search = search.fill_collections(&[("There", rules)]);
+                                    if way == Way::Volume {
+                                        search.write_changes(vec![Change::MoveVolume {
+                                            from: place.volume_key.clone(),
+                                            to: OFFLINE.into(),
+                                            label: Some("Test disk".into()),
+                                            letter: Some(place.letter),
+                                        }]);
+                                        search.window.loupe.catalog_places = None;
+                                    } else {
+                                        rename(&old, &new);
+                                    }
+                                    search.show_catalog_mode();
+                                    search.settle_numbers();
+                                    search.assert_rows(&["There (0)"]);
+
+                                    let loupe = &mut search.window.loupe;
+                                    match way {
+                                        Way::Locate => {
+                                            loupe.locate_catalog_folder_at(
+                                                &place.volume_key,
+                                                &place.path,
+                                                &new,
+                                            );
+                                            assert!(
+                                                loupe.locate_check.is_some(),
+                                                "{:?}",
+                                                loupe.message
+                                            );
+                                            until_named("the folder to be located", || {
+                                                loupe.poll_catalog();
+                                                loupe.poll_locate_folder();
+                                                loupe.locate_check.is_none()
+                                                    && loupe.locate_pending.is_none()
+                                            });
+                                        }
+                                        Way::Follow => {
+                                            loupe.follow_folder_in_catalog(&old, &new);
+                                            assert!(!loupe.folder_catalog.is_empty());
+                                            until_named("the folder to be followed", || {
+                                                loupe.poll_catalog();
+                                                loupe.folder_catalog.is_empty()
+                                            });
+                                        }
+                                        Way::Volume => {
+                                            loupe.move_catalog_volume_to(OFFLINE, &old);
+                                            until_named("the disk to be checked", || {
+                                                loupe.poll_move_volume();
+                                                loupe.move_volume_check.is_none()
+                                            });
+                                            loupe.confirm_move_volume();
+                                            assert!(
+                                                loupe.move_volume_pending.is_some(),
+                                                "{:?}",
+                                                loupe.message
+                                            );
+                                            until_named("the volume to be moved", || {
+                                                loupe.poll_catalog();
+                                                loupe.move_volume_pending.is_none()
+                                            });
+                                        }
+                                    }
+                                    assert!(search.sends_count(), "{way:?}");
+                                    search.window.finish();
+                                    search.settle_numbers();
+                                    assert_eq!(search.row_texts(), ["There (3)"], "{way:?}");
+                                }
+                            }
+
+                            #[test]
+                            fn other_profiles_or_exports_take_the_number_away_at_once() {
+                                let Some(mut search) = SearchWindow::with_collections(
+                                    "numbers-settings",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                let settings = search.window.dir.0.join("numbers-settings.txt");
+                                search.window.loupe.settings_path = Some(settings);
+                                enable_edit_profile(&mut search);
+                                let changes = linked_pair(&search);
+                                search.write_changes(changes);
+                                search.show_catalog_mode();
+                                search.settle_numbers();
+                                search.assert_rows(&["Best (2)"]);
+
+                                // Show Exports as Own Images, on and off.
+                                for row in ["Best (3)", "Best (2)"] {
+                                    search.window.loupe.toggle_exports_as_images();
+                                    search.assert_rows(&["Best"]);
+                                    search.settle_numbers();
+                                    search.assert_rows(&[row]);
+                                }
+                                // OK in Settings without such a change.
+                                let mut chosen = search.window.loupe.settings.clone();
+                                chosen.create_iim = !chosen.create_iim;
+                                search.window.loupe.save_settings_window(chosen.clone());
+                                search.assert_rows(&["Best (2)"]);
+                                assert!(!search.sends_count());
+                                // And with the editor's profile gone, while a count is on its way.
+                                search.rate(0, 5);
+                                assert!(search.sends_count());
+                                chosen.external_programs.clear();
+                                search.window.loupe.save_settings_window(chosen);
+                                search.assert_rows(&["Best"]);
+                                until_named("the answer with the old profiles", || {
+                                    search.window.loupe.poll_catalog_queries();
+                                    !search.window.loupe.collection_numbers.count_unanswered()
+                                });
+                                search.assert_rows(&["Best"]);
+                                search.settle_numbers();
+                                search.assert_rows(&["Best (4)"]);
+                            }
+
+                            // ---------- when they are counted ----------
+
+                            #[test]
+                            fn nothing_is_counted_while_the_numbers_are_not_seen() {
+                                let Some(mut search) = SearchWindow::with_numbers(
+                                    "numbers-unseen",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                let mut images = 1;
+                                for hidden in ["mode", "section", "column", "columns", "preview"] {
+                                    let set = |search: &mut SearchWindow, seen: bool| {
+                                        let column = if seen {
+                                            ColumnState::Open
+                                        } else {
+                                            ColumnState::Collapsed
+                                        };
+                                        let loupe = &mut search.window.loupe;
+                                        match hidden {
+                                            "mode" if seen => search.show_catalog_mode(),
+                                            "mode" => loupe.show_library_mode(LibraryMode::Folders),
+                                            "section" => {
+                                                loupe.settings.shell.library_collections = column;
+                                            }
+                                            "column" => loupe.settings.shell.left_column = column,
+                                            "columns" => {
+                                                loupe.settings.shell.columns_hidden = !seen
+                                            }
+                                            _ => {
+                                                let mode = if seen {
+                                                    ViewMode::Grid
+                                                } else {
+                                                    ViewMode::Loupe
+                                                };
+                                                loupe.switch_mode(mode);
+                                                assert_eq!(loupe.in_preview(), !seen);
+                                            }
+                                        }
+                                    };
+                                    let old = format!("Best ({images})");
+                                    images = 3 - images;
+                                    set(&mut search, false);
+                                    search.rate(1, if images == 2 { 5 } else { 3 });
+                                    assert!(!search.sends_count(), "{hidden}");
+                                    assert_eq!(search.next_frame(), Duration::MAX, "{hidden}");
+                                    set(&mut search, true);
+                                    // The old number until the new one comes.
+                                    search.assert_rows(&[&old]);
+                                    assert!(search.sends_count(), "{hidden}");
+                                    search.settle_numbers();
+                                    search.assert_rows(&[&format!("Best ({images})")]);
+                                }
+                            }
+
+                            #[test]
+                            fn a_write_soon_after_the_last_number_waits_and_a_frame_is_asked_for() {
+                                let Some(mut search) = SearchWindow::with_numbers(
+                                    "numbers-pace",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                // Nothing is due, so no frame is asked for.
+                                assert_eq!(search.next_frame(), Duration::MAX);
+                                // Longer than the test can take.
+                                let interval = Duration::from_secs(3600);
+                                search.window.loupe.collection_count_interval = interval;
+                                search.rate(1, 5);
+                                assert!(!search.sends_count());
+                                let wait = search.next_frame();
+                                assert!(!wait.is_zero() && wait <= interval, "{wait:?}");
+                                search.assert_rows(&["Best (1)"]);
+                                search.settle_numbers();
+                                search.assert_rows(&["Best (2)"]);
+                            }
+
+                            // ---------- letting go of the catalog ----------
+
+                            #[test]
+                            fn an_answer_from_before_the_catalog_was_off_is_not_shown() {
+                                for again in EACH_WAY {
+                                    let Some(mut search) = SearchWindow::with_collections(
+                                        &format!("numbers-late-{again:?}"),
+                                        &[("Best", any(&[1, 3]))],
+                                    ) else {
+                                        return;
+                                    };
+                                    let images = search.starred_images();
+                                    search.show_catalog_mode();
+                                    search.leave_count();
+                                    search.lose_catalog_now();
+                                    search.change_collection("Best", "Best", any(&[5]));
+                                    search.open_again(again);
+                                    if again == Again::StartNew {
+                                        search.write_images(&images);
+                                    }
+                                    // The next count waits for the old answer.
+                                    assert!(search.sends_count(), "{again:?}: the old one");
+                                    search.assert_rows(&["Best"]);
+                                    search.window.loupe.poll_catalog_queries();
+                                    assert!(
+                                        !search.window.loupe.collection_numbers.count_unanswered(),
+                                        "{again:?}: the old answer was left"
+                                    );
+                                    search.assert_rows(&["Best"]);
+                                    search.settle_numbers();
+                                    search.assert_rows(&["Best (1)"]);
+                                }
+                            }
+
+                            #[test]
+                            fn a_waiting_count_is_dropped_with_the_catalog_and_the_next_one_goes() {
+                                let Some(mut search) = SearchWindow::with_collections(
+                                    "numbers-dropped",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                search.show_catalog_mode();
+                                search.settle_worker();
+                                // This worker rests after its first answer until `release` is dropped, so
+                                // what is sent after that answer waits.
+                                let (release, gate) = std::sync::mpsc::channel::<()>();
+                                let queries = CatalogQueries::start(Box::new(move || {
+                                    let _ = gate.recv();
+                                }));
+                                search.window.loupe.catalog_queries = Ok(queries.unwrap());
+                                search.settle_worker();
+                                assert!(search.sends_count());
+                                search.lose_catalog_now();
+                                assert!(!search.window.loupe.collection_numbers.count_unanswered());
+
+                                search.open_again(Again::Settings);
+                                search.assert_rows(&["Best"]);
+                                assert!(search.sends_count());
+                                drop(release);
+                                search.settle_numbers();
+                                search.assert_rows(&["Best (1)"]);
+                            }
+
+                            #[test]
+                            fn start_a_new_catalog_is_greyed_while_a_count_is_not_answered() {
+                                let Some(mut search) = SearchWindow::with_collections(
+                                    "numbers-start-new",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                search.show_catalog_mode();
+                                search.leave_count();
+                                search.lose_catalog_now();
+                                let loupe = &mut search.window.loupe;
+                                let path = loupe.catalog.path().unwrap().to_owned();
+                                std::fs::write(path, b"damaged catalog").unwrap();
+                                loupe.catalog.turn_on();
+                                assert!(loupe.catalog.can_start_new());
+                                loupe.load_catalog_draft(true);
+
+                                let ctx = egui::Context::default();
+                                let page = |search: &mut SearchWindow, time: f64, events| {
+                                    let mut start = false;
+                                    let input = egui::RawInput {
+                                        screen_rect: Some(egui::Rect::from_min_size(
+                                            egui::Pos2::ZERO,
+                                            egui::vec2(700.0, 700.0),
+                                        )),
+                                        time: Some(time),
+                                        events,
+                                        ..Default::default()
+                                    };
+                                    let mut output = ctx.run_ui(input, |ui| {
+                                        start |= search.window.loupe.draw_catalog_page(ui).1;
+                                    });
+                                    output.textures_delta.clear();
+                                    (output.shapes, start)
+                                };
+                                let label = catalog_text(CatalogText::StartNew);
+                                let hover = catalog_being_updated_text();
+                                page(&mut search, 0.0, Vec::new());
+                                let (shapes, _) = page(&mut search, 1.0, Vec::new());
+                                let pos = visible_menu_label(&shapes, label).unwrap();
+                                let click = |search: &mut SearchWindow, time: f64| {
+                                    page(search, time, pointer_event(pos, true));
+                                    page(search, time + 0.1, pointer_event(pos, false)).1
+                                };
+                                let hovered = |search: &mut SearchWindow, time: f64| {
+                                    page(search, time, vec![egui::Event::PointerMoved(pos)]);
+                                    (1..5).any(|step| {
+                                        let (shapes, _) =
+                                            page(search, time + f64::from(step), Vec::new());
+                                        visible_menu_label(&shapes, hover).is_some()
+                                    })
+                                };
+                                assert!(hovered(&mut search, 2.0));
+                                assert!(!click(&mut search, 10.0));
+
+                                search.window.loupe.poll_catalog_queries();
+                                assert!(!hovered(&mut search, 20.0));
+                                assert!(click(&mut search, 30.0));
+                            }
                         }
 
                         #[test]

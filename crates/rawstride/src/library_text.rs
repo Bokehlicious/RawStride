@@ -160,6 +160,12 @@ pub fn collection_row_text(name: &str, can_open: bool) -> String {
     }
 }
 
+/// The row of a collection whose number of images is known (ADR 0030 K-Q186).
+pub fn collection_number_row_text(name: &str, images: u64) -> String {
+    let images = catalog_count_text(images);
+    format!("{name} ({images})")
+}
+
 /// The Collections section when the file at `path` could not be read (ADR 0030 K-Q208). The
 /// system's own message is not shown, as in `expand_error_text`.
 pub fn collections_error_text(path: Option<&Path>, error: &CollectionError) -> String {
@@ -333,6 +339,14 @@ mod tests {
             collection_row_text("Osprey", false),
             "Osprey (cannot be opened)"
         );
+        for (images, expected) in [
+            (0, "Osprey (0)"),
+            (999, "Osprey (999)"),
+            (1234, "Osprey (1,234)"),
+            (1_234_567, "Osprey (1,234,567)"),
+        ] {
+            assert_eq!(collection_number_row_text("Osprey", images), expected);
+        }
     }
 
     #[test]

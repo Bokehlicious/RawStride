@@ -114,7 +114,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      again when the rules have changed.
    - The catalog off, damaged or held by another window: no section, as the Catalog section.
 
-   **4b. The numbers** (T673; `rawstride`: the worker, the library's rows, the signal). The measured times are
+   **4b. The numbers** (T673, done; `rawstride`: the worker, the library's rows, the signal). The measured times are
    accepted (owner, 2026-12-23, K-Q213); no task makes the count faster first. The user notices: each
    row of 4a has its number of images. A collection that cannot be opened has none.
    - The numbers are counted one collection at a time, behind every request of an open tab, so
