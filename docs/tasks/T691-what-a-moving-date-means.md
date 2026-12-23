@@ -1,4 +1,4 @@
-# T691. K10d: what a moving date means, the calculation — Open
+# T691. K10d: what a moving date means, the calculation — Ready for review
 
 - **Why:** ADR 0030 §5.10, K-Q194 (K10d): This Year, Last Year and Last … Days for Capture Date, so that a
   collection such as Five stars last year follows the calendar by itself. This task takes only the
@@ -55,3 +55,4 @@
 | 2026-12-23 | Blocked | Added at the owner's request, beside ADR 0028 L7. Waits for its cold read and for the owner: whether today counts in Last N Days, and what happens to an image dated after today |
 | 2026-12-23 | Blocked | Cold read (a fresh agent, against the code): nothing stops the task, and no other file has to change; `Filter` and the catalog's search treat the row alike. Written in: None finds images without a capture date; how far off a day may be; the type kept apart from its row. The two questions to the owner stay |
 | 2026-12-23 | Open | The owner's answers (ADR 0030 K-Q194): today counts in Last N Days, which ends with today; This Year is the whole calendar year, also the days after today. What 2 says so already |
+| 2026-12-23 | Ready for review | A new module, `moving_date.rs`: the moving date, a checked number of days, and the ordinary row it gives on a day. The filter and the catalog's search are unchanged. On Linux: 60 tests passed in `rawstride-core` and 201 in `rawstride-catalog`, no clippy or doc warnings; `check.ps1` not run yet |

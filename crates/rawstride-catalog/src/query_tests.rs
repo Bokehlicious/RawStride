@@ -3175,6 +3175,8 @@ fn hit_details_use_the_unique_indexes_without_a_scan() {
 mod smart {
     use super::*;
     use rawstride_core::{
+        dates::day_number,
+        moving_date::{DayCount, MovingDate},
         rating_filter::{LABEL_CHOICES, StarCondition},
         smart_collection::{Match, Rule, RuleSet},
     };
@@ -3911,5 +3913,55 @@ mod smart {
             counts(Match::All, &[folder(VOLUME, "elsewhere")], None),
             [("åsa".into(), 1)]
         );
+    }
+
+    #[test]
+    fn moving_dates_find_the_same_images_in_the_catalog_as_in_a_folder() {
+        let day = |year, month, day| day_number(year, month, day).unwrap();
+        let today = day(2024, 3, 1);
+        let last_7 = MovingDate::LastDays(DayCount::new(7).unwrap());
+        for (moving, first, last) in [
+            (MovingDate::ThisYear, day(2024, 1, 1), day(2024, 12, 31)),
+            (MovingDate::LastYear, day(2023, 1, 1), day(2023, 12, 31)),
+            (last_7, day(2024, 2, 24), today),
+        ] {
+            let directory = TestDir::new(&format!("smart-moving-{first}-{last}"));
+            let (start, end) = (first * 86_400, last * 86_400 + 86_399);
+            let dated = |name: &str, seconds| ImageRecord {
+                capture_time: Some(seconds),
+                ..image(name)
+            };
+            let records = [
+                dated("before.jpg", start - 1),
+                dated("first.jpg", start),
+                dated("last.jpg", end),
+                dated("after.jpg", end + 1),
+                image("undated.jpg"),
+                ImageRecord {
+                    unreadable: true,
+                    ..dated("broken.jpg", start)
+                },
+            ];
+            let reader = directory.write(records.iter().cloned().map(Change::Upsert).collect());
+            let row = moving.row(today).unwrap();
+            let mut filter = Filter::default();
+            filter.push(row.clone());
+            let in_folder = |wanted: bool| -> BTreeSet<String> {
+                records
+                    .iter()
+                    .filter(|record| filter.matches(&image_values(record)) == wanted)
+                    .map(|record| record.file_name.clone())
+                    .collect()
+            };
+            let rules = [Rule::Row(row)];
+            let found = names(&reader, Match::All, &rules);
+            assert_eq!(found, ["first.jpg", "last.jpg"].map(String::from).into());
+            assert_eq!(found, in_folder(true), "{moving:?}");
+            assert_eq!(
+                names(&reader, Match::None, &rules),
+                in_folder(false),
+                "{moving:?}"
+            );
+        }
     }
 }
