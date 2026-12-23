@@ -238,8 +238,22 @@ fn refusal(text: &str) -> Option<Refusal> {
 
 /// The same sidecar with every prefix but `xml` changed.
 fn with_other_prefixes(text: &str) -> String {
+    with_changed(text, &PREFIXES)
+}
+
+/// The same sidecar with the properties' prefixes changed, and those of the frame, `x` and `rdf`,
+/// as they were.
+fn with_other_property_prefixes(text: &str) -> String {
+    let prefixes: Vec<_> = PREFIXES
+        .into_iter()
+        .filter(|prefix| !matches!(*prefix, "x" | "rdf"))
+        .collect();
+    with_changed(text, &prefixes)
+}
+
+fn with_changed(text: &str, prefixes: &[&str]) -> String {
     let mut text = text.to_owned();
-    for prefix in PREFIXES {
+    for prefix in prefixes {
         for before in ["xmlns:", "<", "</", " ", "\n"] {
             for after in [":", "="] {
                 if (before == "xmlns:") == (after == "=") {
@@ -1462,36 +1476,39 @@ const GROUPS: [&str; 10] = [
 ];
 
 /// A text in the one form the two are compared in: dates with colons, positions and fractions as
-/// decimals. Every other text is left as it is.
+/// decimals. Every other text is left as it is, also one that is not a date or a number.
 fn comparable(id: &str, text: &str) -> String {
-    let decimal = |number: f64| format!("{number:.6}");
-    match id {
+    let number = match id {
         "exif:DateTimeOriginal" | "photoshop:DateCreated" | "xmp:CreateDate" => {
-            match text.split_once(['T', ' ']) {
+            return match text.split_once(['T', ' ']) {
                 Some((date, time)) => format!("{} {time}", date.replace('-', ":")),
                 None => text.replace('-', ":"),
-            }
+            };
         }
-        "exif:GPSLatitude" | "exif:GPSLongitude" => match text.split_once(',') {
-            Some((degrees, rest)) => {
-                let (minutes, direction) = rest.split_at(rest.len() - 1);
-                let value =
-                    degrees.parse::<f64>().unwrap() + minutes.parse::<f64>().unwrap() / 60.0;
-                decimal(if matches!(direction, "S" | "W") {
-                    -value
-                } else {
-                    value
-                })
-            }
-            None => decimal(text.parse().unwrap()),
-        },
-        "exif:ExposureTime" | "exif:GPSAltitude" => match text.split_once('/') {
-            Some((over, under)) => {
-                decimal(over.parse::<f64>().unwrap() / under.parse::<f64>().unwrap())
-            }
-            None => decimal(text.parse().unwrap()),
-        },
-        _ => text.to_owned(),
+        "exif:GPSLatitude" | "exif:GPSLongitude" => position(text),
+        "exif:ExposureTime" | "exif:GPSAltitude" => fraction(text),
+        _ => None,
+    };
+    number.map_or_else(|| text.to_owned(), |number| format!("{number:.6}"))
+}
+
+/// `59,19.5N` or a decimal number, in degrees.
+fn position(text: &str) -> Option<f64> {
+    let Some((degrees, rest)) = text.split_once(',') else {
+        return text.parse().ok();
+    };
+    let (minutes, sign) = match rest.strip_suffix(['N', 'E']) {
+        Some(minutes) => (minutes, 1.0),
+        None => (rest.strip_suffix(['S', 'W'])?, -1.0),
+    };
+    Some(sign * (degrees.parse::<f64>().ok()? + minutes.parse::<f64>().ok()? / 60.0))
+}
+
+/// `1/250` or a decimal number.
+fn fraction(text: &str) -> Option<f64> {
+    match text.split_once('/') {
+        Some((over, under)) => Some(over.parse::<f64>().ok()? / under.parse::<f64>().ok()?),
+        None => text.parse().ok(),
     }
 }
 
@@ -1567,20 +1584,68 @@ fn made_comparable(id: &str, json: &Json) -> Json {
     }
 }
 
-fn read_with_exiftool(tool: &mut ExifTool, file: &std::path::Path) -> Map<String, Json> {
+fn read_with_exiftool(
+    tool: &mut ExifTool,
+    file: &std::path::Path,
+) -> Result<Map<String, Json>, String> {
     let mut args: Vec<_> = crate::read::JSON_OPTIONS
         .iter()
         .map(|option| (*option).to_owned())
         .collect();
     args.push(file.to_string_lossy().into_owned());
-    let answer = tool.execute(&args).unwrap();
+    let answer = tool.execute(&args).map_err(|error| error.to_string())?;
     // Warnings follow the JSON.
     let json = answer
         .split_once("--- stderr ---\n")
         .map_or(answer.as_str(), |(json, _)| json);
-    let objects: Vec<Map<String, Json>> = serde_json::from_str(json)
-        .unwrap_or_else(|error| panic!("{}: {error}: {answer}", file.display()));
-    objects.into_iter().next().unwrap()
+    serde_json::from_str::<Vec<Map<String, Json>>>(json)
+        .map_err(|error| format!("{error}: {answer}"))?
+        .into_iter()
+        .next()
+        .ok_or(answer)
+}
+
+/// The values the module finds in the ten namespaces, under ExifTool's names.
+fn found_by_module(build: &SidecarBuild) -> Map<String, Json> {
+    let mut found = Map::new();
+    for property in build.properties() {
+        let id = name_of(build, property.name);
+        let tag = properties::property(&id)
+            .and_then(|property| property.et_xmp)
+            .or_else(|| {
+                OTHER_TAGS
+                    .iter()
+                    .find(|(other, _)| *other == id)
+                    .map(|(_, tag)| *tag)
+            });
+        let known = namespace_address(id.split(':').next().unwrap()).is_some();
+        // ExifTool's own names of another program's settings are not compared.
+        let Some(tag) = tag.filter(|_| known) else {
+            assert!(!known, "no tag for {id}");
+            continue;
+        };
+        let value = property.value.as_ref().unwrap();
+        add_as_exiftool(build, &mut found, &id, tag, value);
+    }
+    assert!(!found.is_empty());
+    found
+}
+
+/// The values ExifTool finds in the ten namespaces.
+fn found_by_exiftool(read: &Map<String, Json>) -> Map<String, Json> {
+    read.iter()
+        .filter(|(tag, _)| GROUPS.iter().any(|group| tag.starts_with(group)))
+        .map(|(tag, value)| {
+            let id = match tag.as_str() {
+                "XMP-photoshop:DateCreated" => "photoshop:DateCreated",
+                tag => OTHER_TAGS
+                    .iter()
+                    .find(|(_, other)| *other == tag)
+                    .map_or("", |(id, _)| id),
+            };
+            (tag.clone(), made_comparable(id, value))
+        })
+        .collect()
 }
 
 #[test]
@@ -1591,59 +1656,72 @@ fn exiftool_reads_the_same_values() {
     let utf8 = Encoding::Utf8 {
         byte_order_mark: false,
     };
+    // Every sample is read before the test fails, so that one run shows all the differences.
+    let mut differences = Vec::new();
     for (name, text) in SAMPLES.into_iter().chain([("golden", golden)]) {
-        for (kind, bytes) in [
-            ("as it is", utf8.encode(text)),
-            ("other prefixes", utf8.encode(&with_other_prefixes(text))),
+        let module = found_by_module(&SidecarBuild::read(text.as_bytes()).unwrap());
+        let other_properties = with_other_property_prefixes(text);
+        assert!(other_properties != text && other_properties.contains("<rdf:RDF "));
+        for (kind, bytes, exiftool_finds_them) in [
+            ("as it is", utf8.encode(text), true),
+            (
+                "other prefixes of the properties",
+                utf8.encode(&other_properties),
+                true,
+            ),
             (
                 "UTF-16",
                 Encoding::Utf16Le
                     .encode(&text.replace("encoding=\"UTF-8\"", "encoding=\"UTF-16\"")),
+                true,
+            ),
+            // With other prefixes for `x` and `rdf` too, ExifTool finds none of the values, though
+            // the file says the same and the module finds them all. It matters when RawStride
+            // writes the sidecar itself: a property that only one of the two finds would be
+            // written a second time or lost, so the writing must refuse when they do not find the
+            // same (docs/tasks/plans/h2-chain.md, task 2).
+            (
+                "all prefixes changed",
+                utf8.encode(&with_other_prefixes(text)),
+                false,
             ),
         ] {
-            let build = SidecarBuild::read(&bytes).unwrap();
-            let mut expected = Map::new();
-            for property in build.properties() {
-                let id = name_of(&build, property.name);
-                let tag = properties::property(&id)
-                    .and_then(|property| property.et_xmp)
-                    .or_else(|| {
-                        OTHER_TAGS
-                            .iter()
-                            .find(|(other, _)| *other == id)
-                            .map(|(_, tag)| *tag)
-                    });
-                let known = namespace_address(id.split(':').next().unwrap()).is_some();
-                // ExifTool's own names of another program's settings are not compared.
-                let Some(tag) = tag.filter(|_| known) else {
-                    assert!(!known, "no tag for {id}");
-                    continue;
-                };
-                let value = property.value.as_ref().unwrap();
-                add_as_exiftool(&build, &mut expected, &id, tag, value);
-            }
-
+            assert_eq!(
+                found_by_module(&SidecarBuild::read(&bytes).unwrap()),
+                module,
+                "{name}, {kind}"
+            );
             let file = folder.0.join("test.xmp");
             std::fs::write(&file, &bytes).unwrap();
-            let read = read_with_exiftool(&mut tool, &file);
-            let found: Map<String, Json> = read
-                .iter()
-                .filter(|(tag, _)| GROUPS.iter().any(|group| tag.starts_with(group)))
-                .map(|(tag, value)| {
-                    let id = match tag.as_str() {
-                        "XMP-photoshop:DateCreated" => "photoshop:DateCreated",
-                        tag => OTHER_TAGS
-                            .iter()
-                            .find(|(_, other)| *other == tag)
-                            .map_or("", |(id, _)| id),
-                    };
-                    (tag.clone(), made_comparable(id, value))
-                })
-                .collect();
-            assert!(!expected.is_empty());
-            assert_eq!(found, expected, "{name}, {kind}");
+            let read = match read_with_exiftool(&mut tool, &file) {
+                Ok(read) => read,
+                Err(error) => {
+                    differences.push(format!("{name}, {kind}: no answer: {error}"));
+                    continue;
+                }
+            };
+            let found = found_by_exiftool(&read);
+            let expected = if exiftool_finds_them {
+                module.clone()
+            } else {
+                Map::new()
+            };
+            if found != expected {
+                differences.push(format!(
+                    "{name}, {kind}:\n  ExifTool: {}\n  expected: {}\n  all of ExifTool's tags: {:?}",
+                    Json::Object(found),
+                    Json::Object(expected),
+                    read.keys().collect::<Vec<_>>(),
+                ));
+            }
         }
     }
+    assert!(
+        differences.is_empty(),
+        "{} differences:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
 }
 
 #[test]
