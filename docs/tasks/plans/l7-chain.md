@@ -1,6 +1,6 @@
 # ADR 0028 L7: the chain
 
-The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q26 §4.17;
+The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q29 §4.17;
 the owner, 2026-12-23). Written by the reviewer, 2026-12-23, the last task's lines first.
 
 **The two parts approved by the owner, 2026-12-23** (L7-Q2, L7-Q3): L7a writes nothing, L7b writes; one
@@ -102,7 +102,8 @@ at the given date, so it cannot suggest the zone of L7-Q5.
        goes. Test: typing goes on when the last metadata answer and a file's answer arrive.
      - T679's lines for the images left out move to the counts, below the choices. Without a track only the reasons that
        do not depend on one are counted.
-     - The button: "Write {n} Images", "Write 1 Image", and "Write Images" when there is none or it is calculating.
+     - The button: "Write {n} Images", "Write 1 Image", and "Write Images" when there is none, it is calculating or some chosen image
+       is not read yet; greyed then in 4b too (L7-Q27).
      - Escape in a field closes the window (L7-Q24).
      - A test with the real readers: images with a capture time and a zone of their own, one matched and one outside.
 

@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T681](T681-the-choices-and-the-counts.md) | L7: the choices and the counts in the Match GPX Track window | Blocked |
+| [T681](T681-the-choices-and-the-counts.md) | L7: the choices and the counts in the Match GPX Track window | Open |
 
 ## Writing a task (owner and reviewer)
 

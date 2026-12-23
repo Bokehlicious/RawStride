@@ -1,6 +1,6 @@
-# T681. L7: the choices and the counts in the Match GPX Track window — Blocked
+# T681. L7: the choices and the counts in the Match GPX Track window — Open
 
-- **Why:** ADR 0028 L7 (§2.4, §4.15, §4.17: L7-Q5, L7-Q7, L7-Q9, L7-Q14, L7-Q18, L7-Q19, L7-Q24), task 3a-2b of
+- **Why:** ADR 0028 L7 (§2.4, §4.15, §4.17: L7-Q5, L7-Q7, L7-Q9, L7-Q14, L7-Q18, L7-Q19, L7-Q24, L7-Q27–L7-Q29), task 3a-2b of
   [`plans/l7-chain.md`](plans/l7-chain.md): the user sees how many images get a position and why the others do not,
   and can change the zone, the longest gap and the two boxes. Nothing is written.
 - **Crates:** `rawstride`. **Files:** `src/match_gpx_window.rs`, `src/match_gpx_text.rs`, `src/match_gpx.rs`,
@@ -10,27 +10,30 @@
   `main.rs`): label, `with_field_border`, `button_row`, hint and error beside the field;
   for the gap the row of Map cache size in `main.rs` (label, `with_field_border`, `DragValue`, `suffix`).
 - **What:** from the top: T680's files, the choice of images with "Reading metadata…", then
-  1. **"Time zone"** with the number of images it is for, only when some image read in the chosen list has none of its own
-     (`MatchCounts::without_zone`). `parse_zone`, its hint and its error text. Empty is the computer's
+  1. **"Time zone for the {n} images without one (empty: this computer's)"** (L7-Q28), only when some image read in the
+     chosen list has a capture time but no zone of its own; {n} is their number (`MatchCounts::without_zone`), and for one
+     "Time zone for the 1 image without one (empty: this computer's)". `parse_zone`, its hint and its error text. Empty is the computer's
      (`ZoneChoice::Computer`); a text with an error is `NotUnderstood`, never the computer's.
      - A hidden field keeps its text but changes nothing: the choice is then `Computer`.
      - The zone in use also gives the times in the files' rows: a chosen one its own offset, otherwise the computer's
        as on that date; UTC while the text cannot be understood. It is worked out twice in a frame: before the rows, when
        the metadata answers are taken in, and again when the choices are drawn. The counts and the button come from a
        result taken after that, never from the zone the frame began with. If it changed, another frame is asked for.
-  2. **"Longest gap in the track"**: a drag value in whole minutes, 1 to 1,440, five from the start.
+  2. **"Longest gap in the track"**: a drag value in whole minutes, shown as "5 min", 1 to 1,440, five from the start.
      A typed number counts at once. Outside the range the nearest end is used; an empty or unreadable text keeps the
      last number; the field shows the number in use when it is left.
   3. **Two boxes,** ticked: "Leave images that have a position as they are" and "Include altitude".
-  4. **The counts,** a line each and only when not 0:
-     - the images that get a position (`to_write`), and how many of them replace one (`replaced`);
-     - T679's lines (skipped, unreadable, already with a position), moved here;
-     - outside the track, too long a gap, no capture time, a time zone that cannot be used (L7-Q9);
-     - those of L7-Q19: taken in the hour of a clock change, to be checked on the map.
-     - "No track is chosen" and "Calculating…" are here too. Then only the reasons that do not depend on a track are
-       counted, and `NoTrack` gets no line.
-  5. **The button** beside Cancel: "Write {n} Images", "Write 1 Image", and "Write Images" when there is none or it is
-     calculating. Greyed always in this task (4b makes it work), and it can never be reached by a key.
+  4. **The counts** (L7-Q29), a line each, only when not 0, in this order; for one image "1 image gets", "1 of them has",
+     "1 image was taken … check it", "1 image is", "1 image has":
+     - "{n} images get a position."; in its place "No track is chosen" or "Calculating…";
+     - "{n} of them have a position that is replaced.";
+     - "{n} images were taken in the hour of a clock change: check them on the map." (L7-Q19);
+     - T679's lines (skipped, unreadable, already with a position), moved here, in today's order;
+     - "{n} images are outside the track.", "{n} images are in too long a gap in the track.",
+       "{n} images have no capture time.", "{n} images have a time zone that cannot be used."
+     - Without a track or while calculating only the reasons that do not depend on one are there; `NoTrack` has no line.
+  5. **The button,** before Cancel: "Write {n} Images", "Write 1 Image", and "Write Images" when there is none, when it is
+     calculating and until every image of the chosen list has been read (L7-Q27). Greyed always in this task (4b makes it work), and it can never be reached by a key.
   6. **Fixed ids** for the field, the drag value and the boxes, or typing loses the focus when a line comes or goes: each in a
      `fixed_scope` of its own, with nothing before it there that comes and goes (a `DragValue` takes an automatic id). The
      focus at opening is still on Cancel. Escape in a field closes the window (L7-Q24).
@@ -62,3 +65,4 @@
 |---|---|---|
 | 2026-12-23 | Blocked | Added, task 3a-2b of [`plans/l7-chain.md`](plans/l7-chain.md), with the points of T680's cold read. Waits for its own cold read |
 | 2026-12-23 | Blocked | Cold read (a fresh agent): ready after corrections. **Written in:** the zone worked out again after the choices, so that no count or button is of the zone before; what the drag value does with typed text; how the ids are fixed; the choices drawn from copies; tests that fail when their rule is broken; the test helpers that may be changed. **For the owner:** (1) "Write Images" without a number until every chosen image is read, or an early click in 4b would write only some of them; (2) the zone's label says what empty means: "Time zone for the {n} images without one (empty: this computer's)", {n} being the images read with a capture time but no zone; (3) the lines and their order: "No track is chosen" or "Calculating…" in the place of "{n} images get a position."; "{n} of them have a position that is replaced."; "{n} images were taken in the hour of a clock change: check them on the map."; T679's lines; "{n} images are outside the track."; "{n} images are in too long a gap in the track."; "{n} images have no capture time."; "{n} images have a time zone that cannot be used."; the gap as "5 min"; the write button before Cancel, as Apply in Adjust Capture Time… |
+| 2026-12-23 | Open | The owner approved the three proposals (L7-Q27–L7-Q29). They are written in |
