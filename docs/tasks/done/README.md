@@ -663,3 +663,5 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T664](T664-refuse-names-ending-in-a-dot-or-space.md) | Rename Folder… and Move Folder To… refuse a folder whose name ends in a dot or a space (ADR 0035 FO-Q55) |
 | [T665](T665-tests-remove-their-temporary-folders.md) | The tests remove their folders from the temporary folder, and try again while something still has a file open |
 | [T666](T666-remove-a-missing-folder-during-an-update.md) | Remove from Catalog… on a folder that is not found works also while the catalog is being updated or the update is paused (ADR 0030 K-Q178) |
+| [T667](T667-folder-delete-tests-remove-a-closed-folder.md) | The folder delete's tests wait for the program's reads before they remove a folder, and try again while something still has a file open |
+| [T668](T668-watcher-tests-wait-without-a-tight-limit.md) | The watcher's tests wait with a limit that only stops a hang, so a busy machine does not make them fail |

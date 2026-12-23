@@ -128,7 +128,8 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   catalog for a while, as K6 and K7, and these questions are settled then. The user picks the
   field each column shows, since only a few columns fit on a screen (owner, 2026-12-13). Still
   open: how many columns, which fields can be picked (every field of "Filter…", ISO included, or
-  fewer), the columns shown at first, and whether the choice is kept between sessions.
+  fewer), the columns shown at first, and whether the choice is kept between sessions. **Wanted in
+  K10** (owner, 2026-12-22; ADR 0030 §5.10), where these questions are settled.
 - **Search by place radius** (owner, 2026-12-13, ADR 0028 L-Q21, ADR 0030 §7): find the images
   taken within a distance of a point, in a folder tab or over the catalog. Taken up after ADR 0028
   L7, when the owner has used the map; until then a catalog tab's search shown on the map (L-Q19)
