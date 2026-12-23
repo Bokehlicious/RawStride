@@ -39,7 +39,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 
 ## Part H2a: the engine
 
-1. **Reading a sidecar's build** (T692; `rawstride-metadata`, a module of its own). From the file's bytes: where each
+1. **Reading a sidecar's build** (T692, done 2026-12-24; `rawstride-metadata`, the module `sidecar_build`). From the file's bytes: where each
    property stands, or why the file is not one RawStride changes itself.
    - A property is found in every form XMP allows: as an element or as an attribute of `rdf:Description`, in
      one of several `rdf:Description`, and by its namespace, not its prefix.
@@ -79,6 +79,8 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    - Chain review: what the engine finds is compared with what the plan's reading found, there or not and
      the value. If they differ it refuses, so a property ExifTool knows and the engine does not is never
      written a second time.
+   - From T692: ExifTool finds no values in a file that starts directly with `x:xmpmeta` and is in UTF-16 or has
+     other prefixes for `x` and `rdf`, though the engine does. The comparison above refuses it.
    - Chain review: the result is checked at every write, not only in tests: every byte outside the changed places is
      the same, and task 1's reading finds exactly the value meant, once, with the other languages kept.
 
@@ -111,6 +113,8 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    - Chain review, 4b: today's check (`verify_copy`) never compares the values of what the plan changes; it only
      sees to it that nothing else changed. A wrong or missing value would pass. So 2's check runs at every
      write, and ExifTool's reading of the changed values in the copy must equal the plan's.
+   - From T692, 4b: reading a made-up file of 63 MB took up to 2.7 s and 1.3 GB (the agent's measurement on Linux).
+     Decide whether the write needs a lower limit than 64 MB; a larger sidecar goes to ExifTool as today.
    - Chain review, 4b: only a refusal is followed by ExifTool's writing. A full disk, a lock or an ExifTool that has
      stopped fails as today. The second attempt has a name and a journal entry of its own.
    - Chain review, 4c: ratings and rotations send no report to the shell today, and the metadata window, the
@@ -132,6 +136,8 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 5. **Both writers compared, on real sidecars.** The golden tests run with both writers and expect the same
    answers. An ignored test takes the sidecars in `PW_TESTDATA`: it reads them, writes only to copies in a
    temporary folder, and lists where the two writers differ (Q-E29).
+   From T692: it also counts the sidecars the engine refuses, by reason. Some sound but unusual frames are refused, for
+   example one `xpacket` line without the other or an outermost `x:xapmeta`; how common they are matters for H9.
 
    Then an independent code review (the safe write is changed), with the owner's yes, and the owner's hand
    check on copies: a rating, a label, a rotation, a title and keywords, a corrected capture time and a
