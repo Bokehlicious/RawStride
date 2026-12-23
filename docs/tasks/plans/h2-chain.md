@@ -3,9 +3,14 @@
 RawStride writes the `.xmp` sidecars of RAW files itself, and ExifTool checks them (ADR 0032 §4, Q-E4,
 Q-E11, §5.2). Written by the reviewer, 2026-12-23, the last task's lines first.
 
-**Prepared before its turn (owner, 2026-12-23):** H2 comes after ADR 0028 L7. The questions Q-E23–Q-E26 are
-decided. **Not decided yet:** Q-E27–Q-E30 and the list below; no task file is written before the owner has
-approved them. No chain review yet: it needs the owner's yes (`reviewing.md` §4 and §7 point 2).
+**Prepared before its turn (owner, 2026-12-23):** H2 comes after ADR 0028 L7. **The questions Q-E23–Q-E30, the
+split and the list below approved by the owner, 2026-12-23.** No task number is given until the task before it
+is Done (`reviewing.md` §6 point 5).
+
+**Chain review (2026-12-23, a fresh agent; the reviewer checked in the code the findings about the check, the
+values' reading and the structures; nothing was run):** the order of the parts holds. Its findings are written
+below as requirements ("Chain review:"). **Waits for the owner:** Q-E31, Q-E32 and the split of tasks 2 and 4
+(three tasks more). No task file is written before that.
 
 **What the user notices:** nothing, when all goes well: ratings, labels, rotations, capture times, metadata
 and templates are saved in the sidecar as today. It is not faster (Q-E13): ExifTool still reads the file
@@ -28,7 +33,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 ## The parts
 
 - **H2a, tasks 1–2:** the engine, from bytes to bytes. It touches no file and nothing uses it, so it can be
-  made beside L7. No hand check.
+  made beside L7; both change a line in `lib.rs` and the crate's row in `docs/test-inventory.md`. No hand check.
 - **H2b, tasks 3–5:** the engine takes over the sidecar's writing. After L7: both work in the metadata layer's
   writing, and the hand check needs the owner's computer.
 
@@ -39,6 +44,13 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    - A property is found in every form XMP allows: as an element or as an attribute of `rdf:Description`, in
      one of several `rdf:Description`, and by its namespace, not its prefix.
    - UTF-8 with or without a byte order mark, and UTF-16; with or without the `xpacket` lines and `x:xmpmeta`.
+   - Chain review, forms read and changed also: `rdf:parseType="Resource"`, a structure written as attributes, a
+     nested `rdf:Description`. Refused when they stand in the property to be changed, and left alone elsewhere:
+     `rdf:resource`, `rdf:value` and other qualifiers (also on a single value or in a structure, which today's
+     reading does not notice), typed nodes, an `xml:lang` inherited from above, and comments, CDATA or
+     processing instructions inside the value. Prefixes may be declared on any element above. An `xpacket` that
+     ends with `r` (read-only) is refused.
+   - Chain review: a table of the namespaces' addresses, the structures' fields included; there is none today.
    - Refused, with the reason: damaged XML; a DTD or entities of its own; the same property twice; more than one
      `rdf:RDF`; `rdf:about` of two different things; a size or depth above a limit, checked before anything is
      allocated (Q-E15). No panic on any bytes.
@@ -59,6 +71,17 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      ExifTool reads the same values from it as from its own write of the same change (in `check.ps1`, which has
      ExifTool), and its listing of everything else is unchanged.
 
+   - Chain review, the split proposed: **2a** single values and a new sidecar; **2b** lists, languages and
+     structures.
+   - Chain review, 2b: a structure's fields that RawStride does not know are kept (Q-E31, proposed). Today they
+     are left out by the reading (`build_struct`, `read.rs`) and lost when the structure is written, for example
+     when a position is set on an image that has Location Created.
+   - Chain review: what the engine finds is compared with what the plan's reading found, there or not and
+     the value. If they differ it refuses, so a property ExifTool knows and the engine does not is never
+     written a second time.
+   - Chain review: the result is checked at every write, not only in tests: every byte outside the changed places is
+     the same, and task 1's reading finds exactly the value meant, once, with the other languages kept.
+
    Protects the files: only what the user changed is changed.
 
 ## Part H2b: the writing
@@ -67,9 +90,33 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    also holds its XMP changes as values, beside ExifTool's arguments. Nothing uses them yet.
    - Test: for every property and every kind of write, the values and the arguments say the same thing. A new
      argument without a value fails the test.
+   - Chain review, outside the property table and so named here: `lr:hierarchicalSubject`, `xmp:RatingPercent`,
+     `tiff:Orientation`, the four `exif:GPS…` of a position, `exif:DateTimeOriginal`, `exif:DateTimeDigitized` and
+     `xmp:CreateDate`. A position is written in degrees and minutes with N, S, E or W, an altitude as a
+     fraction, also inside a location; a PLUS code with its prefix. The value is taken before it is
+     escaped for ExifTool.
    - Dates, numbers, `True`/`False` and the vocabulary codes are written in XMP's form, not in the form
      ExifTool shows (ADR 0032 §4, "ExifTool's value forms").
 4. **RawStride writes the copy** (`safe_write.rs`: the inner seam, a writer and a verifier; `settings.rs`).
+   - Chain review, the split proposed: **4a** the comparison before the replace, for ExifTool's writing too; it
+     needs no engine and closes a gap that is there today, so it can come first in H2b. **4b** the writer, its
+     checks, the fallback and the switch. **4c** the line the user sees.
+   - Chain review, 4a: the safe write gets a finished plan, so the comparison and the new start cannot be made there
+     alone. The sidecar's bytes, or that there is none, are taken **before** the values are read, in each of
+     the five writes; the plan and the engine build on those bytes; a new start does the whole write again.
+     The import's own pool can meet the metadata worker's on one sidecar, so it holds there too. Afterwards the
+     image's values are read again, so that the other program's new values are shown.
+   - Chain review, 4a: the backup is the file that was really replaced. It is compared too before it is
+     deleted; if it is another than the one the copy was made from, it is kept and the user is told (Q-E32,
+     proposed).
+   - Chain review, 4b: today's check (`verify_copy`) never compares the values of what the plan changes; it only
+     sees to it that nothing else changed. A wrong or missing value would pass. So 2's check runs at every
+     write, and ExifTool's reading of the changed values in the copy must equal the plan's.
+   - Chain review, 4b: only a refusal is followed by ExifTool's writing. A full disk, a lock or an ExifTool that has
+     stopped fails as today. The second attempt has a name and a journal entry of its own.
+   - Chain review, 4c: ratings and rotations send no report to the shell today, and the metadata window, the
+     capture time, the batch and the import each have texts of their own. The golden answers print the whole
+     report, so they change here, and only here.
    - Only for a sidecar. JPEG, TIFF and DNG are written by ExifTool as today (H6, H7).
    - The journal, the names, the replace, the backup and the final check stay as they are. ExifTool checks the
      copy with the same check as today.
@@ -82,7 +129,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    - The line in `settings.txt` that gives the writing back to ExifTool (Q-E26), read at start.
    - A caught panic in the engine counts as a refusal (Q-E15).
    - Tests: a failure at each step leaves the sidecar as it was; a sidecar changed, removed or added between the
-     reading and the replace, once and twice; four writes at once; the upper-case `.XMP` keeps its name.
+     reading and the replace, once and twice; a wrong value from the engine is refused; four writes at once; the upper-case `.XMP` keeps its name.
 5. **Both writers compared, on real sidecars.** The golden tests run with both writers and expect the same
    answers. An ignored test takes the sidecars in `PW_TESTDATA`: it reads them, writes only to copies in a
    temporary folder, and lists where the two writers differ (Q-E29).
@@ -100,7 +147,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 | The import with a template | The same way in (`apply_template_file_safely`); task 4 |
 | No sidecar, and nothing to save | No sidecar is made, as today (`edit.rs`) |
 | A write that fails halfway | The journal, as today; tests in task 4 |
-| The file changes or disappears meanwhile | Q-E25, task 4 |
+| The file changes or disappears meanwhile | Q-E25 and Q-E32, task 4a |
 | A sidecar shared by two images (`A001.CR2`, `A001.ARW`) | As today (`known-limits.md`); Q-E25 now notices it |
 | What the user sees when it goes wrong | Q-E24's line, or today's failed write with its reason |
 
