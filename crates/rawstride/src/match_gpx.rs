@@ -8,9 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rawstride_map::{
-    CaptureTime, LatLon, MatchOptions, MatchedPosition, NoPosition, TrackMatcher, read_gpx,
-};
+use rawstride_map::{CaptureTime, LatLon, MatchOptions, MatchedPosition, NoPosition, TrackMatcher};
 use rawstride_metadata::{
     ImagePosition, ImageTime, ImageZone, TimeAndPosition, TimeAndPositionRead,
 };
@@ -127,6 +125,8 @@ pub struct MatchResult<'a> {
     pub choices: MatchChoices,
     /// GPX files are being read or their tracks prepared: nothing is to be written yet.
     pub calculating: bool,
+    /// No GPX file is there, or every one is refused.
+    pub without_tracks: bool,
     pub counts: &'a MatchCounts,
     list: &'a [usize],
     images: &'a [Image],
@@ -137,6 +137,7 @@ impl fmt::Debug for MatchResult<'_> {
         f.debug_struct("MatchResult")
             .field("choices", &self.choices)
             .field("calculating", &self.calculating)
+            .field("without_tracks", &self.without_tracks)
             .field("counts", &self.counts)
             .finish_non_exhaustive()
     }
@@ -281,17 +282,9 @@ impl fmt::Debug for MatchGpx {
 }
 
 impl MatchGpx {
-    /// `wake` is called from other threads when there is something new to take in.
+    /// `wake` is called from other threads when there is something new to take in. `read` reads
+    /// one GPX file, on a thread of its own.
     pub fn start(
-        marked: Vec<GivenImage>,
-        shown: Vec<GivenImage>,
-        zone_at: ZoneAt,
-        wake: Box<dyn Fn() + Send + Sync>,
-    ) -> io::Result<Self> {
-        Self::with_reader(marked, shown, zone_at, wake.into(), Arc::new(read_gpx))
-    }
-
-    fn with_reader(
         marked: Vec<GivenImage>,
         shown: Vec<GivenImage>,
         zone_at: ZoneAt,
@@ -404,6 +397,7 @@ impl MatchGpx {
         MatchResult {
             choices: self.choices,
             calculating: self.files.calculating(),
+            without_tracks: self.files.without_tracks(),
             counts: &self.counts,
             list: self.list(self.choices.list),
             images: &self.images,
@@ -568,7 +562,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Instant;
 
-    use rawstride_map::{GpxError, GpxFile, MAX_GPX_FILE_SIZE};
+    use rawstride_map::{GpxError, GpxFile, MAX_GPX_FILE_SIZE, read_gpx};
     use rawstride_metadata::PositionOrigin;
 
     use super::*;
@@ -652,7 +646,7 @@ mod tests {
 
         fn with_zone(marked: Vec<GivenImage>, shown: Vec<GivenImage>, zone: ZoneAt) -> Self {
             let (read, wake, threads) = threads();
-            let state = MatchGpx::with_reader(marked, shown, zone, wake, read).unwrap();
+            let state = MatchGpx::start(marked, shown, zone, wake, read).unwrap();
             Self { state, threads }
         }
 
@@ -1220,9 +1214,10 @@ mod tests {
             Vec::new(),
             writable(&["a"]),
             Box::new(test_zone),
-            Box::new(move || {
+            Arc::new(move || {
                 let _ = wake.send(());
             }),
+            Arc::new(read_gpx),
         )
         .unwrap();
         state.add_read(vec![(absolute("a"), Ok(at(12, 0, UTC)))]);
@@ -1283,10 +1278,11 @@ mod tests {
 
     fn timed_state(images: Vec<GivenImage>) -> (MatchGpx, mpsc::Receiver<()>) {
         let (wake, woken) = mpsc::channel();
-        let wake = Box::new(move || {
+        let wake = Arc::new(move || {
             let _ = wake.send(());
         });
-        let state = MatchGpx::start(Vec::new(), images, Box::new(test_zone), wake).unwrap();
+        let zone = Box::new(test_zone);
+        let state = MatchGpx::start(Vec::new(), images, zone, wake, Arc::new(read_gpx)).unwrap();
         (state, woken)
     }
 

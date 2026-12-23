@@ -317,8 +317,9 @@ pub use map_tiles::{
     Clock, Fetch, MakeFetch, MapTiles, TileAnswer, TileImage, TileStatus, TileUse, map_tile_folder,
 };
 pub use match_gpx_text::{
-    MatchGpxWindowText, match_gpx_images_text, match_gpx_list_text, match_gpx_not_opened_text,
-    match_gpx_not_written_text, match_gpx_reading_text, match_gpx_window_text,
+    MatchGpxWindowText, match_gpx_file_names, match_gpx_file_text, match_gpx_images_text,
+    match_gpx_list_text, match_gpx_not_opened_text, match_gpx_not_written_text,
+    match_gpx_reading_text, match_gpx_window_text,
 };
 pub use monitor_profile::{
     MonitorProfile, ProfileSource, load_monitor_profile, primary_monitor_profile_path,

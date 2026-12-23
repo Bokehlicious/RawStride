@@ -25,6 +25,7 @@ use metadata::{
 };
 use rawstride::clipping::{ClipChoice, MarkColour, MarkColours, OverlayCache, overlay_uv};
 use rawstride::collection_window::{CollectionDraft, DraftRule, RuleDraft, RuleField};
+use rawstride::computer_zone::{ComputerZone, computer_zone};
 use rawstride::file_stamp;
 use rawstride::filter_text::{
     BetweenPart, FilterText, between_parts, condition_text, field_label, filter_button_text,
@@ -56,6 +57,7 @@ use rawstride::map_draw::{
     paint_position_mark, paint_tiles, paint_tiles_failed, pointer_on_map, tile_ids, tile_theme,
     view_tiles,
 };
+use rawstride::match_gpx_files::ReadGpx;
 use rawstride::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
 };
@@ -230,6 +232,7 @@ use rawstride::{
 };
 use rawstride::{LabValues, apply_shapes};
 use rawstride::{MapSource, MapTiles, TileStatus, TileUse, map_empty_error_text, map_tile_folder};
+use rawstride::{MatchGpxWindowText, match_gpx, match_gpx_not_opened_text, match_gpx_window_text};
 use rawstride::{
     OpenPlan, OpenRequest, OpenStep, StartError, explorer_failed_text, explorer_missing_text,
     image_gone_text, nothing_to_open_text, open_button_text, open_cancel_text,
@@ -255,7 +258,6 @@ use rawstride::{
 use rawstride::{
     catalog_counts_text, catalog_index_notice_text, catalog_progress_text, catalog_status_text,
 };
-use rawstride::{computer_zone, match_gpx, match_gpx_not_opened_text};
 use rawstride::{current as style_lab_current, image_area_from};
 use rawstride::{
     location_coordinates, location_line, location_section_text, location_source_text,
@@ -3724,6 +3726,12 @@ struct Loupe {
     capture_read_arrived: bool,
     capture_window: Option<CaptureDialog>,
     match_gpx: Option<MatchGpxDialog>,
+    /// Reads a GPX file: `read_gpx`, replaced in the tests (T680).
+    read_gpx: ReadGpx,
+    /// The computer's zone as it is when the window opens; a zone of their own in the tests.
+    computer_zone: fn() -> ComputerZone,
+    /// Opens the file dialog for GPX files: `pick_gpx_files`, never opened in the tests.
+    pick_gpx_files: fn() -> Option<Vec<PathBuf>>,
     /// The images the capture-time window left out of the running batch, taken at its end
     /// (ADR 0020 C5-Q9).
     capture_left_out: Option<CaptureLeftOut>,
@@ -21697,13 +21705,14 @@ impl Loupe {
             shown.push(image);
         }
         let repaint = ctx.clone();
-        let wake = Box::new(move || repaint.request_repaint());
-        match MatchGpx::start(marked, shown, computer_zone::computer_zone(), wake) {
+        let wake = Arc::new(move || repaint.request_repaint());
+        let zone = (self.computer_zone)();
+        match MatchGpx::start(marked, shown, zone.at_local, wake, self.read_gpx.clone()) {
             Ok(gpx) => {
                 let to_read = gpx.images_to_read().map(Path::to_path_buf).collect();
                 self.metadata.start_times_read(to_read);
                 self.match_gpx = Some(MatchGpxDialog {
-                    window: match_gpx_window::MatchGpxWindow::new(gpx),
+                    window: match_gpx_window::MatchGpxWindow::new(gpx, zone.offset_at),
                     index,
                     folder,
                     catalog_id,
@@ -21732,9 +21741,28 @@ impl Loupe {
         }
         let (results, ended) = self.metadata.take_times_read();
         dialog.window.take_in(results, ended);
-        if dialog.window.draw(ctx) {
-            self.close_match_gpx(ctx);
+        match dialog.window.draw(ctx) {
+            Some(match_gpx_window::Request::Close) => self.close_match_gpx(ctx),
+            Some(match_gpx_window::Request::ChooseFiles) => {
+                let chosen = (self.pick_gpx_files)();
+                dialog.window.dialog_closed(ctx);
+                self.add_gpx_files(chosen.unwrap_or_default());
+            }
+            None => {}
         }
+    }
+
+    /// The GPX files chosen for the Match GPX Track window. One that is there already counts once.
+    fn add_gpx_files(&mut self, paths: Vec<PathBuf>) {
+        let Some(dialog) = &mut self.match_gpx else {
+            return;
+        };
+        let cwd = std::env::current_dir().ok();
+        let absolute = paths.into_iter().map(|path| match &cwd {
+            Some(cwd) => resolve_path(cwd, &path),
+            None => path,
+        });
+        dialog.window.add_files(absolute.collect());
     }
 
     // The preview can still show the previous file on the frame of a step.
@@ -28857,6 +28885,18 @@ fn pick_program() -> Option<PathBuf> {
         .pick_file()
 }
 
+/// The Windows file dialog that chooses one or several GPX files (ADR 0028 L7, T680); `None` when
+/// it is cancelled.
+fn pick_gpx_files() -> Option<Vec<PathBuf>> {
+    rfd::FileDialog::new()
+        .set_title(match_gpx_window_text(MatchGpxWindowText::ChooseFiles))
+        .add_filter(
+            match_gpx_window_text(MatchGpxWindowText::FileType),
+            &["gpx"],
+        )
+        .pick_files()
+}
+
 /// A side column's heading with its collapse button on the right; returns whether the button was
 /// clicked (T109).
 fn column_header(ui: &mut egui::Ui, heading: ShellText, collapse: ShellText) -> bool {
@@ -32587,6 +32627,9 @@ fn prepare_loupe(
             capture_read_arrived: false,
             capture_window: None,
             match_gpx: None,
+            read_gpx: Arc::new(rawstride_map::read_gpx),
+            computer_zone,
+            pick_gpx_files,
             capture_left_out: None,
             capture_done: None,
             capture_summary: None,
@@ -42167,6 +42210,35 @@ mod tests {
                 OPENED_PAGES.with(|pages| pages.borrow().clone())
             }
 
+            /// 2026-10-25 01:00 UTC, when `gpx_zone` goes from summer to winter time.
+            const GPX_AUTUMN: i64 = 1_792_890_000;
+
+            /// `Loupe::computer_zone` in the tests: +02:00 until `GPX_AUTUMN`, then +01:00.
+            fn gpx_zone() -> rawstride::computer_zone::ComputerZone {
+                rawstride::computer_zone::ComputerZone {
+                    at_local: Box::new(|_| None),
+                    offset_at: Box::new(|moment| {
+                        Some(if moment.seconds < GPX_AUTUMN { 120 } else { 60 })
+                    }),
+                }
+            }
+
+            thread_local! {
+                /// What the file dialog for GPX files gives in the test running on this thread,
+                /// and how often it was asked for.
+                static GPX_CHOICE: RefCell<(Option<Vec<PathBuf>>, usize)> =
+                    const { RefCell::new((None, 0)) };
+            }
+
+            /// `Loupe::pick_gpx_files` in the tests. No test opens the dialog.
+            fn choose_gpx_files() -> Option<Vec<PathBuf>> {
+                GPX_CHOICE.with(|choice| {
+                    let (files, asked) = &mut *choice.borrow_mut();
+                    *asked += 1;
+                    files.take()
+                })
+            }
+
             impl MapWindow {
                 fn new(name: &str) -> Self {
                     Self::build(name, false)
@@ -42190,6 +42262,8 @@ mod tests {
                     FAKE_NET.with(|fake| *fake.borrow_mut() = Some(net.clone()));
                     loupe.start_map_tiles = fake_start_map_tiles;
                     loupe.open_web_page = record_web_page;
+                    loupe.computer_zone = gpx_zone;
+                    loupe.pick_gpx_files = choose_gpx_files;
                     Self {
                         loupe,
                         ctx,
@@ -48465,6 +48539,9 @@ mod tests {
 
                 const ITEM: &str = "Match GPX Track…";
                 const TITLE: &str = "Match GPX Track";
+                const FILES: &str = "GPX files";
+                const NO_TRACK: &str = "No track is chosen";
+                const CALCULATING: &str = "Calculating…";
                 const NONE: HeldPosition = HeldPosition::Missing;
                 const CAMERA: HeldPosition = HeldPosition::Found {
                     latitude: 20.0,
@@ -48551,6 +48628,8 @@ mod tests {
                     let title = title.unwrap_or_else(|| panic!("no window in {texts:?}"));
                     let mut texts = texts[title + 1..].to_vec();
                     assert_eq!(texts.pop().as_deref(), Some("Cancel"));
+                    assert_eq!(texts[..2], ["GPX files", "Add…"]);
+                    texts.retain(|text| !["Add…", "Remove"].contains(&text.as_str()));
                     texts
                 }
 
@@ -48574,7 +48653,7 @@ mod tests {
                         }
                         assert_eq!(window.tab().map.shown, map);
                         open(&mut window, &[]);
-                        assert_eq!(texts(&mut window)[0], "2 images");
+                        assert_eq!(texts(&mut window)[1], "2 images");
                         window.click_text("Cancel");
                         assert!(!is_open(&window));
                         window.frame(vec![]);
@@ -48658,19 +48737,32 @@ mod tests {
                     let worker = open(&mut window, &[]);
                     assert_eq!(worker.times_reads[0].1, files);
                     let shown = texts(&mut window);
-                    assert_eq!(shown, ["4 images", "Reading metadata: 0 of 4"]);
+                    let four = [FILES, "4 images", "Reading metadata: 0 of 4", NO_TRACK];
+                    assert_eq!(shown, four);
                     window.click_text("Cancel");
 
                     let worker = open(&mut window, &[1]);
                     let mut order = files.clone();
                     order.swap(0, 1);
                     assert_eq!(worker.times_reads[0].1, order);
-                    let one = ["The 1 marked", "All 4 shown", "Reading metadata: 0 of 1"];
+                    let one = [
+                        FILES,
+                        "The 1 marked",
+                        "All 4 shown",
+                        "Reading metadata: 0 of 1",
+                        NO_TRACK,
+                    ];
                     assert_eq!(texts(&mut window), one);
                     window.click_text("Cancel");
 
                     open(&mut window, &[3, 1]);
-                    let two = ["The 2 marked", "All 4 shown", "Reading metadata: 0 of 2"];
+                    let two = [
+                        FILES,
+                        "The 2 marked",
+                        "All 4 shown",
+                        "Reading metadata: 0 of 2",
+                        NO_TRACK,
+                    ];
                     assert_eq!(texts(&mut window), two);
                     window.click_text("Cancel");
 
@@ -48680,11 +48772,17 @@ mod tests {
                     let worker = open(&mut window, &[0, 3]);
                     let order = [&files[3], &files[1], &files[2]].map(Clone::clone);
                     assert_eq!(worker.times_reads[0].1, order);
-                    let one = ["The 1 marked", "All 3 shown", "Reading metadata: 0 of 1"];
+                    let one = [
+                        FILES,
+                        "The 1 marked",
+                        "All 3 shown",
+                        "Reading metadata: 0 of 1",
+                        NO_TRACK,
+                    ];
                     assert_eq!(texts(&mut window), one);
                     window.click_text("Cancel");
                     open(&mut window, &[0]);
-                    let none = ["3 images", "Reading metadata: 0 of 3"];
+                    let none = [FILES, "3 images", "Reading metadata: 0 of 3", NO_TRACK];
                     assert_eq!(texts(&mut window), none);
                 }
 
@@ -48695,15 +48793,17 @@ mod tests {
                     let mut worker = open(&mut window, &[0, 1]);
                     answer(&mut window, &mut worker, &[(&files[0], Ok(CAMERA))]);
                     let marked = [
+                        FILES,
                         "The 2 marked",
                         "All 5 shown",
                         "Reading metadata: 1 of 2",
                         "1 image already has a position.",
+                        NO_TRACK,
                     ];
                     assert_eq!(texts(&mut window), marked);
 
                     window.click_text("All 5 shown");
-                    assert_eq!(texts(&mut window)[2], "Reading metadata: 1 of 5");
+                    assert_eq!(texts(&mut window)[3], "Reading metadata: 1 of 5");
                     let part = [
                         (&files[1], Ok(NONE)),
                         (&files[2], Err("unreadable")),
@@ -48711,21 +48811,24 @@ mod tests {
                     ];
                     answer(&mut window, &mut worker, &part);
                     let shown = [
+                        FILES,
                         "The 2 marked",
                         "All 5 shown",
                         "Reading metadata: 4 of 5",
                         "1 image skipped: its metadata could not be read.",
                         "2 images already have a position.",
+                        NO_TRACK,
                     ];
                     assert_eq!(texts(&mut window), shown);
                     answer(&mut window, &mut worker, &[(&files[4], Ok(NONE))]);
                     finish(&mut window, &mut worker);
-                    let read = [shown[0], shown[1], shown[3], shown[4]];
+                    let read = [shown[0], shown[1], shown[2], shown[4], shown[5], shown[6]];
                     assert_eq!(texts(&mut window), read);
 
                     // Nothing was wrong with the marked ones: no line for a 0.
                     window.click_text("The 2 marked");
-                    assert_eq!(texts(&mut window), [marked[0], marked[1], marked[3]]);
+                    let read = [marked[0], marked[1], marked[2], marked[4], marked[5]];
+                    assert_eq!(texts(&mut window), read);
                     assert!(worker.edits_writes.is_empty());
                 }
 
@@ -48768,9 +48871,11 @@ mod tests {
                     assert_eq!(worker.times_reads[0].1, [original]);
                     finish(&mut window, &mut worker);
                     let lines = [
+                        FILES,
                         "3 images",
                         "2 images skipped: they are exports, or their file type is not supported.",
                         "1 image skipped: its metadata could not be read.",
+                        NO_TRACK,
                     ];
                     assert_eq!(texts(&mut window), lines);
                 }
@@ -48783,9 +48888,11 @@ mod tests {
                     let worker = open(&mut window, &[]);
                     assert_eq!(worker.times_reads[0].1, std::slice::from_ref(&connected));
                     let lines = [
+                        FILES,
                         "2 images",
                         "Reading metadata: 0 of 1",
                         "1 image skipped: its disk is not connected.",
+                        NO_TRACK,
                     ];
                     assert_eq!(texts(&mut window), lines);
                     window.click_text("Cancel");
@@ -48795,7 +48902,7 @@ mod tests {
                     mark_only(&mut window, &[offline]);
                     let mut worker = FakeSubmit::new([]);
                     open_on(&mut window, &mut worker);
-                    assert_eq!(texts(&mut window)[..2], ["The 1 marked", "All 2 shown"]);
+                    assert_eq!(texts(&mut window)[1..3], ["The 1 marked", "All 2 shown"]);
                     window.click_text("Cancel");
 
                     std::fs::remove_file(&connected).unwrap();
@@ -48805,9 +48912,11 @@ mod tests {
                     let mut worker = FakeSubmit::new([]);
                     open_on(&mut window, &mut worker);
                     let lines = [
+                        FILES,
                         "2 images",
                         "1 image skipped: its disk is not connected.",
                         "1 image skipped: its file was not found.",
+                        NO_TRACK,
                     ];
                     assert_eq!(texts(&mut window), lines);
                     assert_eq!(window.loupe.message, None);
@@ -48838,7 +48947,7 @@ mod tests {
                     assert!(worker.times_reads.is_empty());
                     window.loupe.metadata.poll(&mut worker);
                     assert_eq!(worker.times_reads[0].1, files);
-                    let waiting = ["2 images", "Reading metadata: 0 of 2"];
+                    let waiting = [FILES, "2 images", "Reading metadata: 0 of 2", NO_TRACK];
                     assert_eq!(texts(&mut window), waiting);
                     window.click_text("Cancel");
 
@@ -48846,8 +48955,10 @@ mod tests {
                     worker.times_refusals.push_back(SubmitError::Stopped);
                     open_on(&mut window, &mut worker);
                     let lines = [
+                        FILES,
                         "2 images",
                         "2 images skipped: their metadata could not be read.",
+                        NO_TRACK,
                     ];
                     assert_eq!(texts(&mut window), lines);
                     assert!(worker.times_reads.is_empty());
@@ -48924,7 +49035,7 @@ mod tests {
                     let mut worker = open(&mut window, &[0, 1]);
                     answer(&mut window, &mut worker, &[(&files[0], Ok(CAMERA))]);
                     window.click_text("All 3 shown");
-                    assert_eq!(texts(&mut window)[2], "Reading metadata: 1 of 3");
+                    assert_eq!(texts(&mut window)[3], "Reading metadata: 1 of 3");
                     window.click_text("Cancel");
 
                     let old = worker.times_reads[0].0;
@@ -48947,7 +49058,13 @@ mod tests {
                             cancelled: true,
                         });
                     window.loupe.metadata.poll(&mut worker);
-                    let anew = ["The 2 marked", "All 3 shown", "Reading metadata: 0 of 2"];
+                    let anew = [
+                        FILES,
+                        "The 2 marked",
+                        "All 3 shown",
+                        "Reading metadata: 0 of 2",
+                        NO_TRACK,
+                    ];
                     assert_eq!(texts(&mut window), anew);
                 }
 
@@ -49066,7 +49183,7 @@ mod tests {
                     assert_eq!(window.loupe.metadata.pending_writes(), 0);
                     // The read still answers to the window: nothing was loaded again.
                     answer(&mut window, &mut worker, &[(&files[0], Ok(NONE))]);
-                    assert_eq!(texts(&mut window)[2], "Reading metadata: 1 of 2");
+                    assert_eq!(texts(&mut window)[3], "Reading metadata: 1 of 2");
 
                     // Closed, the same key reaches the library.
                     window.click_text("Cancel");
@@ -49244,10 +49361,649 @@ mod tests {
                             egui::Shape::Text(text) if text.galley.text().starts_with("Reading"))
                         })
                     });
-                    let lines = ["2 images", "1 image already has a position."];
+                    let lines = [
+                        FILES,
+                        "2 images",
+                        "1 image already has a position.",
+                        NO_TRACK,
+                    ];
                     assert_eq!(texts(&mut window), lines);
                     assert_eq!(bytes(&files), before);
                     assert_eq!(window.loupe.metadata.pending_writes(), 0);
+                }
+
+                // ---------- the GPX files (T680) ----------
+
+                use rawstride_map::{GpxError, GpxFile, GpxPoint, GpxTime, GpxTrack, LatLon};
+                use std::sync::mpsc::{Receiver, Sender, channel};
+
+                type ReadAnswer = Result<GpxFile, GpxError>;
+
+                /// 2026-07-15 00:00 UTC.
+                const DAY: i64 = 1_784_073_600;
+                const DEADLINE: Duration = Duration::from_secs(30);
+                const DAY_1: &str = "1 track, 2026-07-15 08:12–16:47 (UTC+02:00)";
+
+                /// The test's side of `Loupe::read_gpx`: each read waits for its answer.
+                struct Reads {
+                    asked: Receiver<(PathBuf, Sender<ReadAnswer>)>,
+                    /// Asked for but not answered yet.
+                    waiting: Vec<(PathBuf, Sender<ReadAnswer>)>,
+                    /// Every time egui asks its host for a frame.
+                    repaints: Receiver<()>,
+                }
+
+                impl Reads {
+                    fn of(window: &mut MapWindow) -> Self {
+                        let (ask, asked) = channel();
+                        let ask = Mutex::new(ask);
+                        window.loupe.read_gpx = Arc::new(move |path: &Path| {
+                            let (answer, answered) = channel();
+                            let _ = ask.lock().unwrap().send((path.to_path_buf(), answer));
+                            // A test that ends without answering lets the thread end.
+                            answered.recv().unwrap_or(Err(GpxError::Damaged))
+                        });
+                        let (repaint, repaints) = channel();
+                        window.ctx.set_request_repaint_callback(move |_| {
+                            let _ = repaint.send(());
+                        });
+                        Self {
+                            asked,
+                            waiting: Vec::new(),
+                            repaints,
+                        }
+                    }
+
+                    /// The read of the file whose path ends with `name`: threads start in any
+                    /// order.
+                    fn of_file(&mut self, name: &str) -> Sender<ReadAnswer> {
+                        loop {
+                            let found = self
+                                .waiting
+                                .iter()
+                                .position(|(path, _)| path.ends_with(name));
+                            if let Some(index) = found {
+                                let (path, answer) = self.waiting.swap_remove(index);
+                                assert!(path.is_absolute(), "{path:?}");
+                                return answer;
+                            }
+                            let asked = self.asked.recv_timeout(DEADLINE);
+                            let waiting = &self.waiting;
+                            self.waiting.push(asked.unwrap_or_else(|error| {
+                                panic!("{name} was not asked for: {error}, only {waiting:?}")
+                            }));
+                        }
+                    }
+
+                    fn answer(&mut self, name: &str, answer: ReadAnswer) {
+                        self.of_file(name).send(answer).unwrap();
+                    }
+
+                    /// Draws only when a frame is asked for, until the window's lines are `lines`.
+                    fn wait_for(&self, window: &mut MapWindow, lines: &[&str]) {
+                        self.wait_until(window, &format!("{lines:?}"), |shown| shown == lines);
+                    }
+
+                    /// As `wait_for`, until one of the lines holds `text`.
+                    fn wait_for_line(&self, window: &mut MapWindow, text: &str) {
+                        self.wait_until(window, text, |shown| {
+                            shown.iter().any(|line| line.contains(text))
+                        });
+                    }
+
+                    fn wait_until(
+                        &self,
+                        window: &mut MapWindow,
+                        what: &str,
+                        done: impl Fn(&[String]) -> bool,
+                    ) {
+                        let deadline = Instant::now() + DEADLINE;
+                        loop {
+                            let shown = texts(window);
+                            if done(&shown) {
+                                return;
+                            }
+                            let left = deadline.saturating_duration_since(Instant::now());
+                            let asked = self.repaints.recv_timeout(left);
+                            // Every frame here asks for another, so a frame alone is no end.
+                            assert!(
+                                asked.is_ok() && !left.is_zero(),
+                                "waited for {what} ({asked:?}), the window has {shown:?}"
+                            );
+                        }
+                    }
+                }
+
+                fn track(times: &[i64]) -> GpxFile {
+                    let points = times.iter().map(|&seconds| GpxPoint {
+                        time: GpxTime { seconds, nanos: 0 },
+                        position: LatLon {
+                            lat: 59.0,
+                            lon: 18.0,
+                        },
+                        altitude: None,
+                    });
+                    GpxFile {
+                        tracks: vec![GpxTrack {
+                            points: points.collect(),
+                        }],
+                        skipped: 0,
+                    }
+                }
+
+                /// 08:12 to 16:47 on 2026-07-15 in `gpx_zone`.
+                fn day_1() -> GpxFile {
+                    track(&[DAY + 372 * 60, DAY + 887 * 60])
+                }
+
+                /// The window without marks on one image, whose metadata is read: no line but the
+                /// files' comes or goes, and no frame is asked for by the read.
+                fn open_for_files(name: &str) -> (MapWindow, Reads) {
+                    let mut window = MapWindow::new(name);
+                    window.photos(1);
+                    let reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[]);
+                    finish(&mut window, &mut worker);
+                    let lines = [FILES, "1 image", UNREAD, NO_TRACK];
+                    assert_eq!(texts(&mut window), lines);
+                    (window, reads)
+                }
+
+                const UNREAD: &str = "1 image skipped: its metadata could not be read.";
+
+                /// Clicks Add…, whose dialog gives `files`, named in the window's folder.
+                fn add(window: &mut MapWindow, files: &[&str]) {
+                    let files = files.iter().map(|name| window.dir.join(name)).collect();
+                    let before = GPX_CHOICE.with(|choice| {
+                        let (chosen, asked) = &mut *choice.borrow_mut();
+                        *chosen = Some(files);
+                        *asked
+                    });
+                    window.click_text("Add…");
+                    assert_eq!(dialogs_opened(), before + 1);
+                    // The frame that takes what was typed while the dialog was open.
+                    window.frame(vec![]);
+                }
+
+                fn dialogs_opened() -> usize {
+                    GPX_CHOICE.with(|choice| choice.borrow().1)
+                }
+
+                /// Clicks Remove in the row of `name`, as the row shows it.
+                fn remove(window: &mut MapWindow, name: &str) {
+                    let shapes = window.frame(vec![]);
+                    let row = shapes.iter().position(|shape| {
+                        matches!(&shape.shape,
+                            egui::Shape::Text(text) if text.galley.text() == name)
+                    });
+                    let row = row.unwrap_or_else(|| panic!("no row of {name}"));
+                    let button = visible_menu_label(&shapes[row..], "Remove").unwrap();
+                    window.click(button);
+                }
+
+                #[test]
+                fn a_file_is_reading_then_shows_its_tracks_its_times_and_its_skipped_points() {
+                    let (mut window, mut reads) = open_for_files("gpx-file-row");
+                    add(&mut window, &["day1.gpx"]);
+                    let reading = [
+                        FILES,
+                        "day1.gpx",
+                        "Reading…",
+                        "1 image",
+                        UNREAD,
+                        CALCULATING,
+                    ];
+                    assert_eq!(texts(&mut window), reading);
+                    reads.answer("day1.gpx", Ok(day_1()));
+                    let read = [FILES, "day1.gpx", DAY_1, "1 image", UNREAD];
+                    reads.wait_for(&mut window, &read);
+
+                    add(&mut window, &["day2.gpx"]);
+                    let mut file = day_1();
+                    file.tracks.extend(track(&[DAY + 300 * 60]).tracks);
+                    file.skipped = 3;
+                    reads.answer("day2.gpx", Ok(file));
+                    let day_2 = "2 tracks, 2026-07-15 07:00–16:47 (UTC+02:00), 3 points skipped";
+                    let read = [
+                        FILES, "day1.gpx", DAY_1, "day2.gpx", day_2, "1 image", UNREAD,
+                    ];
+                    reads.wait_for(&mut window, &read);
+                }
+
+                #[test]
+                fn each_error_stands_in_its_row_without_the_path_and_leaves_no_track() {
+                    let errors = [
+                        (
+                            GpxError::Unreadable(std::io::Error::other("no access")),
+                            "The file could not be read: no access",
+                        ),
+                        (GpxError::TooLarge, "The file is larger than 100 MB."),
+                        (GpxError::Damaged, "The file is damaged or incomplete."),
+                        (GpxError::NotGpx, "The file is not a GPX file."),
+                        (GpxError::NoTrack, "The file has no recorded track."),
+                        (
+                            GpxError::NoUsablePoint { skipped: 2 },
+                            "The file has no track point with a usable time and position \
+                             (2 points skipped).",
+                        ),
+                    ];
+                    let (mut window, mut reads) = open_for_files("gpx-file-errors");
+                    let names = ["0.gpx", "1.gpx", "2.gpx", "3.gpx", "4.gpx", "5.gpx"];
+                    add(&mut window, &names);
+                    let mut lines = vec![FILES];
+                    for (name, (error, text)) in names.iter().zip(errors) {
+                        reads.answer(name, Err(error));
+                        lines.extend([name, text]);
+                        // The reads that waited for room start when an answer is taken in.
+                        reads.wait_for_line(&mut window, text);
+                    }
+                    lines.extend(["1 image", UNREAD, NO_TRACK]);
+                    reads.wait_for(&mut window, &lines);
+                }
+
+                #[test]
+                fn a_refused_file_stands_beside_a_good_one_that_is_used() {
+                    let (mut window, mut reads) = open_for_files("gpx-file-beside");
+                    add(&mut window, &["bad.gpx", "good.gpx"]);
+                    let damaged = "The file is damaged or incomplete.";
+                    reads.answer("bad.gpx", Err(GpxError::Damaged));
+                    let waiting = [
+                        FILES,
+                        "bad.gpx",
+                        damaged,
+                        "good.gpx",
+                        "Reading…",
+                        "1 image",
+                        UNREAD,
+                        CALCULATING,
+                    ];
+                    reads.wait_for(&mut window, &waiting);
+                    reads.answer("good.gpx", Ok(day_1()));
+                    let used = [
+                        FILES, "bad.gpx", damaged, "good.gpx", DAY_1, "1 image", UNREAD,
+                    ];
+                    reads.wait_for(&mut window, &used);
+                    remove(&mut window, "good.gpx");
+                    let refused = [FILES, "bad.gpx", damaged, "1 image", UNREAD, NO_TRACK];
+                    assert_eq!(texts(&mut window), refused);
+                }
+
+                #[test]
+                fn files_are_listed_once_in_their_order_and_taken_away_read_or_not() {
+                    let (mut window, mut reads) = open_for_files("gpx-file-list");
+                    add(&mut window, &["b.gpx", "a.gpx", "b.gpx"]);
+                    let both = [
+                        FILES,
+                        "b.gpx",
+                        "Reading…",
+                        "a.gpx",
+                        "Reading…",
+                        "1 image",
+                        UNREAD,
+                        CALCULATING,
+                    ];
+                    assert_eq!(texts(&mut window), both);
+                    add(&mut window, &["A.GPX"]);
+                    assert_eq!(texts(&mut window), both);
+                    assert_eq!(window.loupe.message, None);
+
+                    // One while it is read: its answer is thrown away.
+                    let late = reads.of_file("b.gpx");
+                    remove(&mut window, "b.gpx");
+                    let one = [FILES, "a.gpx", "Reading…", "1 image", UNREAD, CALCULATING];
+                    assert_eq!(texts(&mut window), one);
+                    late.send(Ok(track(&[0]))).unwrap();
+                    reads.answer("a.gpx", Ok(day_1()));
+                    let read = [FILES, "a.gpx", DAY_1, "1 image", UNREAD];
+                    reads.wait_for(&mut window, &read);
+
+                    // One that is read.
+                    remove(&mut window, "a.gpx");
+                    let none = [FILES, "1 image", UNREAD, NO_TRACK];
+                    assert_eq!(texts(&mut window), none);
+                }
+
+                #[test]
+                fn a_relative_path_is_the_same_file_as_its_absolute_one() {
+                    let (mut window, mut reads) = open_for_files("gpx-file-relative");
+                    let relative = PathBuf::from("gpx-file-relative.gpx");
+                    let absolute = std::env::current_dir().unwrap().join(&relative);
+                    window.loupe.add_gpx_files(vec![relative, absolute.clone()]);
+                    let one = [
+                        FILES,
+                        "gpx-file-relative.gpx",
+                        "Reading…",
+                        "1 image",
+                        UNREAD,
+                        CALCULATING,
+                    ];
+                    assert_eq!(texts(&mut window), one);
+                    reads.of_file(absolute.to_str().unwrap());
+                }
+
+                #[test]
+                fn files_with_the_same_name_show_their_folders_until_one_is_taken_away() {
+                    let (mut window, _reads) = open_for_files("gpx-file-names");
+                    add(
+                        &mut window,
+                        &["phone/day.gpx", "other.gpx", "watch/Day.gpx"],
+                    );
+                    let names = |window: &mut MapWindow| {
+                        let mut lines = texts(window);
+                        lines.retain(|line| line.contains(".gpx"));
+                        lines
+                    };
+                    let three = ["day.gpx (in phone)", "other.gpx", "Day.gpx (in watch)"];
+                    assert_eq!(names(&mut window), three);
+                    remove(&mut window, "day.gpx (in phone)");
+                    assert_eq!(names(&mut window), ["other.gpx", "Day.gpx"]);
+                }
+
+                #[test]
+                fn the_times_are_in_the_computers_zone_as_on_their_date() {
+                    let (mut window, mut reads) = open_for_files("gpx-file-times");
+                    let hour = |hours: i64| hours * 3_600;
+                    let winter = GPX_AUTUMN + hour(24 * 60);
+                    let files = [
+                        (
+                            "summer.gpx",
+                            [DAY, DAY + hour(1)],
+                            "1 track, 2026-07-15 02:00–03:00 (UTC+02:00)",
+                        ),
+                        (
+                            "winter.gpx",
+                            [winter, winter + hour(1)],
+                            "1 track, 2026-12-24 02:00–03:00 (UTC+01:00)",
+                        ),
+                        (
+                            "night.gpx",
+                            [DAY + hour(21), DAY + hour(23)],
+                            "1 track, 2026-07-15 23:00 (UTC+02:00) – 2026-07-16 01:00 (UTC+02:00)",
+                        ),
+                        (
+                            "change.gpx",
+                            [GPX_AUTUMN - 60, GPX_AUTUMN + 60],
+                            "1 track, 2026-10-25 02:59 (UTC+02:00) – 2026-10-25 02:01 (UTC+01:00)",
+                        ),
+                    ];
+                    add(&mut window, &files.map(|(name, ..)| name));
+                    let mut lines = vec![FILES];
+                    for (name, times, text) in files {
+                        reads.answer(name, Ok(track(&times)));
+                        // The read that waited for room starts when an answer is taken in.
+                        reads.wait_for_line(&mut window, text);
+                        lines.extend([name, text]);
+                    }
+                    lines.extend(["1 image", UNREAD]);
+                    reads.wait_for(&mut window, &lines);
+                }
+
+                #[test]
+                fn without_the_computers_zone_the_times_are_in_utc_and_say_so() {
+                    let mut window = MapWindow::new("gpx-file-utc");
+                    window.photos(1);
+                    window.loupe.computer_zone = || rawstride::computer_zone::ComputerZone {
+                        at_local: Box::new(|_| None),
+                        offset_at: Box::new(|_| None),
+                    };
+                    let mut reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[]);
+                    finish(&mut window, &mut worker);
+                    add(&mut window, &["day1.gpx"]);
+                    reads.answer("day1.gpx", Ok(day_1()));
+                    let utc = "1 track, 2026-07-15 06:12–14:47 (UTC)";
+                    let lines = [FILES, "day1.gpx", utc, "1 image", UNREAD];
+                    reads.wait_for(&mut window, &lines);
+                }
+
+                #[test]
+                fn a_files_answer_asks_for_a_frame_without_a_mouse_move() {
+                    let (mut window, mut reads) = open_for_files("gpx-file-frame");
+                    add(&mut window, &["day1.gpx"]);
+                    let mut frames = 0;
+                    // `MapWindow::frame` sends an event each time, for which egui wants a frame.
+                    while window.ctx.has_requested_repaint() {
+                        window.time += 0.1;
+                        let input = egui::RawInput {
+                            time: Some(window.time),
+                            ..Default::default()
+                        };
+                        let MapWindow { ctx, loupe, .. } = &mut window;
+                        let mut output = ctx.run_ui(input, |ui| loupe.draw_match_gpx(ui.ctx()));
+                        output.textures_delta.clear();
+                        frames += 1;
+                        assert!(frames < 100, "the window never settles");
+                    }
+                    while reads.repaints.try_recv().is_ok() {}
+                    reads.answer("day1.gpx", Ok(day_1()));
+                    let asked = reads.repaints.recv_timeout(DEADLINE);
+                    asked.expect("no frame was asked for when the file was read");
+                    let read = [FILES, "day1.gpx", DAY_1, "1 image", UNREAD];
+                    reads.wait_for(&mut window, &read);
+                }
+
+                #[test]
+                fn the_cancelled_dialog_changes_nothing() {
+                    let (mut window, _reads) = open_for_files("gpx-dialog-cancel");
+                    add(&mut window, &["day1.gpx"]);
+                    let before = texts(&mut window);
+                    let opened = dialogs_opened();
+                    window.click_text("Add…");
+                    assert_eq!(dialogs_opened(), opened + 1);
+                    assert_eq!(texts(&mut window), before);
+                    assert_eq!(window.loupe.message, None);
+                }
+
+                #[test]
+                fn a_click_or_escape_from_the_dialogs_time_does_nothing_and_the_next_one_acts() {
+                    let button = |pos, pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    let click = |pos| {
+                        let moved = egui::Event::PointerMoved(pos);
+                        vec![moved, button(pos, true), button(pos, false)]
+                    };
+                    let escape = vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }];
+                    let outside = egui::pos2(5.0, 690.0);
+                    let (mut window, _reads) = open_for_files("gpx-dialog-input");
+                    add(&mut window, &["day1.gpx"]);
+                    texts(&mut window);
+                    let shapes = window.frame(vec![]);
+                    let place = |text| visible_menu_label(&shapes, text).unwrap();
+                    let lines = texts(&mut window);
+                    let opened = dialogs_opened();
+                    for (what, events) in [
+                        ("Escape", escape.clone()),
+                        ("a click outside", click(outside)),
+                        ("Cancel", click(place("Cancel"))),
+                        ("Add…", click(place("Add…"))),
+                        ("Remove", click(place("Remove"))),
+                    ] {
+                        let before = dialogs_opened();
+                        window.click_text("Add…");
+                        window.frame(events);
+                        window.frame(vec![]);
+                        assert!(is_open(&window), "{what}");
+                        assert_eq!(dialogs_opened(), before + 1, "{what}");
+                        assert_eq!(texts(&mut window), lines, "{what}");
+                    }
+                    assert_eq!(dialogs_opened(), opened + 5);
+
+                    // A button pressed while the dialog was open and released after.
+                    window.click_text("Add…");
+                    let moved = egui::Event::PointerMoved(outside);
+                    window.frame(vec![moved, button(outside, true)]);
+                    window.frame(vec![]);
+                    window.frame(vec![button(outside, false)]);
+                    assert!(is_open(&window));
+                    window.frame(vec![]);
+
+                    // The same input later is the user's.
+                    window.time += 1.0;
+                    window.frame(click(outside));
+                    assert!(!is_open(&window));
+                    open(&mut window, &[]);
+                    texts(&mut window);
+                    window.click_text("Add…");
+                    window.frame(vec![]);
+                    window.frame(escape);
+                    assert!(!is_open(&window));
+                }
+
+                #[test]
+                fn the_focus_stays_when_rows_and_lines_come_and_go() {
+                    let focused = |window: &MapWindow| window.ctx.memory(|memory| memory.focused());
+                    let mut window = MapWindow::new("gpx-file-focus");
+                    let files = window.photos(2);
+                    let mut reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[0]);
+                    texts(&mut window);
+                    let cancel = focused(&window);
+                    assert!(cancel.is_some());
+                    add(&mut window, &["bad.gpx", "phone/day.gpx", "watch/day.gpx"]);
+                    texts(&mut window);
+                    // Cancel is last: the way round is Add…, the three rows, the two choices.
+                    window
+                        .ctx
+                        .memory_mut(|memory| memory.request_focus(cancel.unwrap()));
+                    let stops: Vec<_> = (0..7)
+                        .map(|_| {
+                            window.key(egui::Key::Tab, false);
+                            // From the last button the focus comes round in the next frame.
+                            window.frame(vec![]);
+                            focused(&window).unwrap()
+                        })
+                        .collect();
+                    assert_eq!(stops.last().copied(), cancel);
+                    assert_eq!(stops.iter().collect::<HashSet<_>>().len(), 7);
+
+                    let focus = |window: &mut MapWindow, index: usize| {
+                        window
+                            .ctx
+                            .memory_mut(|memory| memory.request_focus(stops[index]));
+                        window.frame(vec![]);
+                    };
+                    let stays = |window: &mut MapWindow, index: usize, what: &str| {
+                        texts(window);
+                        assert_eq!(focused(window), Some(stops[index]), "{index}: {what}");
+                    };
+                    // An error, longer than the text before it, and a line of the images.
+                    focus(&mut window, 3);
+                    reads.answer("bad.gpx", Err(GpxError::NoUsablePoint { skipped: 12 }));
+                    reads.wait_for_line(&mut window, "12 points");
+                    stays(&mut window, 3, "a file's answer");
+                    answer(&mut window, &mut worker, &[(&files[0], Ok(CAMERA))]);
+                    finish(&mut window, &mut worker);
+                    stays(&mut window, 3, "the images' answer");
+                    for index in [0, 5, 6] {
+                        focus(&mut window, index);
+                        let name = format!("more-{index}.gpx");
+                        window.loupe.add_gpx_files(vec![window.dir.join(&name)]);
+                        stays(&mut window, index, "a row comes");
+                        let row = texts(&mut window).contains(&name);
+                        assert!(row, "{name}");
+                    }
+                    // Another row goes, and with it this row's folder name.
+                    let shapes = window.frame(vec![]);
+                    assert!(visible_menu_label(&shapes, "day.gpx (in phone)").is_some());
+                    remove(&mut window, "day.gpx (in phone)");
+                    remove(&mut window, "bad.gpx");
+                    // The click took the focus away. The next frame is the first without the row.
+                    focus(&mut window, 3);
+                    stays(&mut window, 3, "a row goes");
+                    // The button with the focus is still that of its own file.
+                    window.key(egui::Key::Enter, false);
+                    let lines = texts(&mut window);
+                    assert!(!lines.iter().any(|line| line.starts_with("day.gpx")));
+                    assert!(lines.iter().any(|line| line == "more-0.gpx"), "{lines:?}");
+                }
+
+                #[test]
+                fn a_long_name_keeps_its_button_inside_the_window() {
+                    let (mut window, _reads) = open_for_files("gpx-file-long");
+                    for length in [40, 55, 62, 66, 70, 74, 78, 120] {
+                        let name = format!("{}.gpx", "w ".repeat(length / 2));
+                        window.loupe.add_gpx_files(vec![window.dir.join(&name)]);
+                        texts(&mut window);
+                        let shapes = window.frame(vec![]);
+                        let button = shapes.iter().find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text) if text.galley.text() == "Remove" => Some(text),
+                            _ => None,
+                        });
+                        let button = button.unwrap();
+                        assert_eq!(button.galley.rows.len(), 1, "{length}");
+                        let right = button.visual_bounding_rect().right();
+                        assert!(right <= 770.0, "{length}: {right}");
+                        remove(&mut window, &name);
+                    }
+                }
+
+                #[test]
+                fn closing_waits_for_no_file_and_the_window_opens_again_without_files() {
+                    let (mut window, mut reads) = open_for_files("gpx-file-again");
+                    add(&mut window, &["day1.gpx", "day2.gpx"]);
+                    let late = reads.of_file("day1.gpx");
+                    window.click_text("Cancel");
+                    assert!(!is_open(&window));
+
+                    open(&mut window, &[]);
+                    let anew = [FILES, "1 image", "Reading metadata: 0 of 1", NO_TRACK];
+                    assert_eq!(texts(&mut window), anew);
+                    late.send(Ok(day_1())).unwrap();
+                    assert_eq!(texts(&mut window), anew);
+                    // The file chosen again is read again.
+                    add(&mut window, &["day1.gpx"]);
+                    reads.answer("day1.gpx", Ok(track(&[DAY])));
+                    let one = "1 track, 2026-07-15 02:00–02:00 (UTC+02:00)";
+                    let read = [
+                        FILES,
+                        "day1.gpx",
+                        one,
+                        "1 image",
+                        "Reading metadata: 0 of 1",
+                    ];
+                    reads.wait_for(&mut window, &read);
+                }
+
+                /// With the program's own reader, which `prepare_loupe` sets.
+                #[test]
+                fn a_real_gpx_file_is_read_and_a_missing_one_refused() {
+                    let mut window = MapWindow::new("gpx-file-real");
+                    window.photos(1);
+                    let gpx = "<gpx><trk><trkseg>\
+                         <trkpt lat=\"59.5\" lon=\"18.25\"><time>2026-07-15T06:12:00Z</time></trkpt>\
+                         <trkpt lat=\"59.6\" lon=\"18.25\"><time>2026-07-15T14:47:00Z</time></trkpt>\
+                         <trkpt lat=\"59.7\" lon=\"18.25\"></trkpt>\
+                         </trkseg></trk></gpx>";
+                    let path = window.dir.join("day1.gpx");
+                    std::fs::write(&path, gpx).unwrap();
+                    let mut worker = open(&mut window, &[]);
+                    finish(&mut window, &mut worker);
+                    add(&mut window, &["day1.gpx", "gone.gpx"]);
+                    window.wait_for_text(&format!("{DAY_1}, 1 point skipped"));
+                    let shapes =
+                        frames_until(&mut window, "the missing file's error", |_, shapes| {
+                            !["Reading…", CALCULATING]
+                                .iter()
+                                .any(|text| visible_menu_label(shapes, text).is_some())
+                        });
+                    assert!(visible_menu_label(&shapes, NO_TRACK).is_none());
+                    let lines = texts(&mut window);
+                    assert_eq!(lines[3], "gone.gpx");
+                    assert!(lines[4].starts_with("The file could not be read: "));
+                    let folder = window.dir.to_str().unwrap();
+                    assert!(!lines[4].contains(folder) && !lines[4].contains("gone"));
+                    assert_eq!(lines[5..], ["1 image", UNREAD]);
+                    assert_eq!(std::fs::read(&path).unwrap(), gpx.as_bytes());
                 }
             }
         }

@@ -13,7 +13,7 @@ use rawstride_map::{GpxError, GpxFile, GpxTime, GpxTrack, TrackMatcher};
 const MAX_READS: usize = 3;
 
 /// Reads one GPX file; `read_gpx` except in tests.
-pub(crate) type ReadGpx = Arc<dyn Fn(&Path) -> Result<GpxFile, GpxError> + Send + Sync>;
+pub type ReadGpx = Arc<dyn Fn(&Path) -> Result<GpxFile, GpxError> + Send + Sync>;
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Tells one adding of a file from every other, also of the same file.
@@ -26,6 +26,13 @@ pub struct ListedGpx {
     id: FileId,
     /// A thread has been started for it.
     started: bool,
+}
+
+impl ListedGpx {
+    /// Tells this adding of the file from every other in the same window.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
 }
 
 #[derive(Debug)]
@@ -180,6 +187,11 @@ impl GpxFiles {
     /// Whether a file is still being read or the tracks prepared.
     pub(crate) fn calculating(&self) -> bool {
         self.matcher().is_none() && self.usable().is_none_or(|usable| !usable.is_empty())
+    }
+
+    /// Whether no file is there, or none of them has tracks and none is being read.
+    pub(crate) fn without_tracks(&self) -> bool {
+        self.usable().is_some_and(|usable| usable.is_empty())
     }
 
     /// The files with tracks, or `None` while any file is being read.

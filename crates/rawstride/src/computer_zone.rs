@@ -1,5 +1,9 @@
-//! The computer's time zone as on an image's own date (ADR 0028 L7-Q5, L7-Q18, L7-Q19).
+//! The computer's time zone as on an image's own date (ADR 0028 L7-Q5, L7-Q18, L7-Q19) and at a
+//! moment in UTC (L7-Q25).
 
+use std::fmt;
+
+use rawstride_map::GpxTime;
 use rawstride_metadata::ImageTime;
 
 /// The time zone at one local time.
@@ -14,17 +18,57 @@ pub struct ZoneAtTime {
 /// Gives the zone at an image's local date and time, `None` when it cannot be had.
 pub type ZoneAt = Box<dyn Fn(&ImageTime) -> Option<ZoneAtTime> + Send>;
 
+/// Gives the zone at a moment, in minutes east of UTC, `None` when it cannot be had.
+pub type OffsetAt = Box<dyn Fn(GpxTime) -> Option<i16> + Send>;
+
+/// One zone in both directions.
+pub struct ComputerZone {
+    pub at_local: ZoneAt,
+    pub offset_at: OffsetAt,
+}
+
+impl fmt::Debug for ComputerZone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ComputerZone").finish_non_exhaustive()
+    }
+}
+
 /// The computer's zone as it is set now, with each year's own rules.
 #[cfg(windows)]
-pub fn computer_zone() -> ZoneAt {
+pub fn computer_zone() -> ComputerZone {
     let zone = windows::Zone::current();
-    Box::new(move |local| zone.as_ref()?.at(local))
+    let same = zone.clone();
+    ComputerZone {
+        at_local: Box::new(move |local| zone.as_ref()?.at(local)),
+        offset_at: Box::new(move |moment| same.as_ref()?.offset_at(moment)),
+    }
 }
 
 /// Not known outside Windows: no zone is ever guessed.
 #[cfg(not(windows))]
-pub fn computer_zone() -> ZoneAt {
-    Box::new(|_| None)
+pub fn computer_zone() -> ComputerZone {
+    ComputerZone {
+        at_local: Box::new(|_| None),
+        offset_at: Box::new(|_| None),
+    }
+}
+
+/// The offset at `moment`. `to_local` converts whole seconds counted from 1601, as Windows does.
+#[cfg(any(windows, test))]
+fn offset_at(moment: GpxTime, to_local: impl Fn(i64) -> Option<i64>) -> Option<i16> {
+    /// Seconds from 1601-01-01 to 1970-01-01.
+    const FROM_1601_TO_1970: i64 = 11_644_473_600;
+
+    let utc = moment.seconds.checked_add(FROM_1601_TO_1970)?;
+    whole_minutes(to_local(utc)? - utc)
+}
+
+#[cfg(any(windows, test))]
+fn whole_minutes(seconds: i64) -> Option<i16> {
+    if seconds % 60 != 0 {
+        return None;
+    }
+    i16::try_from(seconds / 60).ok()
 }
 
 /// The zone at `local`. `to_utc` and `to_local` convert whole seconds counted from any one moment.
@@ -45,17 +89,15 @@ fn zone_at(
         let other = to_local(near)? - near;
         in_clock_change |= other != offset && to_local(local - other)? == local;
     }
-    if offset % 60 != 0 {
-        return None;
-    }
     Some(ZoneAtTime {
-        minutes: i16::try_from(offset / 60).ok()?,
+        minutes: whole_minutes(offset)?,
         in_clock_change,
     })
 }
 
 #[cfg(windows)]
 mod windows {
+    use rawstride_map::GpxTime;
     use rawstride_metadata::ImageTime;
     use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows_sys::Win32::System::Time::{
@@ -64,11 +106,12 @@ mod windows {
         TzSpecificLocalTimeToSystemTimeEx,
     };
 
-    use super::{ZoneAtTime, zone_at};
+    use super::{ZoneAtTime, offset_at, zone_at};
 
     /// File-time units (100 ns) per second.
     const UNITS: i64 = 10_000_000;
 
+    #[derive(Clone)]
     pub(super) struct Zone(pub(super) DYNAMIC_TIME_ZONE_INFORMATION);
 
     impl Zone {
@@ -92,6 +135,11 @@ mod windows {
                 wMilliseconds: 0,
             })?;
             zone_at(local, |time| self.to_utc(time), |time| self.to_local(time))
+        }
+
+        /// The fraction of the second is left out here too.
+        pub(super) fn offset_at(&self, moment: GpxTime) -> Option<i16> {
+            offset_at(moment, |time| self.to_local(time))
         }
 
         fn to_utc(&self, local: i64) -> Option<i64> {
@@ -195,6 +243,39 @@ mod tests {
         );
     }
 
+    fn moment(seconds: i64) -> GpxTime {
+        GpxTime {
+            seconds,
+            nanos: 999_999_999,
+        }
+    }
+
+    #[test]
+    fn the_offset_at_a_moment_changes_with_the_clock_and_counts_from_1970() {
+        // `to_local` counts from 1601, where the made-up zone's summer lies in its first year.
+        let at = |since_1601: i64| offset_at(moment(since_1601 - 11_644_473_600), to_local);
+        assert_eq!(at(SPRING - 1), Some(60));
+        assert_eq!(at(SPRING), Some(120));
+        assert_eq!(at(AUTUMN - 1), Some(120));
+        assert_eq!(at(AUTUMN), Some(60));
+
+        let asked = std::cell::Cell::new(0);
+        let far_west = |time| {
+            asked.set(time);
+            Some(time - 9 * HOUR - 30 * 60)
+        };
+        // 2000-01-01, which is day 145,731 since 1601.
+        assert_eq!(offset_at(moment(946_684_800), far_west), Some(-570));
+        assert_eq!(asked.get(), 145_731 * 86_400);
+    }
+
+    #[test]
+    fn a_moment_that_cannot_be_converted_has_no_offset() {
+        assert_eq!(offset_at(moment(0), |_| None), None);
+        assert_eq!(offset_at(moment(0), |time| Some(time + 30)), None);
+        assert_eq!(offset_at(moment(i64::MAX), Some), None);
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn outside_windows_the_zone_is_unknown() {
@@ -208,7 +289,9 @@ mod tests {
             nanosecond: 0,
             zone: rawstride_metadata::ImageZone::Missing,
         };
-        assert_eq!(computer_zone()(&time), None);
+        let zone = computer_zone();
+        assert_eq!((zone.at_local)(&time), None);
+        assert_eq!((zone.offset_at)(moment(0)), None);
     }
 
     #[cfg(windows)]
@@ -221,7 +304,7 @@ mod tests {
 
         use super::super::windows::Zone;
         use super::super::{ZoneAtTime, computer_zone};
-        use super::ImageTime;
+        use super::{GpxTime, ImageTime, moment};
 
         /// The zone with this registry key name, by which Windows finds each year's rules.
         fn zone(key: &str) -> Zone {
@@ -306,16 +389,42 @@ mod tests {
         fn a_date_before_the_time_windows_counts_from_has_no_zone() {
             let zone = zone("W. Europe Standard Time");
             assert_eq!(zone.at(&time((1600, 7, 15), (12, 0))), None);
+            // The last second of 1600.
+            assert_eq!(zone.offset_at(moment(-11_644_473_601)), None);
+            assert_eq!(zone.offset_at(moment(i64::MAX)), None);
+        }
+
+        #[test]
+        fn the_offset_at_a_moment_is_that_of_its_side_of_the_clock_change() {
+            let around = |zone: &Zone, change: i64| {
+                [change - 60, change + 60].map(|time| zone.offset_at(moment(time)))
+            };
+            let europe = zone("W. Europe Standard Time");
+            // 2026-03-29 and 2026-10-25, both at 01:00 UTC.
+            assert_eq!(around(&europe, 1_774_746_000), [Some(60), Some(120)]);
+            assert_eq!(around(&europe, 1_792_890_000), [Some(120), Some(60)]);
+            // 2007-03-11 07:00 UTC; the year before, the change came in April.
+            let eastern = zone("Eastern Standard Time");
+            assert_eq!(around(&eastern, 1_173_596_400), [Some(-300), Some(-240)]);
+            assert_eq!(eastern.offset_at(moment(1_142_856_000)), Some(-300));
         }
 
         #[test]
         fn the_computers_own_zone_is_known() {
-            let zone = computer_zone()(&time((2026, 7, 15), (12, 0))).unwrap();
+            let zone = computer_zone();
+            let at_local = (zone.at_local)(&time((2026, 7, 15), (12, 0))).unwrap();
             assert!(
-                (-14 * 60..=14 * 60).contains(&zone.minutes),
+                (-14 * 60..=14 * 60).contains(&at_local.minutes),
                 "{} minutes",
-                zone.minutes
+                at_local.minutes
             );
+            // 2026-07-15 12:00 in that zone.
+            let noon = 1_784_116_800 - i64::from(at_local.minutes) * 60;
+            let noon = GpxTime {
+                seconds: noon,
+                nanos: 0,
+            };
+            assert_eq!((zone.offset_at)(noon), Some(at_local.minutes));
         }
     }
 }
