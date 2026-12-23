@@ -76,8 +76,8 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      hand (`catalog_answer_held` among them).
    - Chain review, 3b: the map has its own state and its own use of the tiles, not the tab's, and a long
      track is thinned out for the drawing only.
-   - **3a in two (L7-Q22).** **3a-1** (T679): the command, the window, the images and their read, every list of open
-     dialogs, closing. **3a-2**: what follows, from T679's first draft and its cold read:
+   - **3a in two (L7-Q22).** **3a-1** (T679, done): the command, the window, the images and their read, every list of open
+     dialogs, closing. **3a-2** (T680): what follows, from T679's first draft and its cold read:
      - *GPX files:* "Add…" opens Windows' file dialog for one or several `.gpx` files; the function that takes the
        chosen paths is one of its own, so that no test opens the dialog. Paths are made absolute. A row for each: its name, a
        button that takes it away, and "Reading…", its error, or its number of tracks, the times it covers and its
