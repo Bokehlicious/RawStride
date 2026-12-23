@@ -71,7 +71,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      ExifTool reads the same values from it as from its own write of the same change (in `check.ps1`, which has
      ExifTool), and its listing of everything else is unchanged.
 
-   - The split: **2a** (T693) single values and a new sidecar; **2b** lists, languages and
+   - The split: **2a** (T693, done 2026-12-24) single values and a new sidecar; **2b** lists, languages and
      structures.
    - Chain review, 2b: a structure's fields that RawStride does not know are kept (Q-E31). Today they
      are left out by the reading (`build_struct`, `read.rs`) and lost when the structure is written, for example
@@ -115,6 +115,9 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      write, and ExifTool's reading of the changed values in the copy must equal the plan's.
    - From T692, 4b: reading a made-up file of 63 MB took up to 2.7 s and 1.3 GB (the agent's measurement on Linux).
      Decide whether the write needs a lower limit than 64 MB; a larger sidecar goes to ExifTool as today.
+   - From T693, 4b: ExifTool reads white space at the ends, tabs and line breaks from our files exactly as written. Its own
+     write, given as an argument, loses one space at the start of a text, and an empty list elsewhere in the file
+     (seen in the darktable sample). So the two ways of writing can differ there.
    - Chain review, 4b: only a refusal is followed by ExifTool's writing. A full disk, a lock or an ExifTool that has
      stopped fails as today. The second attempt has a name and a journal entry of its own.
    - Chain review, 4c: ratings and rotations send no report to the shell today, and the metadata window, the

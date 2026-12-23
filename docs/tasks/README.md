@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T693](T693-changing-one-value-in-a-sidecar.md) | H2: changing single values, and a new sidecar | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

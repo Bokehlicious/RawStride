@@ -674,3 +674,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T675](T675-reading-a-gpx-file.md) | Reading the recorded tracks of a GPX file with `quick-xml`, and refusing a damaged one whole (ADR 0028 L6, L6-Q1, L6-Q3–L6-Q6, L6-Q10–L6-Q12) |
 | [T676](T676-matching-images-to-tracks.md) | Matching images to GPX tracks: the zone, the clock's error, the longest gap, several tracks and altitude, or the reason for no position (ADR 0028 L6, L6-Q2, L6-Q3, L6-Q6–L6-Q9, L6-Q13, L6-Q14) |
 | [T692](T692-reading-a-sidecars-build.md) | Reading how a `.xmp` sidecar is built, or why RawStride does not change it itself; nothing uses it yet (ADR 0032 H2, Q-E15, Q-E23, Q-E27) |
+| [T693](T693-changing-one-value-in-a-sidecar.md) | Changing, adding and removing single values in a `.xmp` sidecar, and the text of a new one, checked at every change; nothing uses it yet (ADR 0032 H2, Q-E4, Q-E15, Q-E27) |
