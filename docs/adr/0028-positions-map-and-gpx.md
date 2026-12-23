@@ -31,7 +31,7 @@
   check (§5); L6's and L7's walkthrough, the steps' goal (§4.15); L6's questions (§4.16), `quick-xml`
   approved as a direct dependency among them (L6-Q11).
 - **Decided by the owner, 2026-12-23:** L7 moved forward, before ADR 0030 K10a2 (§5); L7's questions
-  (§4.17), L-Q6 among them.
+  (§4.17), L-Q6 among them; the time zone automatic and no field for the clock (L7-Q5, L7-Q6).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -678,6 +678,8 @@ the track, 2 already have a position.
 The track's times are in UTC. An image's own time zone is used when it has one, otherwise the zone
 chosen in the window. If the camera's clock was 37 seconds wrong, the owner types that in, and the
 images move on the map. A capture time already corrected in RawStride is used as corrected.
+*(Changed by L7-Q5 and L7-Q6, 2026-12-23: the computer's zone is used without a choice, unless the
+owner chooses another; a wrong clock is corrected with Adjust Capture Time… before.)*
 
 An image between two track points is placed between them, in proportion to the time. Where the
 track was broken for more than five minutes, the image gets no position. That limit can be changed.
@@ -708,7 +710,7 @@ clock comes after it (L-Q14).
 | L6-Q5 | Single points without a time or with an impossible position | Skipped, and their number is shown. A file with no usable point left is refused |
 | L6-Q6 | No altitude in one of the two nearest points | The image gets a position but no altitude |
 | L6-Q7 | Images without a time zone | One chosen zone holds for the whole run. A trip over two zones or a change to summer time is matched in one run per part |
-| L6-Q8 | The direction of the clock's error | What the user types is added to the camera's time: a clock 37 seconds slow is +37. It also holds for images with a time zone of their own |
+| L6-Q8 | The direction of the clock's error | What the user types is added to the camera's time: a clock 37 seconds slow is +37. It also holds for images with a time zone of their own. **Not used by L7** (L7-Q6, owner, 2026-12-23) |
 | L6-Q9 | An image without a capture time | No position, and it is counted separately. The file's modification date is never used instead |
 | L6-Q10 | Very large files | A file over 100 MB is refused. The limit is an estimate, not measured |
 | L6-Q11 | The library that reads the file | `quick-xml`, approved as a direct dependency of `rawstride-map` (**changes L2-Q5**). Before, it was in `Cargo.lock` only through the interface's Linux parts. Its licence is MIT, compatible with ADR 0002 (checked by the reviewer, 2026-12-23, version 0.41.0) |
@@ -728,13 +730,22 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q2 | The step in two parts | Yes: **L7a** the window with the files, the map and the counts, which writes nothing; **L7b** the writing. One hand check for both, when L7b is done: the window first, then the writing, on copies of images |
 | L7-Q3 | Where the code is until the hand check | On a branch of its own. It goes into `feature/gui-workspace` after the owner's hand check, an exception for L7, since it writes to many images at once |
 | L7-Q4 | Which images | The marked ones; with none marked, all that the tab shows. The window can change between the two |
-| L7-Q5 | The time zone suggested | The computer's, with summer or winter time as on the first image's date. It holds only for images without a zone of their own, and the window says how many have one |
-| L7-Q6 | The camera's clock was wrong | The user chooses whether it was fast or slow and types hours, minutes and seconds. The images' capture times are not changed |
+| L7-Q5 | The time zone | The image's capture time and the GPX file decide. An image's own zone is used when it has one. For an image without one the computer's zone is used, with summer or winter time as on **that image's own date**. Another zone can be chosen in the window, for images taken abroad; the choice is shown only when some image has no zone of its own, with their number. **Changed the same day** (owner, 2026-12-23, after the chain review); before: one zone for the run, suggested from the first image's date. It also changes L6-Q7, where one chosen zone held for the whole run, and §2.4's sketch |
+| L7-Q6 | The camera's clock was wrong | No field for it: the photographer sees to it that the camera's clock is right. A wrong capture time is corrected first with Adjust Capture Time… (ADR 0020), and the corrected time is used. The cost: the images' capture times are changed, not only the matching. **Changed the same day** (owner, 2026-12-23); before: a field for a fast or slow clock. It leaves out the offset of §2.4 and §4.15 and L6-Q8's use; with it L-Q14 ("From a photo of the clock…") has nothing to fill in |
 | L7-Q7 | Images that already have a position | A box, ticked from the start, leaves them as they are; the camera's position counts too (L-Q3). When it is unticked the window says how many positions are replaced |
 | L7-Q8 | A damaged or unusable track file | The error stands beside the file, and the other files are still used. The window also says how many points were skipped (L6-Q5) |
 | L7-Q9 | Images that get no position | Counted by reason: outside the track, too long a gap, no capture time, an impossible time zone |
 | L7-Q10 | Stopping, and a file that cannot be written | Images already written keep their position, and the rest are left as they were. A file that fails does not stop the others and goes into the error list. A Stop button for this does not exist before L7 and is made in L7b |
 | L7-Q11 | Images on a disk not connected | Left as they are, and counted in the window |
+| L7-Q12 | Closing the program during a run | As Stop: images begun are finished, the rest are left as they were, and the user is told how many |
+| L7-Q13 | Mark Written Images when a filter hides some of them | Those shown are marked, and the text says how many are hidden. The filter is not changed |
+| L7-Q14 | An image whose zone cannot be understood | No position; counted as an impossible time zone |
+| L7-Q15 | Catalog tabs | The window reads the image files there too, since the catalog has no time zone: an exception from L-Q19 for this window |
+| L7-Q16 | The zone at a date | The feature `Win32_System_Time` of `windows-sys`, already a dependency, approved for `rawstride`. No new library |
+| L7-Q17 | The chain's size | Seven tasks: the window and its map are two, the write and its button are two. One hand check, as L7-Q2 |
+
+L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
+for images on both sides of a clock change is not needed with L7-Q5 as changed.
 
 The menu item is **Match GPX Track…** in the Edit menu, after Metadata…, without a key (L-Q13).
 

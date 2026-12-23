@@ -1,6 +1,6 @@
 # ADR 0028 L7: the chain
 
-The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q11 §4.17;
+The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q17 §4.17;
 the owner, 2026-12-23). Written by the reviewer, 2026-12-23, the last task's lines first.
 
 **The two parts approved by the owner, 2026-12-23** (L7-Q2, L7-Q3): L7a writes nothing, L7b writes; one
@@ -10,8 +10,9 @@ task before it is Done (`reviewing.md` §6 point 5).
 
 **Chain review (2026-12-23, a fresh agent; the reviewer checked in the code the findings that a wrong
 position, mark or write rests on):** the order holds; task 5 needs task 4's answer per image. Its
-findings are written below as requirements ("Chain review:") of the task they concern. Tasks 3 and 4 are
-too large; the split below is proposed. **Waiting for the owner:** the questions at the end.
+findings are written below as requirements ("Chain review:") of the task they concern. Tasks 3 and 4
+were split after it (L7-Q17), and its questions were decided the same day (L7-Q12–L7-Q16, and L7-Q5 and
+L7-Q6 changed).
 
 Built on (read in the code, 2026-12-23): `read_gpx` and `TrackMatcher` (`rawstride-map`); the position
 batch of Set Position for Marked (`start_position_batch`, `metadata.rs`) and its write, which checks
@@ -26,7 +27,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
 
 ## Part L7a: the window, nothing is written
 
-1. **What the images hold.** The user notices nothing. For the chosen images: the capture time in use
+1. **What the images hold** (T677; `rawstride-metadata`). The user notices nothing. For the chosen images: the capture time in use
    (ADR 0020: XMP before Exif) with its fraction and its own zone, and whether the image has a position,
    the camera's included; or that it could not be read.
    - The same answer in a folder tab and a catalog tab.
@@ -35,8 +36,8 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - Chain review: time, fraction, zone and position come from one new read of the file. The reading in
      `rawstride-metadata`'s `read.rs` already puts XMP before Exif with fraction and zone; the catalog
      has neither.
-   - Chain review: a zone that is there but cannot be understood is told apart from no zone, so the
-     chosen zone is never used for it silently.
+   - Chain review: a zone that is there but cannot be understood is told apart from no zone, so another
+     zone is never used for it silently (L7-Q14).
    - Chain review: the read can be cancelled; it holds back later writes in the worker.
 2. **The window's calculation**, without drawing. From the files, the images and the choices: which
    image gets which position, and every count the window shows (L7-Q4–L7-Q9, L7-Q11).
@@ -44,8 +45,9 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      100 MB limit are measured (T675, L6-Q10).
    - The same file added twice counts once. A file can be taken away again.
    - The number on the button is the number of images that would be written.
-   - Chain review: the suggested zone follows the rules of the first image's date, tested with a summer
-     and a winter date.
+   - L7-Q5: an image without a zone gets the computer's as on its own date, tested with a summer and a
+     winter date, unless the user has chosen another. The clock's error is always 0 (L7-Q6). The feature
+     `Win32_System_Time` is added here (L7-Q16).
    - Chain review: images that cannot be written are left out and counted, as Set Position for Marked
      does: a file type without metadata support, an export, an image missing from its disk. An image
      that could not be read has its own count and is never written, whatever the box says.
@@ -53,12 +55,12 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      the image.
    - Chain review: the tracks are prepared away from the interface's thread, and only when the files
      change. A late answer from a file taken away, or after the window closed, is thrown away.
-3. **The window.** Edit ▸ Match GPX Track…; the files, the images, the zone, the clock, the longest gap,
-   the two boxes, the map with the track and the images, the counts. The write button is there but
+3. **The window.** Edit ▸ Match GPX Track…; the files, the images, the zone when some image has none, the
+   longest gap, the two boxes, the map with the track and the images, the counts. The write button is there but
    greyed until L7b.
    - The map moves and the counts change as the user types, without the window stopping.
    - Closing the window forgets the files (L-Q16) and stops the reading.
-   - Chain review, the split proposed: **3a** the window with the files, the choices and the counts;
+   - Chain review, split (L7-Q17): **3a** the window with the files, the choices and the counts;
      **3b** its map.
    - Chain review: reached from the Edit menu in the contact sheet, the map and the preview, in folder and
      catalog tabs. Greyed with no images shown and while a batch or a save of metadata runs, so no
@@ -78,8 +80,8 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - Protects the files: each file is its own safe write. With the box ticked, an image that has got a
      position since the window counted keeps it. A RAW file is never changed. Stop never breaks a write
      that has begun; it only leaves out those not begun.
-   - Never two batches at once. Closing the program waits as for the other batches.
-   - Chain review, the split proposed: **4a** the batch in the metadata layer, its Stop and its answers;
+   - Never two batches at once. Closing the program works as Stop (L7-Q12).
+   - Chain review, split (L7-Q17): **4a** the batch in the metadata layer, its Stop and its answers;
      **4b** the button and the row in Tasks.
    - Chain review, 4a: one answer per image: written, left as it was, failed or not reached. A write that
      changed nothing is not "written"; today's batch counts it so.
@@ -101,16 +103,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - Chain review: the images are found by path when the button is clicked. A written image becomes the
      current one and the preview closes, since Remove Position acts on the marked images only in the
      contact sheet and the map, and only when the current one is among them. Greyed when the tab is gone.
+   - Images hidden by a filter are not marked; the text says how many (L7-Q13).
    - Chain review: the summary waits for other open dialogs.
 
 Then the owner's hand check of both parts, after the walkthrough (§4.15).
-
-## Waiting for the owner (the chain review's questions, 2026-12-23)
-
-1. Closing the program during a run: today at most 5 seconds, then the rest is listed as not saved.
-2. Mark Written Images when a filter hides some of them.
-3. Images without a zone on both sides of a clock change, where one zone is wrong for some.
-4. An image whose zone cannot be understood.
-5. The window reads the files also in a catalog tab (L-Q19 says that no file is read there).
-6. The feature `Win32_System_Time` of `windows-sys` in `rawstride`'s `Cargo.toml`, for the zone at a date.
-7. The split of tasks 3 and 4, seven tasks in all.
