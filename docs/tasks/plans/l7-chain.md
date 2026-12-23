@@ -92,7 +92,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      - Two boxes, ticked: "Leave images that have a position as they are", "Include altitude".
      - *The counts,* one line each and only when not 0: those that get a position; how many replace one; left
        because they have one; no position, by each reason; L7-Q19's line. "Write {n} Images", greyed until 4b.
-   - **3a-2 in two (L7-Q23).** **3a-2a** (T680): the files, their rows and times, no track and calculating. **3a-2b**:
+   - **3a-2 in two (L7-Q23).** **3a-2a** (T680, done): the files, their rows and times, no track and calculating. **3a-2b** (T681):
      the zone field, the gap, the boxes, the counts and the greyed button, as above, and from T680's cold read:
      - The zone in use is worked out before the rows are drawn: the field's only while it is shown, otherwise the
        computer's. If it changes during a frame, another frame is asked for. While the typed zone cannot be understood
