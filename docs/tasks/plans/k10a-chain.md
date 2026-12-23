@@ -158,7 +158,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      image found again is in the number but not in the tab, and an export whose link an update has
      just found is not in the number but still in the tab. The tabs follow as they do today.
    - Counted only while the numbers are seen (K-Q216, the owner, 2026-12-23).
-5. **The window: New, Edit and Remove** (T674; `rawstride`: the window, the menus, the texts, the
+5. **The window: New, Edit and Remove** (T674, done; `rawstride`: the window, the menus, the texts, the
    glossary). The user notices: the plus sign on the section's heading opens the window (K-Q180);
    Edit… and Remove… in a collection's right-click menu (K-Q181, K-Q185).
    - Looks like: the window of "Filter…" (`draw_filter_window`, `draw_filter_row`), and today's

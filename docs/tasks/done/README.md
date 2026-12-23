@@ -670,3 +670,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T671](T671-smart-collections-and-their-file.md) | The list of smart collections and its file beside the settings: names, identities, safe saving, and what a newer version wrote is kept (ADR 0030 K10a1) |
 | [T672](T672-the-collections-section-and-tab.md) | The library's section Collections and a collection's catalog tab, and what happens to open tabs when the collections are read again (ADR 0030 K10a1) |
 | [T673](T673-the-collections-numbers.md) | The number of images in each collection's row, counted one at a time behind the open tabs and only while the numbers are seen (ADR 0030 K10a1, K-Q186, K-Q216) |
+| [T674](T674-the-collections-window.md) | The window that makes and edits a smart collection, the plus sign, Edit… and Remove… (ADR 0030 K10a1, K-Q180, K-Q181, K-Q184, K-Q185, K-Q208–K-Q210, K-Q217) |

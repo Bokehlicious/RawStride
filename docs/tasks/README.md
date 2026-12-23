@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T674](T674-the-collections-window.md) | K10a1: New, Edit and Remove of a smart collection | Open |
 
 ## Writing a task (owner and reviewer)
 
