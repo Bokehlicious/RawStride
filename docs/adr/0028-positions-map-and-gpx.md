@@ -743,6 +743,10 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q15 | Catalog tabs | The window reads the image files there too, since the catalog has no time zone: an exception from L-Q19 for this window |
 | L7-Q16 | The zone at a date | The feature `Win32_System_Time` of `windows-sys`, already a dependency, approved for `rawstride`. No new library |
 | L7-Q17 | The chain's size | Seven tasks: the window and its map are two, the write and its button are two. One hand check, as L7-Q2 |
+| L7-Q18 | The computer's zone cannot be had for the image's date | No position; counted as an impossible time zone. The program never guesses |
+| L7-Q19 | An image without its own zone, taken in the hour that a clock change repeats or skips | Summer time in the repeated hour and winter time in the skipped one, as Windows does. The window shows a line with their number, only when there are such images, so that the user can check them on the map |
+
+L7-Q18 and L7-Q19 come from T678's cold read (owner, 2026-12-23).
 
 L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
 for images on both sides of a clock change is not needed with L7-Q5 as changed.

@@ -1,4 +1,4 @@
-# T678. L7: what the Match GPX Track window calculates — Blocked
+# T678. L7: what the Match GPX Track window calculates — Open
 
 - **Why:** ADR 0028 L7 (§2.4, §4.17), task 2 of [`plans/l7-chain.md`](plans/l7-chain.md). The window must
   say which image gets which position, and how many get none and why, before anything is written. The user
@@ -37,8 +37,11 @@
        pass as none.
      - Windows answers with `TzSpecificLocalTimeToSystemTimeEx`; the form without `Ex` differs in the hour a
        change skips. `local_offset_seconds` (`tasks.rs`) is not used: it gives today's zone, and 0 when it fails.
-     - **Waits for the owner:** the computer's zone cannot be had for the image's date.
-     - **Waits for the owner:** the hour that a clock change repeats or skips.
+     - The computer's zone cannot be had for the image's date: no position, counted as an impossible time
+       zone; never UTC or today's zone in its place (L7-Q18).
+     - In the hour that a clock change repeats, summer time is used, and in the hour it skips, winter time, as
+       Windows does. The result says how many of the images to be written got the computer's zone in such an
+       hour (L7-Q19).
   4. **The other choices:** the longest gap (five minutes from the start); the box that leaves images that have
      a position as they are, ticked from the start (L7-Q7); whether the altitude is written. The clock's
      error is always 0 (L7-Q6). An altitude the write refuses (beyond 100,000 m either way) counts as none;
@@ -64,7 +67,8 @@
   the test; on Windows, the zone W. Europe Standard Time given by the test (GitHub's computer may be on UTC): a
   summer and a winter date, the repeated and the skipped hour, and two years that change on different dates; an
   altitude at and over the limit; a damaged file beside a good one; the same file twice; a file taken away while
-  it is read; closed while a file is read; results that come in parts; a read that ends early or never starts.
+  it is read; closed while a file is read; results that come in parts; a read that ends early or never starts; no zone from the computer; the number in a repeated and a skipped hour,
+  none for an image with its own or a chosen zone.
   Tests with the thread follow `docs/TESTING.md` §4.8.
 - **Not in this task:** the window, its texts and the map (tasks 3a and 3b); asking the metadata worker or
   `main.rs`; writing; remembering a file (L-Q16).
@@ -81,3 +85,4 @@
 |---|---|---|
 | 2026-12-23 | Blocked | Added, task 2 of [`plans/l7-chain.md`](plans/l7-chain.md). Waits for its cold read |
 | 2026-12-23 | Blocked | Cold read (a fresh agent; the reviewer checked it in the code): not ready. Written in: nothing to be written while tracks are prepared; the order of the files; a group for no track; an impossible chosen zone no longer stops every image; the end of the metadata read; both paths; Windows' function and its test; `check.ps1`; what 3a, 3b and 4 need. Two questions for the owner: a date for which Windows gives no zone, and the hour that a clock change repeats |
+| 2026-12-23 | Open | The owner approved both proposals: L7-Q18 and L7-Q19 (ADR 0028 §4.17) |

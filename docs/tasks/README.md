@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T678](T678-the-gpx-windows-calculation.md) | L7: what the Match GPX Track window calculates | Blocked |
+| [T678](T678-the-gpx-windows-calculation.md) | L7: what the Match GPX Track window calculates | Open |
 
 ## Writing a task (owner and reviewer)
 

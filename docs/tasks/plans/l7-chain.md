@@ -1,6 +1,6 @@
 # ADR 0028 L7: the chain
 
-The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q17 §4.17;
+The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q19 §4.17;
 the owner, 2026-12-23). Written by the reviewer, 2026-12-23, the last task's lines first.
 
 **The two parts approved by the owner, 2026-12-23** (L7-Q2, L7-Q3): L7a writes nothing, L7b writes; one
@@ -40,7 +40,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - Chain review: a zone that is there but cannot be understood is told apart from no zone, so another
      zone is never used for it silently (L7-Q14).
    - Chain review: the read can be cancelled; it holds back later writes in the worker.
-2. **The window's calculation**, without drawing. From the files, the images and the choices: which
+2. **The window's calculation** (T678), without drawing. From the files, the images and the choices: which
    image gets which position, and every count the window shows (L7-Q4–L7-Q9, L7-Q11).
    - The GPX files are read away from the interface's thread; time and memory for a file near the
      100 MB limit are measured (T675, L6-Q10).
@@ -63,6 +63,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - Closing the window forgets the files (L-Q16) and stops the reading.
    - Chain review, split (L7-Q17): **3a** the window with the files, the choices and the counts;
      **3b** its map.
+   - 3a shows the line of L7-Q19 only when there are such images, and "no track" before a usable file is chosen.
    - Chain review: reached from the Edit menu in the contact sheet, the map and the preview, in folder and
      catalog tabs. Greyed with no images shown and while a batch or a save of metadata runs, so no
      capture time is read that is about to change. With only images on disks not connected it says
