@@ -33,6 +33,8 @@ rawstride-map = { path = "crates/rawstride-map" }
 egui = { version = "=0.38.1", default-features = false }
 eframe = { version = "=0.38.1", default-features = false, features = ["glow", "accesskit", "default_fonts", "clipboard"] }
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
+# Reads GPX files in rawstride-map (ADR 0028 L6-Q11).
+quick-xml = { version = "=0.41.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

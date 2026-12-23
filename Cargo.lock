@@ -2801,6 +2801,9 @@ dependencies = [
 [[package]]
 name = "rawstride-map"
 version = "0.12.0"
+dependencies = [
+ "quick-xml",
+]
 
 [[package]]
 name = "rawstride-metadata"
