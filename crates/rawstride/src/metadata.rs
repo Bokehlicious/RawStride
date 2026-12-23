@@ -19,8 +19,8 @@ use rawstride_metadata::template_file::TemplateFile;
 use rawstride_metadata::write_plan::WriteNotice;
 use rawstride_metadata::{
     CaptureTimeChange, CaptureTimeReport, DeleteError, MetadataWorker, Moved, PositionRead,
-    PositionsCancel, PreparedDelete, Rating, RequestId, SubmitError, WorkerEvent, WriteError,
-    supports_rating,
+    PositionsCancel, PreparedDelete, Rating, RequestId, SubmitError, TimeAndPositionRead,
+    WorkerEvent, WriteError, supports_rating,
 };
 
 use crate::camera_data::{CameraAnswer, CameraDataCache};
@@ -46,6 +46,12 @@ pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
     fn read_filter_values(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError>;
 
     fn read_positions(
+        &mut self,
+        images: Vec<PathBuf>,
+    ) -> Result<(RequestId, PositionsCancel), SubmitError>;
+
+    /// Capture times and positions for the Match GPX Track window (ADR 0028 L7).
+    fn read_times_and_positions(
         &mut self,
         images: Vec<PathBuf>,
     ) -> Result<(RequestId, PositionsCancel), SubmitError>;
@@ -137,6 +143,13 @@ impl MetadataSubmit for MetadataWorker {
         images: Vec<PathBuf>,
     ) -> Result<(RequestId, PositionsCancel), SubmitError> {
         MetadataWorker::read_positions(self, images)
+    }
+
+    fn read_times_and_positions(
+        &mut self,
+        images: Vec<PathBuf>,
+    ) -> Result<(RequestId, PositionsCancel), SubmitError> {
+        MetadataWorker::read_times_and_positions(self, images)
     }
 
     fn write_edits(&mut self, image: PathBuf, edits: Vec<Edit>) -> Result<RequestId, SubmitError> {
@@ -501,11 +514,24 @@ pub(crate) struct PositionsRead {
     pub finished: bool,
 }
 
+/// The read of the Match GPX Track window (ADR 0028 L7), apart from `PositionsRead`, which other
+/// commands use.
+struct TimesRead {
+    /// Still to be sent; empty once it is.
+    images: Vec<PathBuf>,
+    sent: Option<(RequestId, PositionsCancel)>,
+    /// What came since it was last taken.
+    results: Vec<TimeAndPositionRead>,
+    /// No more comes: it is done, or the worker has stopped.
+    ended: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct MetadataCache {
     filter_read: Option<(RequestId, Vec<PathBuf>)>,
     filter_answers: Vec<(PathBuf, Result<FilterValues, String>)>,
     positions_read: Option<PositionsRead>,
+    times_read: Option<TimesRead>,
     images: HashMap<PathBuf, ImageMetadata>,
     load_request: Option<RequestId>,
     pending_read: Option<Vec<PathBuf>>,
@@ -702,6 +728,55 @@ impl MetadataCache {
     pub(crate) fn take_positions(&mut self) -> Option<Vec<PositionRead>> {
         self.positions_read.as_ref().filter(|read| read.finished)?;
         self.positions_read.take().map(|read| read.results)
+    }
+
+    /// Starts the read of the Match GPX Track window in place of an earlier one. `poll` sends it,
+    /// and tries again while the worker's queue is full.
+    pub(crate) fn start_times_read(&mut self, images: Vec<PathBuf>) {
+        self.stop_times_read();
+        self.times_read = Some(TimesRead {
+            ended: images.is_empty(),
+            images,
+            sent: None,
+            results: Vec::new(),
+        });
+    }
+
+    /// Stops the read and forgets it: an answer that comes after is thrown away.
+    pub(crate) fn stop_times_read(&mut self) {
+        if let Some((_, cancel)) = self.times_read.take().and_then(|read| read.sent) {
+            cancel.cancel();
+        }
+    }
+
+    /// What has come since the last call, and whether that was all.
+    pub(crate) fn take_times_read(&mut self) -> (Vec<TimeAndPositionRead>, bool) {
+        match &mut self.times_read {
+            Some(read) => (std::mem::take(&mut read.results), read.ended),
+            None => (Vec::new(), true),
+        }
+    }
+
+    fn times_read_of(&mut self, id: RequestId) -> Option<&mut TimesRead> {
+        let sent = |read: &&mut TimesRead| read.sent.as_ref().is_some_and(|(sent, _)| *sent == id);
+        self.times_read.as_mut().filter(sent)
+    }
+
+    fn send_times_read(&mut self, worker: &mut impl MetadataSubmit) {
+        let Some(read) = &mut self.times_read else {
+            return;
+        };
+        if read.ended || read.sent.is_some() {
+            return;
+        }
+        match worker.read_times_and_positions(read.images.clone()) {
+            Ok(sent) => {
+                read.sent = Some(sent);
+                read.images = Vec::new();
+            }
+            Err(SubmitError::QueueFull) => {}
+            Err(SubmitError::Stopped) => read.ended = true,
+        }
     }
 
     /// Keys metadata by absolute path so it matches the paths sent to the view core.
@@ -1070,6 +1145,8 @@ impl MetadataCache {
         self.push_failures(&mut failures, rating_failures, FailedWrite::Rating);
         let rotation_failures = self.orientations.pump(worker);
         self.push_failures(&mut failures, rotation_failures, FailedWrite::Rotation);
+        // Last: the worker makes the writes sent after this read wait until it is done.
+        self.send_times_read(worker);
         failures
     }
 
@@ -1276,6 +1353,9 @@ impl MetadataCache {
                         );
                         read.done = read.total;
                         read.finished = true;
+                    }
+                    if let Some(read) = &mut self.times_read {
+                        read.ended = true;
                     }
                     // The `add_files` reads can never finish either: each fails on its own
                     // (T250), the sent ones in request order, then the waiting paths.
@@ -2603,8 +2683,16 @@ impl MetadataCache {
             }
             WorkerEvent::RatingsRead { .. } => {}
             WorkerEvent::CatalogValuesRead { .. } => {}
-            WorkerEvent::TimesAndPositionsRead { .. }
-            | WorkerEvent::TimesAndPositionsFinished { .. } => {}
+            WorkerEvent::TimesAndPositionsRead { id, results, .. } => {
+                if let Some(read) = self.times_read_of(id) {
+                    read.results.extend(results);
+                }
+            }
+            WorkerEvent::TimesAndPositionsFinished { id, .. } => {
+                if let Some(read) = self.times_read_of(id) {
+                    read.ended = true;
+                }
+            }
             WorkerEvent::FilterValuesRead { id, values } => {
                 if let Some((_, paths)) = self.filter_read.take_if(|(sent, _)| *sent == id) {
                     if paths.len() == values.len() {
@@ -2787,13 +2875,15 @@ impl UnsavedRatings {
 /// finish or `EXIT_WAIT_LIMIT` passes. A batch's failed images are listed with the failures.
 /// The clock and the sleep are passed in so the wait can be
 /// tested without real time. The turns that wait for their embedded value are not waited for
-/// (the reader's answers come through `main.rs`) but are listed as pending.
+/// (the reader's answers come through `main.rs`) but are listed as pending. The read of the Match
+/// GPX Track window is stopped first, since the writes can lie behind it in the worker's queue.
 pub(crate) fn finish_pending_writes(
     cache: &mut MetadataCache,
     worker: &mut impl MetadataSubmit,
     mut now: impl FnMut() -> Instant,
     mut sleep: impl FnMut(Duration),
 ) -> UnsavedRatings {
+    cache.stop_times_read();
     let mut unsaved = UnsavedRatings::default();
     let waiting = |cache: &MetadataCache| {
         cache.pending_writes() > 0 || cache.editor_saving() || cache.batch_running()
@@ -3008,6 +3098,9 @@ pub(crate) mod tests {
         camera_responses: VecDeque<Result<RequestId, SubmitError>>,
         filter_reads: Vec<(RequestId, Vec<PathBuf>)>,
         pub(crate) position_reads: Vec<(RequestId, Vec<PathBuf>, PositionsCancel)>,
+        pub(crate) times_reads: Vec<(RequestId, Vec<PathBuf>, PositionsCancel)>,
+        /// Why the next `read_times_and_positions` calls are refused, in order.
+        pub(crate) times_refusals: VecDeque<SubmitError>,
         next_metadata_id: RequestId,
         /// The image and edits of every `write_edits` call, with the id each was given.
         pub(crate) edits_writes: Vec<(RequestId, PathBuf, Vec<Edit>)>,
@@ -3149,6 +3242,181 @@ pub(crate) mod tests {
                 (images[1].clone(), Err(submit_error(SubmitError::Stopped)))
             ]
         );
+    }
+
+    // --- The read of the Match GPX Track window (ADR 0028 L7, T679) ---
+
+    fn time_read(path: &Path) -> TimeAndPositionRead {
+        let held = rawstride_metadata::TimeAndPosition {
+            capture_time: None,
+            position: rawstride_metadata::ImagePosition::Missing,
+        };
+        (path.to_owned(), Ok(held))
+    }
+
+    fn times_part(id: RequestId, images: &[&PathBuf]) -> WorkerEvent {
+        WorkerEvent::TimesAndPositionsRead {
+            id,
+            results: images.iter().map(|path| time_read(path)).collect(),
+            done: images.len(),
+            total: images.len(),
+        }
+    }
+
+    fn times_paths(cache: &mut MetadataCache) -> (Vec<PathBuf>, bool) {
+        let (results, ended) = cache.take_times_read();
+        (results.into_iter().map(|(path, _)| path).collect(), ended)
+    }
+
+    #[test]
+    fn the_times_read_is_given_part_by_part_beside_a_position_read() {
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        let images = ["a.jpg", "b.jpg"].map(PathBuf::from);
+        cache
+            .request_positions(&mut worker, images.to_vec())
+            .unwrap();
+        cache.start_times_read(images.to_vec());
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.times_reads.len(), 1);
+        assert_eq!(worker.times_reads[0].1, images);
+        assert_eq!(times_paths(&mut cache), (vec![], false));
+
+        let id = worker.times_reads[0].0;
+        for image in &images {
+            worker.events.push_back(times_part(id, &[image]));
+            assert!(cache.poll(&mut worker).is_empty());
+            assert_eq!(times_paths(&mut cache), (vec![image.clone()], false));
+        }
+        worker
+            .events
+            .push_back(WorkerEvent::TimesAndPositionsFinished {
+                id,
+                cancelled: false,
+            });
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(times_paths(&mut cache), (vec![], true));
+        // It is sent once, and the position read of the other commands is as it was.
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.times_reads.len(), 1);
+        assert!(!cache.positions_read().unwrap().finished);
+        assert!(!worker.position_reads[0].2.is_cancelled());
+    }
+
+    #[test]
+    fn a_times_read_waits_for_room_in_the_queue_and_ends_when_the_worker_stops() {
+        let images = vec![PathBuf::from("a.jpg")];
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        worker
+            .times_refusals
+            .extend([SubmitError::QueueFull, SubmitError::QueueFull]);
+        cache.start_times_read(images.clone());
+        for _ in 0..2 {
+            assert!(cache.poll(&mut worker).is_empty());
+            assert!(worker.times_reads.is_empty());
+            assert_eq!(times_paths(&mut cache), (vec![], false));
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.times_reads[0].1, images);
+
+        // Stopped after the read was sent: what had come is still given.
+        let id = worker.times_reads[0].0;
+        cache.apply(times_part(id, &[&images[0]]), &mut Vec::new());
+        cache.drain(|| Err(TryRecvError::Disconnected), &mut Vec::new());
+        assert_eq!(times_paths(&mut cache), (images.clone(), true));
+
+        // Stopped before it was sent.
+        cache.start_times_read(images.clone());
+        cache.drain(|| Err(TryRecvError::Disconnected), &mut Vec::new());
+        assert_eq!(times_paths(&mut cache), (vec![], true));
+        cache.start_times_read(images);
+        worker.times_refusals.push_back(SubmitError::Stopped);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(times_paths(&mut cache), (vec![], true));
+        assert_eq!(worker.times_reads.len(), 1);
+
+        // Nothing to read.
+        cache.start_times_read(Vec::new());
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(times_paths(&mut cache), (vec![], true));
+        assert_eq!(worker.times_reads.len(), 1);
+    }
+
+    #[test]
+    fn a_stopped_times_read_throws_its_late_answers_away_also_for_the_next_one() {
+        let image = PathBuf::from("a.jpg");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        cache.start_times_read(vec![image.clone()]);
+        assert!(cache.poll(&mut worker).is_empty());
+        cache.stop_times_read();
+        assert!(worker.times_reads[0].2.is_cancelled());
+
+        cache.start_times_read(vec![image.clone()]);
+        assert!(cache.poll(&mut worker).is_empty());
+        let (old, new) = (worker.times_reads[0].0, worker.times_reads[1].0);
+        worker.events.extend([
+            times_part(old, &[&image]),
+            WorkerEvent::TimesAndPositionsFinished {
+                id: old,
+                cancelled: true,
+            },
+        ]);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(times_paths(&mut cache), (vec![], false));
+        assert!(!worker.times_reads[1].2.is_cancelled());
+
+        worker.events.push_back(times_part(new, &[&image]));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(times_paths(&mut cache), (vec![image.clone()], false));
+
+        // Stopped while it waits for room: it is never sent.
+        worker.times_refusals.push_back(SubmitError::QueueFull);
+        cache.start_times_read(vec![image]);
+        assert!(cache.poll(&mut worker).is_empty());
+        cache.stop_times_read();
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.times_reads.len(), 2);
+    }
+
+    #[test]
+    fn a_rating_that_waits_is_sent_before_the_times_read() {
+        let path = PathBuf::from("rawstride-times-order.jpg");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        cache.set_rating(&path, RatingKey::Stars(4)).unwrap();
+        cache.start_times_read(vec![path]);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.operations, ["write", "read_times_and_positions"]);
+    }
+
+    #[test]
+    fn closing_the_program_stops_the_times_read_before_it_waits_for_a_rating_behind_it() {
+        let path = std::env::current_dir().unwrap().join("exit-times.jpg");
+        let mut cache = MetadataCache::default();
+        let mut worker = FakeSubmit::new([]);
+        cache.start_times_read(vec![path.clone()]);
+        assert!(cache.poll(&mut worker).is_empty());
+        cache.set_rating(&path, RatingKey::Stars(4)).unwrap();
+        worker.write_result = Some(Ok(()));
+        let cancel = worker.times_reads[0].2.clone();
+        let mut asked = 0;
+
+        let unsaved = finish_pending_writes(
+            &mut cache,
+            &mut worker,
+            || {
+                asked += 1;
+                assert!(cancel.is_cancelled(), "the wait began before the stop");
+                Instant::now()
+            },
+            |_| {},
+        );
+
+        assert!(asked > 0);
+        assert!(unsaved.is_empty(), "{unsaved:?}");
+        assert_eq!(worker.write_attempts, [path]);
     }
 
     #[test]
@@ -3563,6 +3831,8 @@ pub(crate) mod tests {
                 camera_responses: VecDeque::new(),
                 filter_reads: Vec::new(),
                 position_reads: Vec::new(),
+                times_reads: Vec::new(),
+                times_refusals: VecDeque::new(),
                 next_metadata_id: 500,
                 edits_writes: Vec::new(),
                 next_edits_id: 900,
@@ -3729,6 +3999,21 @@ pub(crate) mod tests {
             self.next_metadata_id += 1;
             let cancel = PositionsCancel::default();
             self.position_reads.push((id, images, cancel.clone()));
+            Ok((id, cancel))
+        }
+
+        fn read_times_and_positions(
+            &mut self,
+            images: Vec<PathBuf>,
+        ) -> Result<(RequestId, PositionsCancel), SubmitError> {
+            self.operations.push("read_times_and_positions");
+            if let Some(refusal) = self.times_refusals.pop_front() {
+                return Err(refusal);
+            }
+            let id = self.next_metadata_id;
+            self.next_metadata_id += 1;
+            let cancel = PositionsCancel::default();
+            self.times_reads.push((id, images, cancel.clone()));
             Ok((id, cancel))
         }
 

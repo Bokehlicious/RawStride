@@ -881,6 +881,10 @@ pub fn command_text(command: Command) -> String {
         Command::RotateLeft => "Rotate Left".to_owned(),
         Command::RotateRight => "Rotate Right".to_owned(),
         Command::AdjustCaptureTime => "Adjust Capture Time…".to_owned(),
+        Command::MatchGpxTrack => {
+            use crate::match_gpx_text::{MatchGpxWindowText, match_gpx_window_text};
+            match_gpx_window_text(MatchGpxWindowText::MenuItem).to_owned()
+        }
         Command::ToggleMode => "RAW ↔ JPEG".to_owned(),
         Command::DeleteToRecycleBin => "Delete to Recycle Bin".to_owned(),
         Command::DeleteRejected => "Delete Rejected Images".to_owned(),
@@ -1317,6 +1321,7 @@ mod tests {
                 "Mark All",
                 "Unmark All",
                 "Metadata…",
+                "Match GPX Track…",
                 "No stars",
                 "1 star",
                 "2 stars",
@@ -1424,6 +1429,8 @@ mod tests {
             Some("Ctrl+A"),
             Some("Esc"),
             Some("M"),
+            // Match GPX Track… has no key (T679).
+            None,
             Some("0"),
             Some("1"),
             Some("2"),
