@@ -25,7 +25,8 @@ use crate::value::{Metadata, PositionChange};
 use crate::write_plan::FileState;
 use crate::{
     BackendFactory, CameraData, CaptureTimeChange, CaptureTimeReport, Error, ExifTool, FocusPoint,
-    FolderValues, MetadataBackend, Rating, Result, ToolVersion,
+    FolderValues, ImagePosition, ImageTime, MetadataBackend, Rating, Result, TimeAndPosition,
+    ToolVersion,
 };
 
 const ENTRY: &str = "test_support::fake_exiftool_entry";
@@ -194,6 +195,8 @@ pub(crate) struct FakeFactory {
     starts: Arc<AtomicUsize>,
     log: Arc<Mutex<Vec<String>>>,
     images: Arc<Mutex<FakeImages>>,
+    capture_times: HashMap<PathBuf, ImageTime>,
+    failed_batch: Option<PathBuf>,
     before_read: Option<BeforeRead>,
 }
 
@@ -206,6 +209,8 @@ impl FakeFactory {
             starts: Arc::new(AtomicUsize::new(0)),
             log: Arc::new(Mutex::new(Vec::new())),
             images: Arc::default(),
+            capture_times: HashMap::new(),
+            failed_batch: None,
             before_read: None,
         }
     }
@@ -222,6 +227,17 @@ impl FakeFactory {
 
     pub(crate) fn with_images(mut self, images: FakeImages) -> Self {
         self.images = Arc::new(Mutex::new(images));
+        self
+    }
+
+    pub(crate) fn with_capture_times(mut self, times: HashMap<PathBuf, ImageTime>) -> Self {
+        self.capture_times = times;
+        self
+    }
+
+    /// Fails the whole time and position batch whose first image is `first`.
+    pub(crate) fn with_failed_batch(mut self, first: PathBuf) -> Self {
+        self.failed_batch = Some(first);
         self
     }
 
@@ -255,6 +271,8 @@ impl BackendFactory for FakeFactory {
             calls: 0,
             log: Arc::clone(&self.log),
             images: Arc::clone(&self.images),
+            capture_times: self.capture_times.clone(),
+            failed_batch: self.failed_batch.clone(),
             before_read: self.before_read.clone(),
         }))
     }
@@ -266,6 +284,8 @@ pub(crate) struct FakeBackend {
     calls: usize,
     log: Arc<Mutex<Vec<String>>>,
     images: Arc<Mutex<FakeImages>>,
+    capture_times: HashMap<PathBuf, ImageTime>,
+    failed_batch: Option<PathBuf>,
     before_read: Option<BeforeRead>,
 }
 
@@ -353,6 +373,42 @@ impl MetadataBackend for FakeBackend {
                 (image.clone(), result)
             })
             .collect()
+    }
+
+    fn read_times_and_positions(
+        &mut self,
+        images: &[PathBuf],
+        _fallback: Fallback,
+    ) -> Result<Vec<(PathBuf, Result<TimeAndPosition>)>> {
+        self.record(
+            "read_times_and_positions",
+            images.first().map(PathBuf::as_path),
+        );
+        if let Some(before_read) = &self.before_read {
+            before_read(images);
+        }
+        if self.failed_batch.is_some() && images.first() == self.failed_batch.as_ref() {
+            return Err(Error::ExifTool("fake backend: batch failed".into()));
+        }
+        let stored = self.images.lock().unwrap();
+        Ok(images
+            .iter()
+            .map(|image| {
+                let result = match stored.get(image) {
+                    Some(Ok(metadata)) => Ok(TimeAndPosition {
+                        capture_time: self.capture_times.get(image).copied(),
+                        position: ImagePosition::from_metadata(
+                            metadata,
+                            metadata.has_xmp_gps(),
+                            false,
+                        ),
+                    }),
+                    Some(Err(error)) => Err(Error::ExifTool(error.clone())),
+                    None => Err(Error::ExifTool("fake backend".to_string())),
+                };
+                (image.clone(), result)
+            })
+            .collect())
     }
 
     fn read_focus_point(&mut self, image: &Path) -> Result<Option<FocusPoint>> {

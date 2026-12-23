@@ -2603,6 +2603,8 @@ impl MetadataCache {
             }
             WorkerEvent::RatingsRead { .. } => {}
             WorkerEvent::CatalogValuesRead { .. } => {}
+            WorkerEvent::TimesAndPositionsRead { .. }
+            | WorkerEvent::TimesAndPositionsFinished { .. } => {}
             WorkerEvent::FilterValuesRead { id, values } => {
                 if let Some((_, paths)) = self.filter_read.take_if(|(sent, _)| *sent == id) {
                     if paths.len() == values.len() {

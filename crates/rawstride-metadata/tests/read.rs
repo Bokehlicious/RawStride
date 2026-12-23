@@ -17,7 +17,9 @@ use rawstride_metadata::read::{FileNotice, MetadataRead};
 use rawstride_metadata::reconcile::{FileKind, IimDigest};
 use rawstride_metadata::value::{ConflictRule, LangAlt, Origin, StructValue, Value};
 use rawstride_metadata::write_plan::{ExifPresent, XmpPresent};
-use rawstride_metadata::{ExifTool, FilterValues};
+use rawstride_metadata::{
+    ExifTool, FilterValues, ImagePosition, ImageTime, ImageZone, PositionOrigin,
+};
 
 /// The small baseline JPEG of `crates/rawstride-thumbcache/src/jpeg_fixture.rs`, copied.
 const SMALL: &[u8] = &[
@@ -489,6 +491,158 @@ fn filter_and_catalog_values_share_xmp_camera_and_absent_positions() {
         catalog,
         images.into_iter().zip(positions).collect::<Vec<_>>()
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sidecar with `exif:DateTimeOriginal` as given, without ExifTool's own check of the value.
+fn capture_time_sidecar(value: &str) -> String {
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/">
+   <exif:DateTimeOriginal>{value}</exif:DateTimeOriginal>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"#
+    )
+}
+
+/// The capture time with fraction and zone, and the position, of JPEGs and of RAW files with a
+/// sidecar (ADR 0028 L7, T677). The malformed XMP zone is written as text, not with ExifTool.
+#[test]
+fn times_zones_and_positions_are_read_back() {
+    let mut et = exiftool();
+    let dir = temp_dir("times-positions");
+    let images = [
+        "camera.jpg",
+        "bad-zone.jpg",
+        "sidecar.ARW",
+        "bad-xmp-zone.ARW",
+    ]
+    .map(|name| dir.join(name));
+    for image in &images {
+        std::fs::write(image, SMALL).unwrap();
+    }
+    let mut tags = CAMERA_GPS.to_vec();
+    tags.extend([
+        "-ExifIFD:DateTimeOriginal=2026:10:27 14:28:37",
+        "-ExifIFD:SubSecTimeOriginal=25",
+        "-ExifIFD:OffsetTimeOriginal=+01:00",
+    ]);
+    write(&mut et, &images[0], &tags);
+    write(
+        &mut et,
+        &images[1],
+        &[
+            "-ExifIFD:DateTimeOriginal=2026:10:27 14:28:37",
+            "-ExifIFD:OffsetTimeOriginal#=abc",
+        ],
+    );
+    write(
+        &mut et,
+        &dir.join("sidecar.xmp"),
+        &[
+            "-XMP-exif:DateTimeOriginal=2026:10:27 15:28:37.4-05:30",
+            "-XMP-exif:GPSLatitude=55.5",
+            "-XMP-exif:GPSLongitude=-13.25",
+        ],
+    );
+    std::fs::write(
+        dir.join("bad-xmp-zone.xmp"),
+        capture_time_sidecar("2026-10-27T15:28:37.25+1:00"),
+    )
+    .unwrap();
+
+    let time = |hour, nanosecond, zone| {
+        Some(ImageTime {
+            year: 2026,
+            month: 10,
+            day: 27,
+            hour,
+            minute: 28,
+            second: 37,
+            nanosecond,
+            zone,
+        })
+    };
+    let expected = [
+        (
+            time(14, 250_000_000, ImageZone::Minutes(60)),
+            Some((-33.9, -151.2, PositionOrigin::Camera)),
+        ),
+        (time(14, 0, ImageZone::Unreadable), None),
+        (
+            time(15, 400_000_000, ImageZone::Minutes(-330)),
+            Some((55.5, -13.25, PositionOrigin::Added)),
+        ),
+        (time(15, 250_000_000, ImageZone::Unreadable), None),
+    ];
+    let reads = et
+        .read_times_and_positions(&images, Fallback::Windows1252)
+        .unwrap();
+    assert_eq!(reads.len(), images.len());
+    for (((path, read), image), (capture_time, position)) in
+        reads.into_iter().zip(&images).zip(expected)
+    {
+        assert_eq!(&path, image);
+        let read = read.unwrap();
+        assert_eq!(read.capture_time, capture_time, "{}", image.display());
+        match (read.position, position) {
+            (ImagePosition::Missing, None) => {}
+            (
+                ImagePosition::Found {
+                    latitude,
+                    longitude,
+                    origin,
+                },
+                Some(expected),
+            ) => {
+                assert!((latitude - expected.0).abs() < 1e-9, "{latitude}");
+                assert!((longitude - expected.1).abs() < 1e-9, "{longitude}");
+                assert_eq!(origin, expected.2);
+            }
+            other => panic!("{}: unexpected position {other:?}", image.display()),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A damaged JPEG or sidecar is that image's error, and the images around it are read (T677).
+#[test]
+fn damaged_files_give_no_times_and_positions() {
+    let mut et = exiftool();
+    let dir = temp_dir("times-damaged");
+    let sidecar = capture_time_sidecar("2026-10-27T15:28:37Z");
+    let cut_off = sidecar.split("</rdf:Description>").next().unwrap();
+    let mut images = Vec::new();
+    let mut add = |name: &str, image: &[u8], sidecar: Option<&str>| {
+        let path = dir.join(name);
+        std::fs::write(&path, image).unwrap();
+        if let Some(sidecar) = sidecar {
+            std::fs::write(path.with_extension("xmp"), sidecar).unwrap();
+        }
+        images.push(path);
+    };
+    add("first.ARW", SMALL, Some(&sidecar));
+    add("empty.jpg", b"", None);
+    add("text.jpg", b"This is not an image.\n", None);
+    add("empty-sidecar.ARW", SMALL, Some(""));
+    add("text-sidecar.ARW", SMALL, Some("This is not XMP.\n"));
+    add("cut-off-sidecar.ARW", SMALL, Some(cut_off));
+    add("last.jpg", SMALL, None);
+
+    let reads = et
+        .read_times_and_positions(&images, Fallback::Windows1252)
+        .unwrap();
+    assert_eq!(reads.len(), images.len());
+    for ((path, read), image) in reads.iter().zip(&images) {
+        assert_eq!(path, image);
+        let good = image.ends_with("first.ARW") || image.ends_with("last.jpg");
+        assert_eq!(read.is_ok(), good, "{}: {read:?}", image.display());
+    }
+    let first = reads[0].1.as_ref().unwrap().capture_time.unwrap();
+    assert_eq!((first.hour, first.zone), (15, ImageZone::Minutes(0)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
