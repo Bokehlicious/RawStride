@@ -39,7 +39,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 
 ## Part H2a: the engine
 
-1. **Reading a sidecar's build** (T692, done 2026-12-24; `rawstride-metadata`, the module `sidecar_build`). From the file's bytes: where each
+1. **Reading a sidecar's build** (T692, done 2026-12-23; `rawstride-metadata`, the module `sidecar_build`). From the file's bytes: where each
    property stands, or why the file is not one RawStride changes itself.
    - A property is found in every form XMP allows: as an element or as an attribute of `rdf:Description`, in
      one of several `rdf:Description`, and by its namespace, not its prefix.
