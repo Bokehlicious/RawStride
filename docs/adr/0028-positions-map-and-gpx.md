@@ -739,7 +739,7 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q11 | Images on a disk not connected | Left as they are, and counted in the window |
 | L7-Q12 | Closing the program during a run | As Stop: images begun are finished, the rest are left as they were, and the user is told how many |
 | L7-Q13 | Mark Written Images when a filter hides some of them | Those shown are marked, and the text says how many are hidden. The filter is not changed |
-| L7-Q14 | An image whose zone cannot be understood | No position; counted as an impossible time zone |
+| L7-Q14 | An image whose zone cannot be understood | No position; counted as an impossible time zone. It holds also for a capture time in XMP with a malformed zone, which other reads ignore as a whole (ADR 0020 C2-Q2): the embedded time never takes its place here (the reviewer's reading, T677's cold read) |
 | L7-Q15 | Catalog tabs | The window reads the image files there too, since the catalog has no time zone: an exception from L-Q19 for this window |
 | L7-Q16 | The zone at a date | The feature `Win32_System_Time` of `windows-sys`, already a dependency, approved for `rawstride`. No new library |
 | L7-Q17 | The chain's size | Seven tasks: the window and its map are two, the write and its button are two. One hand check, as L7-Q2 |

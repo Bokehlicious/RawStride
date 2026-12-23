@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T677](T677-reading-time-zone-and-position.md) | L7: reading images' capture time, zone and position | Blocked |
+| [T677](T677-reading-time-zone-and-position.md) | L7: reading images' capture time, zone and position | Open |
 
 ## Writing a task (owner and reviewer)
 
