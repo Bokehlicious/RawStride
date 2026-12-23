@@ -224,6 +224,88 @@ impl DraftRow {
         }
     }
 
+    /// `to_row` for a row that was opened from `opened`: what the user has not changed is kept as it
+    /// was, although the input fields show a bound rounded or in a form that cannot be typed. The
+    /// narrowing text does not count.
+    pub fn to_row_from(&self, opened: &Row) -> Result<Row, Missing> {
+        let before = Self::from_row(opened);
+        if self.same_condition(&before) {
+            return Ok(opened.clone());
+        }
+        let &Condition::Between(low, high) = opened.condition() else {
+            return self.to_row();
+        };
+        if self.field != before.field || self.kind != ConditionKind::Between {
+            return self.to_row();
+        }
+        let bounds = match (self.text == before.text, self.text2 == before.text2) {
+            (true, false) => self.beside_low(low)?,
+            (false, true) => self.beside_high(high)?,
+            _ => None,
+        };
+        match bounds {
+            Some((low, high)) => {
+                Row::new(self.field, Condition::Between(low, high)).map_err(Missing::from)
+            }
+            None => self.to_row(),
+        }
+    }
+
+    /// The range of the kept lower bound and the typed upper one; `None` when the kept bound is the
+    /// start of the day shown, so that the texts say it exactly.
+    fn beside_low(&self, low: f64) -> Result<Option<(f64, f64)>, Missing> {
+        if self.field != Field::CaptureDate {
+            return Ok(Some((low, self.number_bound(&self.text2)?)));
+        }
+        let (start, end) = day_bounds(&self.text2)?;
+        if day_bounds(&self.text).is_ok_and(|(start, _)| start == low) {
+            return Ok(None);
+        }
+        // A date before the kept bound makes that the upper one.
+        Ok(Some(if end < low { (start, low) } else { (low, end) }))
+    }
+
+    /// `beside_low` for the kept upper bound, which the texts say when it is the end of its day.
+    fn beside_high(&self, high: f64) -> Result<Option<(f64, f64)>, Missing> {
+        if self.field != Field::CaptureDate {
+            return Ok(Some((self.number_bound(&self.text)?, high)));
+        }
+        let (start, end) = day_bounds(&self.text)?;
+        if day_bounds(&self.text2).is_ok_and(|(_, end)| end == high) {
+            return Ok(None);
+        }
+        Ok(Some(if start > high {
+            (high, end)
+        } else {
+            (start, high)
+        }))
+    }
+
+    /// Whether both rows ask for the same: the operands their condition does not use, the order of
+    /// the picks and the narrowing text do not count.
+    fn same_condition(&self, other: &Self) -> bool {
+        let keys = |row: &Self| -> HashSet<String> {
+            row.picks.iter().map(|pick| normalized(pick)).collect()
+        };
+        self.field == other.field
+            && self.kind == other.kind
+            && match self.kind {
+                ConditionKind::Contains
+                | ConditionKind::Is
+                | ConditionKind::IsNot
+                | ConditionKind::AtLeast
+                | ConditionKind::AtMost => self.text == other.text,
+                ConditionKind::Between => self.text == other.text && self.text2 == other.text2,
+                ConditionKind::OneOf => keys(self) == keys(other),
+                ConditionKind::IsEmpty => true,
+            }
+    }
+
+    /// Whether the row shows a list of the values in the images.
+    pub fn shows_value_list(&self) -> bool {
+        self.kind == ConditionKind::OneOf && self.field.has_value_list()
+    }
+
     /// Opens an applied row for editing, formatting its bounds for the input fields.
     pub fn from_row(row: &Row) -> Self {
         let field = row.field();
@@ -245,6 +327,12 @@ impl DraftRow {
         }
         draft
     }
+}
+
+/// The first and the last second of the typed date.
+fn day_bounds(text: &str) -> Result<(f64, f64), Missing> {
+    let start = parse_date(text).ok_or(Missing::Date)?;
+    Ok((start as f64, (start + SECONDS_PER_DAY - 1) as f64))
 }
 
 fn bound_text(field: Field, bound: f64) -> String {
@@ -312,6 +400,15 @@ impl FilterDraft {
             .iter()
             .enumerate()
             .map(|(index, row)| row.to_row().map_err(|error| (index, error)))
+            .collect()
+    }
+
+    /// The fields whose value lists are shown.
+    pub fn value_list_fields(&self) -> Vec<Field> {
+        self.rows
+            .iter()
+            .filter(|row| row.shows_value_list())
+            .map(DraftRow::field)
             .collect()
     }
 

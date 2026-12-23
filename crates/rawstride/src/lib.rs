@@ -24,6 +24,7 @@ mod catalog_volume_move;
 mod catalog_volumes;
 pub mod clipping;
 mod collection_numbers;
+pub mod collection_window;
 mod compare;
 mod deletes;
 mod deletes_text;

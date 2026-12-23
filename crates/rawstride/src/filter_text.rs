@@ -1,5 +1,6 @@
 //! English texts for the filter window (ADR 0022 S4).
 
+use crate::collection_window::RuleField;
 use crate::filter_window::Missing;
 use crate::meta_filter::{ConditionKind, Field, Group};
 use crate::{Language, property_label};
@@ -28,6 +29,17 @@ pub fn field_label(field: Field) -> String {
         Field::Location => return property_label("Iptc4xmpCore:Location", Language::En),
     }
     .to_owned()
+}
+
+/// The name of a rule's field in the window of a collection (ADR 0030 K-Q180).
+pub fn rule_field_label(field: RuleField) -> String {
+    match field {
+        RuleField::AnyText => "Any Text".to_owned(),
+        RuleField::Rating => property_label("xmp:Rating", Language::En),
+        RuleField::Label => property_label("xmp:Label", Language::En),
+        RuleField::Folder => "Folder".to_owned(),
+        RuleField::Row(field) => field_label(field),
+    }
 }
 
 /// The heading for a group of fields.
@@ -223,6 +235,21 @@ mod tests {
             (Field::Location, "Iptc4xmpCore:Location"),
         ] {
             assert_eq!(field_label(field), property_label(id, Language::En));
+        }
+    }
+
+    #[test]
+    fn a_rule_can_have_every_field_of_the_filter_and_four_more() {
+        for (field, label) in [
+            (RuleField::AnyText, "Any Text"),
+            (RuleField::Rating, "Rating"),
+            (RuleField::Label, "Label"),
+            (RuleField::Folder, "Folder"),
+        ] {
+            assert_eq!(rule_field_label(field), label);
+        }
+        for field in Field::ALL {
+            assert_eq!(rule_field_label(RuleField::Row(field)), field_label(field));
         }
     }
 

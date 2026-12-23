@@ -166,25 +166,10 @@ impl SmartCollections {
     fn checked(
         &self,
         id: CollectionId,
-        previous_name: Option<&str>,
         name: &str,
         rules: RuleSet,
     ) -> Result<SmartCollection, CollectionError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(CollectionError::EmptyName);
-        }
-        // A file may already contain equal names. Only check new spellings.
-        if previous_name != Some(name) {
-            let key = normalized_text(name);
-            if self
-                .entries
-                .iter()
-                .any(|e| e.id != id && normalized_text(&e.name) == key)
-            {
-                return Err(CollectionError::NameInUse);
-            }
-        }
+        let name = checked_name(&self.entries, Some(id), name)?;
         if rules.rules().iter().any(
             |rule| matches!(rule, Rule::Rating(StarFilter::Stars(n), _) if !(1..=5).contains(n)),
         ) {
@@ -205,7 +190,7 @@ impl SmartCollections {
             .ok_or(CollectionError::IdExhausted)?;
         let id = CollectionId(next);
         let mut entries = self.entries.clone();
-        entries.push(self.checked(id, None, name, rules)?);
+        entries.push(self.checked(id, name, rules)?);
         self.save(entries, next)?;
         Ok(id)
     }
@@ -225,7 +210,7 @@ impl SmartCollections {
         if entry.rules.is_err() {
             return Err(CollectionError::Unavailable);
         }
-        *entry = self.checked(id, Some(entry.name()), name, rules)?;
+        *entry = self.checked(id, name, rules)?;
         self.save(entries, self.last_id)
     }
 
@@ -282,6 +267,30 @@ impl SmartCollections {
         self.last_id = last_id;
         Ok(())
     }
+}
+
+/// `name` as it is saved for the collection `id`, `None` for a new one, or why it cannot be.
+pub(crate) fn checked_name<'a>(
+    collections: &[SmartCollection],
+    id: Option<CollectionId>,
+    name: &'a str,
+) -> Result<&'a str, CollectionError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CollectionError::EmptyName);
+    }
+    let own = |collection: &SmartCollection| Some(collection.id) == id;
+    // A file may already contain equal names. Only check new spellings.
+    if !collections.iter().any(|e| own(e) && e.name == name) {
+        let key = normalized_text(name);
+        if collections
+            .iter()
+            .any(|e| !own(e) && normalized_text(&e.name) == key)
+        {
+            return Err(CollectionError::NameInUse);
+        }
+    }
+    Ok(name)
 }
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {

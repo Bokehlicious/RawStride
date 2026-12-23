@@ -24,10 +24,12 @@ use metadata::{
     MetadataCache, MetadataSubmit, MoveAnswer, StatusLine, WriteAnswer, WrittenValue,
 };
 use rawstride::clipping::{ClipChoice, MarkColour, MarkColours, OverlayCache, overlay_uv};
+use rawstride::collection_window::{CollectionDraft, DraftRule, RuleDraft, RuleField};
 use rawstride::file_stamp;
 use rawstride::filter_text::{
     BetweenPart, FilterText, between_parts, condition_text, field_label, filter_button_text,
-    filter_text, group_label, missing_text, value_count_text, value_hint, values_error_text,
+    filter_text, group_label, missing_text, rule_field_label, value_count_text, value_hint,
+    values_error_text,
 };
 use rawstride::filter_values::ImagePosition;
 use rawstride::filter_values::SearchCounts;
@@ -42,7 +44,10 @@ use rawstride::library_catalog::{
     known_missing_folder,
 };
 use rawstride::library_text::{
-    LibraryText, catalog_opening_hover, collections_error_text, library_text, refresh_hover_text,
+    CollectionText, LibraryText, catalog_opening_hover, collection_blocked_text,
+    collection_catalog_closed_text, collection_remove_changed_text, collection_remove_error_text,
+    collection_save_error_text, collection_text, collections_error_text, folder_rule_text,
+    library_text, match_text, refresh_hover_text, remove_collection_question_text,
 };
 use rawstride::map_draw::{
     MapBackground, PinSelection, StreetMap, TileTextures, hit_pin, location_map_height,
@@ -157,7 +162,9 @@ use rawstride::{
     errors_heading_text, import_done_text, import_route_text, importing_text, pending_write_text,
     pending_writes, tasks_text,
 };
-use rawstride::{CollectionId, CollectionNumbers, NextCount, SmartCollections};
+use rawstride::{
+    CollectionError, CollectionId, CollectionNumbers, NextCount, SmartCollection, SmartCollections,
+};
 use rawstride::{
     Compare, Layout, compare_side_text, follow, offline_side_text, open_indexes, sides,
 };
@@ -257,6 +264,7 @@ use rawstride::{reading_metadata_text, unreadable_images_text};
 #[cfg(debug_assertions)]
 use rawstride::{set as set_style_lab, values_text};
 use rawstride_catalog::{CatalogError, Change as CatalogChange, HitKey, RootCounts, RootRow};
+use rawstride_core::smart_collection::{Match, RuleSet};
 use rawstride_imagecheck::RawImageCheck;
 use rawstride_map::{
     CLUSTER_MAX_ZOOM, SOURCE_A_MAX_ZOOM, TileCache, TileSource, TileTheme, WorldPoint, to_lat_lon,
@@ -876,6 +884,17 @@ struct FilterWindowState {
     index: usize,
     folder: Option<PathBuf>,
     id: Option<u64>,
+    escape: bool,
+}
+
+/// The open window of a new or an edited smart collection (ADR 0030 K-Q180, K-Q181). It belongs to
+/// no tab.
+struct CollectionWindowState {
+    draft: CollectionDraft,
+    /// Why the last Save failed.
+    error: Option<String>,
+    focus_name: bool,
+    /// Escape seen by the key loop (closes as Cancel).
     escape: bool,
 }
 
@@ -2938,10 +2957,10 @@ enum CatalogAnswerAction {
 #[derive(Clone, Copy)]
 enum ValueLists<'a> {
     /// A folder tab: counted from what the tab has read.
-    Folder,
-    /// A catalog tab while the catalog is not open.
+    Folder(&'a Tab),
+    /// A catalog tab, or a collection's window, while the catalog is not open.
     CatalogOff,
-    /// A catalog tab: counts in its shown kind.
+    /// A catalog tab: counts in its shown kind. A collection's window: in the whole catalog.
     Catalog(&'a HashMap<FilterField, CatalogValueList>),
 }
 
@@ -2958,6 +2977,12 @@ struct RemoveFolderQuestion {
     path: String,
     folder: PathBuf,
     count: usize,
+    focus_cancel: bool,
+}
+
+/// The question of Remove… on a collection (ADR 0030 K-Q185), with the collection as it was asked.
+struct RemoveCollectionQuestion {
+    collection: SmartCollection,
     focus_cancel: bool,
 }
 
@@ -3493,6 +3518,7 @@ struct Loupe {
     /// The full path of the folder whose images are counted for its question.
     remove_folder_counting: Option<PathBuf>,
     remove_folder_question: Option<RemoveFolderQuestion>,
+    remove_collection_question: Option<RemoveCollectionQuestion>,
     /// The number of the folder removal's write.
     remove_folder_pending: Option<u64>,
     #[cfg(test)]
@@ -3782,6 +3808,7 @@ struct Loupe {
     template_window: Option<TemplateWindow>,
     /// The "Filter…" window (View ▸ Filter ▸ Filter…, ADR 0022 S4, T344); at most one, modal.
     filter_window: Option<FilterWindowState>,
+    collection_window: Option<CollectionWindowState>,
     /// The number of the template window's opening, increased each time it opens: part of the
     /// window's id, so it opens at its default size in the middle each time (as the Settings
     /// window, U8-Q14).
@@ -7204,6 +7231,24 @@ impl Loupe {
                 })
                 .map_err(|error| collections_error_text(self.collections_path.as_deref(), &error)),
         );
+        if let Some(window) = &mut self.collection_window {
+            // It was about the list before.
+            window.error = None;
+        }
+        self.collections_changed();
+    }
+
+    /// Makes the rows from the list as it was just saved; the file is not read again.
+    fn collections_saved(&mut self) {
+        if let Some(Ok(read)) = &mut self.collections {
+            read.rows = collection_rows(read.list.collections());
+        }
+        self.collections_changed();
+    }
+
+    /// The numbers and the open tabs follow the collections' rows, new since they were read or
+    /// saved.
+    fn collections_changed(&mut self) {
         if let Some(Ok(read)) = &self.collections {
             self.collection_numbers
                 .set_collections(read.rows.iter().filter_map(|row| match &row.kind {
@@ -7214,6 +7259,147 @@ impl Loupe {
         self.show_collection_numbers();
         self.collections_follow_due = true;
         self.follow_collections();
+    }
+
+    /// The collections, or why none can be saved or removed now.
+    fn open_collections(&self) -> Result<&ReadCollections, String> {
+        match &self.collections {
+            Some(Ok(read)) if self.catalog.state() == &CatalogState::Open => Ok(read),
+            Some(Err(text)) if self.catalog.state() == &CatalogState::Open => Err(text.clone()),
+            _ => Err(collection_catalog_closed_text().to_owned()),
+        }
+    }
+
+    fn collection(&self, id: CollectionId) -> Option<&SmartCollection> {
+        let read = self.open_collections().ok()?;
+        read.list
+            .collections()
+            .iter()
+            .find(|collection| collection.id() == id)
+    }
+
+    /// Opens the window of a new collection, or of `edited` (ADR 0030 K-Q180, K-Q181).
+    fn open_collection_window(&mut self, edited: Option<CollectionId>) {
+        if self.dialog_open() || self.open_collections().is_err() {
+            return;
+        }
+        let draft = match edited {
+            None => Some(CollectionDraft::new()),
+            Some(id) => self.collection(id).and_then(|collection| {
+                CollectionDraft::edit(collection, |volume_key, folder| {
+                    self.rule_folder_text(volume_key, folder)
+                })
+            }),
+        };
+        let Some(draft) = draft else {
+            return;
+        };
+        self.collection_window = Some(CollectionWindowState {
+            draft,
+            error: None,
+            focus_name: true,
+            escape: false,
+        });
+    }
+
+    /// The path of a rule's folder: with its letter when its disk is connected, otherwise with the
+    /// disk's name.
+    fn rule_folder_text(&self, volume_key: &str, folder: &str) -> String {
+        // A folder that is gone is shown by its path all the same.
+        let state = root_state(volume_key, folder, &read_drives(), |_| true);
+        let path = catalog_folder_text(&state, folder);
+        if matches!(state, RootState::Connected(_)) {
+            return path;
+        }
+        let name = self
+            .catalog
+            .roots()
+            .unwrap_or_default()
+            .iter()
+            .find(|root| root.volume_key == volume_key)
+            .map_or_else(|| volume_key.to_owned(), old_volume_name);
+        folder_rule_text(&path, &catalog_disk_text(&name, &state))
+    }
+
+    /// Saves the collection of the window: the new one's id, or `None` for an edited one. Nothing
+    /// is changed when it fails.
+    fn save_collection(&mut self, draft: &CollectionDraft) -> Result<Option<CollectionId>, String> {
+        let rules = self.collection_rules(draft)?;
+        let Some(Ok(read)) = &mut self.collections else {
+            return Err(collection_catalog_closed_text().to_owned());
+        };
+        let saved = match draft.edited() {
+            Some(id) => read.list.change(id, &draft.name, rules).map(|()| None),
+            None => read.list.add(&draft.name, rules).map(Some),
+        };
+        saved.map_err(|error| collection_save_error_text(&error))
+    }
+
+    /// The rules Save would save, or why it is greyed.
+    fn collection_rules(&self, draft: &CollectionDraft) -> Result<RuleSet, String> {
+        draft
+            .result(self.open_collections()?.list.collections())
+            .map_err(|blocked| collection_blocked_text(blocked).to_owned())
+    }
+
+    /// Opens a new collection's tab as a click on its row does (ADR 0030 K-Q209); from Folders, not
+    /// while the switch to Catalog is held.
+    fn open_new_collection(&mut self, id: CollectionId) {
+        let kind = self.collections.iter().flatten().find_map(|read| {
+            let row = read.rows.iter().find(|row| row.id == id)?;
+            row.kind.clone()
+        });
+        let Some(kind) = kind else {
+            return;
+        };
+        if self.tabs.mode() == LibraryMode::Folders {
+            if !self.library_mode_choice_enabled() {
+                return;
+            }
+            self.choose_library_mode(LibraryMode::Catalog);
+        }
+        self.library_action(LibraryAction::OpenCatalog(kind));
+    }
+
+    /// Remove… on a collection: asks first (ADR 0030 K-Q185).
+    fn ask_to_remove_collection(&mut self, id: CollectionId) {
+        if self.dialog_open() {
+            return;
+        }
+        self.remove_collection_question =
+            self.collection(id)
+                .cloned()
+                .map(|collection| RemoveCollectionQuestion {
+                    collection,
+                    focus_cancel: true,
+                });
+    }
+
+    fn confirm_remove_collection(&mut self) {
+        let Some(RemoveCollectionQuestion { collection, .. }) =
+            self.remove_collection_question.take()
+        else {
+            return;
+        };
+        if self.catalog.state() != &CatalogState::Open {
+            self.catalog_unavailable_message();
+            return;
+        }
+        let name = collection.name();
+        let unchanged = self.collection(collection.id()) == Some(&collection);
+        let removed = match &mut self.collections {
+            Some(Ok(_)) if !unchanged => Err(collection_remove_changed_text(name)),
+            Some(Ok(read)) => read
+                .list
+                .remove(collection.id())
+                .map_err(|error| collection_remove_error_text(name, &error)),
+            Some(Err(text)) => Err(text.clone()),
+            None => Err(collection_remove_error_text(name, &CollectionError::Closed)),
+        };
+        match removed {
+            Ok(()) => self.collections_saved(),
+            Err(text) => self.message = Some(text),
+        }
     }
 
     /// Before this window lets go of the catalog, or as soon as it learns that it is lost.
@@ -8475,6 +8661,12 @@ impl Loupe {
         let Some(kind) = self.active_catalog_kind() else {
             return;
         };
+        let fields = window.draft.value_list_fields();
+        self.ask_value_counts(ctx, kind, &fields);
+    }
+
+    /// Asks for the counts of `fields` in `kind`, as `ask_catalog_values` says.
+    fn ask_value_counts(&mut self, ctx: &egui::Context, kind: CatalogKind, fields: &[FilterField]) {
         if self.catalog_value_kind.as_ref() != Some(&kind) {
             self.catalog_value_lists.clear();
             self.catalog_value_kind = Some(kind.clone());
@@ -8492,12 +8684,8 @@ impl Loupe {
         else {
             return;
         };
-        for row in window.draft.rows() {
-            let field = row.field();
-            if row.kind() != ConditionKind::OneOf
-                || !field.has_value_list()
-                || self.catalog_value_lists.contains_key(&field)
-            {
+        for &field in fields {
+            if self.catalog_value_lists.contains_key(&field) {
                 continue;
             }
             let list = match &self.catalog_queries {
@@ -8522,6 +8710,22 @@ impl Loupe {
             .any(|list| matches!(list, CatalogValueList::Asked(_)))
         {
             ctx.request_repaint_after(CATALOG_VALUES_POLL_INTERVAL);
+        }
+    }
+
+    /// Asks for the frame that asks for the counts of `fields` not asked for yet: at once, or once
+    /// the queries are answered.
+    fn repaint_for_unasked_values(&self, ctx: &egui::Context, fields: &[FilterField]) {
+        if fields
+            .iter()
+            .all(|field| self.catalog_value_lists.contains_key(field))
+        {
+            return;
+        }
+        if self.catalog_queries_pending() {
+            ctx.request_repaint_after(CATALOG_VALUES_POLL_INTERVAL);
+        } else {
+            ctx.request_repaint();
         }
     }
 
@@ -15120,27 +15324,14 @@ impl Loupe {
             return;
         };
         let lists = match &tab.catalog {
-            None => ValueLists::Folder,
+            None => ValueLists::Folder(tab),
             Some(_) if self.catalog.state() != &CatalogState::Open => ValueLists::CatalogOff,
             Some(_) => ValueLists::Catalog(&self.catalog_value_lists),
         };
         let list_groups = window.draft.list_groups();
         let screen = ctx.content_rect();
-        let backdrop_id = egui::Id::unique("filter-window-backdrop");
         let window_id = egui::Id::unique("filter-window");
-        let backdrop_layer = egui::LayerId::new(egui::Order::Foreground, backdrop_id);
-        ctx.memory_mut(|memory| memory.set_modal_layer(backdrop_layer));
-        egui::Area::new(backdrop_id)
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let response = ui.allocate_response(screen.size(), egui::Sense::click_and_drag());
-                ui.painter().rect_filled(response.rect, 0.0, BACKDROP);
-            });
-        ctx.set_sublayer(
-            backdrop_layer,
-            egui::LayerId::new(egui::Order::Foreground, window_id),
-        );
+        draw_filter_backdrop(ctx, egui::Id::unique("filter-window-backdrop"), window_id);
         let width = screen.width().min(760.0);
         let mut open = true;
         let mut cancel = false;
@@ -15162,7 +15353,7 @@ impl Loupe {
                         }
                         for (index, row) in window.draft.rows_mut().iter_mut().enumerate() {
                             ui.push_id(index, |ui| {
-                                if draw_filter_row(ui, row, tab, lists) {
+                                if draw_filter_row(ui, row, lists) {
                                     remove = Some(index);
                                 }
                             });
@@ -15197,18 +15388,11 @@ impl Loupe {
             }
             self.close_filter_window(ctx);
         } else {
-            let unasked = matches!(lists, ValueLists::Catalog(_))
-                && window.draft.rows().iter().any(|row| {
-                    row.kind() == ConditionKind::OneOf
-                        && row.field().has_value_list()
-                        && !self.catalog_value_lists.contains_key(&row.field())
-                });
-            if window.draft.list_groups() != list_groups
-                || (unasked && !self.catalog_queries_pending())
-            {
+            if matches!(lists, ValueLists::Catalog(_)) {
+                self.repaint_for_unasked_values(ctx, &window.draft.value_list_fields());
+            }
+            if window.draft.list_groups() != list_groups {
                 ctx.request_repaint();
-            } else if unasked {
-                ctx.request_repaint_after(CATALOG_VALUES_POLL_INTERVAL);
             }
             self.filter_window = Some(window);
         }
@@ -15217,11 +15401,143 @@ impl Loupe {
     /// Closes the filter window, dropping its draft, with its lists and focus.
     fn close_filter_window(&mut self, ctx: &egui::Context) {
         self.filter_window = None;
-        egui::Popup::close_all(ctx);
-        if let Some(id) = ctx.memory(|memory| memory.focused()) {
-            ctx.memory_mut(|memory| memory.surrender_focus(id));
+        release_window(ctx);
+    }
+
+    /// Draws the window of a new or an edited collection, as `draw_filter_window`: the name, how
+    /// many of the rules must match, the rules and Save, greyed with its reason (ADR 0030 K-Q180,
+    /// K-Q184, K-Q217). Escape, the close button and Cancel change nothing.
+    fn draw_collection_window(&mut self, ctx: &egui::Context) {
+        let Some(mut window) = self.collection_window.take() else {
+            return;
+        };
+        if window.escape {
+            release_window(ctx);
+            return;
         }
-        ctx.request_repaint();
+        // The whole catalog, whatever tab is active.
+        self.ask_value_counts(
+            ctx,
+            CatalogKind::AllPhotos,
+            &window.draft.value_list_fields(),
+        );
+        let lists = if self.catalog.state() == &CatalogState::Open {
+            ValueLists::Catalog(&self.catalog_value_lists)
+        } else {
+            ValueLists::CatalogOff
+        };
+        let screen = ctx.content_rect();
+        let window_id = egui::Id::unique("collection-window");
+        draw_filter_backdrop(
+            ctx,
+            egui::Id::unique("collection-window-backdrop"),
+            window_id,
+        );
+        let width = screen.width().min(760.0);
+        let title = match window.draft.edited() {
+            Some(_) => CollectionText::EditTitle,
+            None => CollectionText::NewTitle,
+        };
+        let mut open = true;
+        let mut cancel = false;
+        let mut save = false;
+        egui::Window::new(collection_text(title))
+            .id(window_id)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .default_width(width)
+            .default_pos(screen.center_top() + egui::vec2(-width / 2.0, 48.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let label = ui.label(collection_text(CollectionText::Name));
+                    let name = with_field_border(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut window.draft.name).desired_width(260.0),
+                        )
+                    })
+                    .labelled_by(label.id);
+                    if std::mem::take(&mut window.focus_name) {
+                        name.request_focus();
+                    }
+                    ui.label(collection_text(CollectionText::Match));
+                    let mode = window.draft.mode;
+                    egui::ComboBox::from_id_salt("match")
+                        .selected_text(match_text(mode))
+                        .show_ui(ui, |ui| {
+                            for choice in [Match::All, Match::Any, Match::None] {
+                                if ui
+                                    .selectable_label(mode == choice, match_text(choice))
+                                    .clicked()
+                                {
+                                    window.draft.mode = choice;
+                                }
+                            }
+                        });
+                });
+                ui.separator();
+                let mut remove = None;
+                egui::ScrollArea::vertical()
+                    .max_height(screen.height() * 0.55)
+                    .show(ui, |ui| {
+                        for (index, rule) in window.draft.rules_mut().iter_mut().enumerate() {
+                            ui.push_id(index, |ui| {
+                                if draw_rule_row(ui, rule, lists) {
+                                    remove = Some(index);
+                                }
+                            });
+                        }
+                    });
+                if let Some(index) = remove {
+                    window.draft.remove_rule(index);
+                }
+                ui.separator();
+                if ui
+                    .button(collection_text(CollectionText::AddRule))
+                    .clicked()
+                {
+                    window.draft.add_rule();
+                }
+                let blocked = self.collection_rules(&window.draft).err();
+                if blocked.is_some() {
+                    window.error = None;
+                }
+                if let Some(text) = blocked.as_ref().or(window.error.as_ref()) {
+                    let text = egui::RichText::new(text).color(ui.visuals().error_fg_color);
+                    ui.add(egui::Label::new(text).wrap());
+                }
+                ui.horizontal_wrapped(|ui| {
+                    save = ui
+                        .add_enabled(
+                            blocked.is_none(),
+                            egui::Button::new(collection_text(CollectionText::Save)),
+                        )
+                        .clicked();
+                    cancel = ui.button(filter_text(FilterText::Cancel)).clicked();
+                });
+            });
+        if cancel || !open {
+            release_window(ctx);
+            return;
+        }
+        if save {
+            match self.save_collection(&window.draft) {
+                Ok(new) => {
+                    release_window(ctx);
+                    self.collections_saved();
+                    if let Some(id) = new {
+                        self.open_new_collection(id);
+                    }
+                    return;
+                }
+                Err(text) => window.error = Some(text),
+            }
+            ctx.request_repaint();
+        }
+        if self.catalog.state() == &CatalogState::Open {
+            self.repaint_for_unasked_values(ctx, &window.draft.value_list_fields());
+        }
+        self.collection_window = Some(window);
     }
 
     /// Whether a dialog holds the program: the metadata window (modal, D16), the template window
@@ -15235,6 +15551,7 @@ impl Loupe {
             || matches!(self.delete, DeleteStep::Confirming(_))
             || self.remove_missing_question.is_some()
             || self.remove_folder_question.is_some()
+            || self.remove_collection_question.is_some()
             || self.move_volume_question.is_some()
     }
 
@@ -15258,6 +15575,7 @@ impl Loupe {
             || self.metadata_window.is_some()
             || self.template_window.is_some()
             || self.filter_window.is_some()
+            || self.collection_window.is_some()
             || self.capture_window.is_some()
             || self.settings_window.is_some()
             || (self.import_dialog.is_some() && !self.import_hidden)
@@ -15311,6 +15629,7 @@ impl Loupe {
             && self.metadata_window.is_none()
             && self.template_window.is_none()
             && self.filter_window.is_none()
+            && self.collection_window.is_none()
             && self.capture_window.is_none()
             && self.settings_window.is_none()
             && !(self.import_dialog.is_some() && !self.import_hidden)
@@ -18044,6 +18363,7 @@ impl Loupe {
             && !self.other_dialog_open()
             && self.remove_missing_question.is_none()
             && self.remove_folder_question.is_none()
+            && self.remove_collection_question.is_none()
             && self.move_volume_question.is_none()
     }
 
@@ -20011,6 +20331,39 @@ impl Loupe {
         }
     }
 
+    /// The question of Remove… on a collection (ADR 0030 K-Q185), as `draw_remove_folder_question`.
+    fn draw_remove_collection_question(&mut self, ctx: &egui::Context) {
+        if self.other_dialog_open() || self.delete_window_shown() {
+            return;
+        }
+        let Some(question) = &mut self.remove_collection_question else {
+            return;
+        };
+        let modal =
+            egui::Modal::new(egui::Id::unique("remove-collection-confirmation")).show(ctx, |ui| {
+                ui.set_max_width((ctx.content_rect().width() * 0.9).min(DELETE_WINDOW_WIDTH));
+                ui.label(remove_collection_question_text(question.collection.name()));
+                ui.add_space(PANEL_ROW_SPACING);
+                ui.horizontal(|ui| {
+                    let remove = ui.button(catalog_text(CatalogText::Remove));
+                    let cancel = ui.button(catalog_text(CatalogText::Cancel));
+                    if std::mem::take(&mut question.focus_cancel) {
+                        cancel.request_focus();
+                    }
+                    (remove.clicked(), cancel.clicked())
+                })
+                .inner
+            });
+        let (remove, cancel) = modal.inner;
+        if cancel || modal.should_close() {
+            self.remove_collection_question = None;
+            ctx.request_repaint();
+        } else if remove {
+            self.confirm_remove_collection();
+            ctx.request_repaint();
+        }
+    }
+
     fn draw_move_volume_question(&mut self, ctx: &egui::Context) {
         if self.other_dialog_open() || self.delete_window_shown() {
             return;
@@ -21803,6 +22156,7 @@ impl Loupe {
             && self.metadata_window.is_none()
             && self.template_window.is_none()
             && self.filter_window.is_none()
+            && self.collection_window.is_none()
             && self.capture_window.is_none()
             && self.settings_window.is_none()
             && !(self.import_dialog.is_some() && !self.import_hidden)
@@ -22581,6 +22935,9 @@ impl Loupe {
                     self.open_catalog_kind(kind);
                 }
             }
+            LibraryAction::NewCollection => self.open_collection_window(None),
+            LibraryAction::EditCollection(id) => self.open_collection_window(Some(id)),
+            LibraryAction::RemoveCollection(id) => self.ask_to_remove_collection(id),
             LibraryAction::ToggleCatalogRow(id) => self.library_catalog.toggle(id),
             LibraryAction::ScrolledToCatalog => self.scroll_to_catalog = None,
             LibraryAction::LocateFolder { volume_key, path } => {
@@ -23072,6 +23429,7 @@ impl Loupe {
         if let Some(path) = dropped
             && self.metadata_window.is_none()
             && self.filter_window.is_none()
+            && self.collection_window.is_none()
             && self.capture_window.is_none()
             && !matches!(self.delete, DeleteStep::Confirming(_))
             && !self.folder_delete_window()
@@ -23079,6 +23437,7 @@ impl Loupe {
             && self.capture_summary.is_none()
             && self.remove_missing_question.is_none()
             && self.remove_folder_question.is_none()
+            && self.remove_collection_question.is_none()
             && self.move_volume_question.is_none()
             && self.position_question.is_none()
             && self.remove_question.is_none()
@@ -23249,6 +23608,13 @@ impl Loupe {
                 }
                 continue;
             }
+            if let Some(window) = &mut self.collection_window {
+                // As the filter window: an open list takes Escape.
+                if key == egui::Key::Escape && !ctrl && !alt && !egui::Popup::is_any_open(&ctx) {
+                    window.escape = true;
+                }
+                continue;
+            }
             // The confirmation of a delete takes every key while it is shown (T189 point 4):
             // Escape cancels, Enter cancels unless the Delete button has the focus (then egui
             // clicks it), every other key does nothing.
@@ -23263,6 +23629,7 @@ impl Loupe {
             }
             if (self.remove_missing_question.is_some()
                 || self.remove_folder_question.is_some()
+                || self.remove_collection_question.is_some()
                 || self.move_volume_question.is_some())
                 && !self.other_dialog_open()
             {
@@ -26715,9 +27082,148 @@ fn filter_read_changed(had_answers: bool, ended: bool, exif_arrived: bool) -> bo
     had_answers || ended || exif_arrived
 }
 
+/// The backdrop of the filter window and of a collection's window: it takes the clicks, and the
+/// window `window_id` is above it.
+fn draw_filter_backdrop(ctx: &egui::Context, backdrop_id: egui::Id, window_id: egui::Id) {
+    let screen = ctx.content_rect();
+    let backdrop_layer = egui::LayerId::new(egui::Order::Foreground, backdrop_id);
+    ctx.memory_mut(|memory| memory.set_modal_layer(backdrop_layer));
+    egui::Area::new(backdrop_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let response = ui.allocate_response(screen.size(), egui::Sense::click_and_drag());
+            ui.painter().rect_filled(response.rect, 0.0, BACKDROP);
+        });
+    ctx.set_sublayer(
+        backdrop_layer,
+        egui::LayerId::new(egui::Order::Foreground, window_id),
+    );
+}
+
+/// Ends a closed window's lists and focus.
+fn release_window(ctx: &egui::Context) {
+    egui::Popup::close_all(ctx);
+    if let Some(id) = ctx.memory(|memory| memory.focused()) {
+        ctx.memory_mut(|memory| memory.surrender_focus(id));
+    }
+    ctx.request_repaint();
+}
+
+/// The list of a filter row's conditions.
+fn draw_filter_condition(ui: &mut egui::Ui, row: &mut DraftRow) {
+    egui::ComboBox::from_id_salt("condition")
+        .selected_text(condition_text(row.kind()))
+        .show_ui(ui, |ui| {
+            for &kind in row.field().kinds() {
+                if ui
+                    .selectable_label(row.kind() == kind, condition_text(kind))
+                    .clicked()
+                {
+                    row.set_kind(kind);
+                }
+            }
+        });
+}
+
+/// Draws one rule of a collection's window as `draw_filter_row` draws a row; true when Remove was
+/// clicked. A folder's rule can only be removed.
+fn draw_rule_row(ui: &mut egui::Ui, rule: &mut DraftRule, lists: ValueLists) -> bool {
+    let mut remove = false;
+    ui.horizontal_wrapped(|ui| {
+        let field = rule.field();
+        if field == RuleField::Folder {
+            ui.label(rule_field_label(field));
+        } else {
+            let mut chosen = None;
+            egui::ComboBox::from_id_salt("field")
+                .selected_text(rule_field_label(field))
+                .show_ui(ui, |ui| {
+                    let mut choice = |ui: &mut egui::Ui, choice| {
+                        if ui
+                            .selectable_label(field == choice, rule_field_label(choice))
+                            .clicked()
+                        {
+                            chosen = Some(choice);
+                        }
+                    };
+                    for beside in RuleField::BESIDE_ROWS {
+                        choice(ui, beside);
+                    }
+                    for group in [Group::Name, Group::Exif, Group::Iptc] {
+                        ui.strong(group_label(group));
+                        for row in FilterField::ALL
+                            .into_iter()
+                            .filter(|row| row.group() == group)
+                        {
+                            choice(ui, RuleField::Row(row));
+                        }
+                    }
+                });
+            if let Some(chosen) = chosen {
+                rule.set_field(chosen);
+            }
+        }
+        match rule.draft_mut() {
+            RuleDraft::Row(row) => {
+                draw_filter_condition(ui, row);
+                draw_filter_operand(ui, row, lists);
+            }
+            RuleDraft::AnyText(text) => {
+                ui.label(condition_text(ConditionKind::Contains));
+                with_field_border(ui, |ui| {
+                    ui.add(egui::TextEdit::singleline(text).desired_width(130.0))
+                });
+            }
+            RuleDraft::Rating(stars, condition) => {
+                // As in the View menu: the condition is of a number of stars.
+                ui.add_enabled_ui(matches!(stars, StarFilter::Stars(_)), |ui| {
+                    egui::ComboBox::from_id_salt("condition")
+                        .selected_text(star_condition_text(*condition))
+                        .show_ui(ui, |ui| {
+                            for choice in STAR_CONDITIONS {
+                                ui.selectable_value(condition, choice, star_condition_text(choice));
+                            }
+                        });
+                });
+                egui::ComboBox::from_id_salt("stars")
+                    .selected_text(star_filter_text(*stars))
+                    .show_ui(ui, |ui| {
+                        for choice in STAR_FILTERS {
+                            if choice != StarFilter::All {
+                                ui.selectable_value(stars, choice, star_filter_text(choice));
+                            }
+                        }
+                    });
+            }
+            RuleDraft::Label(labels) => {
+                ui.label(condition_text(ConditionKind::OneOf));
+                for choice in LABEL_CHOICES {
+                    let mut ticked = labels.contains(choice);
+                    if with_field_border(ui, |ui| {
+                        ui.checkbox(&mut ticked, label_choice_text(choice))
+                    })
+                    .changed()
+                    {
+                        labels.toggle(choice);
+                    }
+                }
+            }
+            RuleDraft::Folder { shown, .. } => {
+                ui.label(shown.as_str());
+            }
+        }
+        remove = ui.button(filter_text(FilterText::Remove)).clicked();
+    });
+    if let Err(missing) = rule.rule() {
+        ui.colored_label(ui.visuals().error_fg_color, missing_text(missing));
+    }
+    remove
+}
+
 /// Draws one row of the filter window (field, condition, value, Remove) and what it still
 /// misses; true when Remove was clicked.
-fn draw_filter_row(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab, lists: ValueLists) -> bool {
+fn draw_filter_row(ui: &mut egui::Ui, row: &mut DraftRow, lists: ValueLists) -> bool {
     let mut remove = false;
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_id_salt("field")
@@ -26738,20 +27244,8 @@ fn draw_filter_row(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab, lists: Valu
                     }
                 }
             });
-        let field = row.field();
-        egui::ComboBox::from_id_salt("condition")
-            .selected_text(condition_text(row.kind()))
-            .show_ui(ui, |ui| {
-                for &kind in field.kinds() {
-                    if ui
-                        .selectable_label(row.kind() == kind, condition_text(kind))
-                        .clicked()
-                    {
-                        row.set_kind(kind);
-                    }
-                }
-            });
-        draw_filter_operand(ui, row, tab, lists);
+        draw_filter_condition(ui, row);
+        draw_filter_operand(ui, row, lists);
         remove = ui.button(filter_text(FilterText::Remove)).clicked();
     });
     if let Err(missing) = row.to_row() {
@@ -26764,7 +27258,7 @@ fn draw_filter_row(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab, lists: Valu
 /// check boxes, or the value list (S4-Q6, S4-Q7): in a folder tab counted from what the tab has
 /// read, in a catalog tab the counts for its shown kind (T540). A list of more than
 /// `NARROW_ABOVE` entries gets a box that narrows it.
-fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab, lists: ValueLists) {
+fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, lists: ValueLists) {
     let field = row.field();
     let edit = |ui: &mut egui::Ui, text: &mut String, width| {
         with_field_border(ui, |ui| {
@@ -26806,7 +27300,7 @@ fn draw_filter_operand(ui: &mut egui::Ui, row: &mut DraftRow, tab: &Tab, lists: 
         ConditionKind::OneOf if field.has_value_list() => {
             // The counts, the text for an empty list, and a status under the list.
             let (counts, empty, status) = match lists {
-                ValueLists::Folder => (
+                ValueLists::Folder(tab) => (
                     tab.filter_values.value_counts(field, &tab.files),
                     Some(filter_text(FilterText::NoValues)),
                     value_list_progress_text(tab.filter_values.counts(field.group(), &tab.files)),
@@ -28267,6 +28761,11 @@ enum LibraryAction {
     /// in Catalog it opens as a catalog tab when it lies under a root (T621).
     OpenFromOutside(PathBuf),
     OpenCatalog(CatalogKind),
+    /// The plus sign on the heading of Collections (ADR 0030 K-Q180).
+    NewCollection,
+    /// "Edit…" and "Remove…" on a collection (ADR 0030 K-Q181, K-Q185).
+    EditCollection(CollectionId),
+    RemoveCollection(CollectionId),
     /// A triangle in the tree.
     Toggle(PathBuf),
     ToggleCatalogRow(CatalogRowId),
@@ -28334,6 +28833,8 @@ enum BandItem {
     Refresh,
     RefreshCatalog,
     ClearRecent,
+    /// A plus sign of its own, without a menu.
+    NewCollection,
 }
 
 fn band_menu(section: BandSection) -> &'static [BandItem] {
@@ -28454,6 +28955,21 @@ fn draw_library_band(
     colours: &Palette,
     has_focus: &mut bool,
 ) -> BandResponse {
+    let band = (section, band_menu(section));
+    draw_band_with(ui, band, state, title, refresh_hover, colours, has_focus)
+}
+
+/// `draw_library_band` with its own `items`: their menu behind the "more" symbol, or the plus sign
+/// of New Collection in its place.
+fn draw_band_with(
+    ui: &mut egui::Ui,
+    (section, items): (BandSection, &[BandItem]),
+    state: ColumnState,
+    title: &str,
+    refresh_hover: &str,
+    colours: &Palette,
+    has_focus: &mut bool,
+) -> BandResponse {
     let height = ui.spacing().interact_size.y + 4.0;
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -28465,7 +28981,6 @@ fn draw_library_band(
     band.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, title));
 
     let symbol_pos = rect.right_center() - egui::vec2(height / 2.0, 0.0);
-    let items = band_menu(section);
     let more = (!items.is_empty()).then(|| {
         let menu_rect = egui::Rect::from_center_size(
             symbol_pos - egui::vec2(height, 0.0),
@@ -28503,7 +29018,17 @@ fn draw_library_band(
 
     let mut item = None;
     if let Some(more) = more {
-        let text = library_text(LibraryText::More);
+        let adds = items == [BandItem::NewCollection];
+        let (text, name, font) = if adds {
+            (
+                library_text(LibraryText::AddCollection),
+                library_text(LibraryText::AddCollectionHover),
+                egui::TextStyle::Body.resolve(ui.style()),
+            )
+        } else {
+            let text = library_text(LibraryText::More);
+            (text, text, font)
+        };
         painter.text(
             more.rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -28511,8 +29036,17 @@ fn draw_library_band(
             font,
             text_colour,
         );
-        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
         *has_focus |= enabled && library_focus_outline(ui, &more, colours, false);
+        if adds {
+            return BandResponse {
+                toggled: enabled && band.clicked(),
+                item: more
+                    .on_hover_text(name)
+                    .clicked()
+                    .then_some(BandItem::NewCollection),
+            };
+        }
 
         let mut draw_items = |ui: &mut egui::Ui| {
             for &entry in items {
@@ -28524,6 +29058,9 @@ fn draw_library_band(
                         .button(library_text(LibraryText::Refresh))
                         .on_hover_text(library_text(LibraryText::CatalogRefreshHover)),
                     BandItem::ClearRecent => ui.button(library_text(LibraryText::ClearRecent)),
+                    BandItem::NewCollection => {
+                        ui.button(library_text(LibraryText::AddCollectionHover))
+                    }
                 };
                 if button.clicked() {
                     item = Some(entry);
@@ -28997,9 +29534,14 @@ fn draw_library(
         {
             continue;
         }
-        let result = draw_library_band(
+        // No plus sign while the file of collections could not be read (K-Q208).
+        let items = match catalog.collections {
+            Some(Ok(_)) if section == LibrarySection::Collections => &[BandItem::NewCollection],
+            _ => band_menu(band),
+        };
+        let result = draw_band_with(
             ui,
-            band,
+            (band, items),
             state,
             library_text(title),
             refresh_hover,
@@ -29014,6 +29556,7 @@ fn draw_library(
                 BandItem::Refresh => LibraryAction::Refresh,
                 BandItem::RefreshCatalog => LibraryAction::RefreshCatalog,
                 BandItem::ClearRecent => LibraryAction::ClearRecent,
+                BandItem::NewCollection => LibraryAction::NewCollection,
             });
         }
         if state == ColumnState::Collapsed {
@@ -29333,7 +29876,7 @@ fn draw_catalog_rows(
 
 /// The rows of the Collections section (ADR 0030 K-Q179), as `draw_catalog_rows` draws the
 /// catalog's, without triangle and icon. A collection that cannot be opened has a weak row that
-/// opens nothing.
+/// opens nothing; it can be removed and not edited.
 fn draw_collection_rows(
     ui: &mut egui::Ui,
     rows: &[CollectionRow],
@@ -29400,6 +29943,22 @@ fn draw_collection_rows(
         ui.painter()
             .galley(egui::pos2(rect.left() + text_x, text_y), galley, colour);
         has_focus |= library_focus_outline(ui, &response, colours, selected);
+        response.context_menu(|ui| {
+            let button = egui::Button::new(library_text(LibraryText::EditCollection));
+            let edit = ui.add_enabled(row.kind.is_some(), button);
+            if edit.clicked() {
+                actions.push(LibraryAction::EditCollection(row.id));
+                ui.close();
+            }
+            edit.on_disabled_hover_text(library_text(LibraryText::CollectionUnavailable));
+            if ui
+                .button(library_text(LibraryText::RemoveCollection))
+                .clicked()
+            {
+                actions.push(LibraryAction::RemoveCollection(row.id));
+                ui.close();
+            }
+        });
         if let Some(kind) = &row.kind {
             if response.clicked() {
                 actions.push(LibraryAction::OpenCatalog(kind.clone()));
@@ -31114,6 +31673,7 @@ impl eframe::App for Loupe {
         self.draw_metadata_window(&ctx);
         self.draw_template_window(&ctx);
         self.draw_filter_window(&ctx);
+        self.draw_collection_window(&ctx);
         self.draw_capture_window(&ctx);
         #[cfg(windows)]
         self.draw_rename(&ctx);
@@ -31127,6 +31687,7 @@ impl eframe::App for Loupe {
         self.draw_remove_position_question(&ctx);
         self.draw_remove_missing_question(&ctx);
         self.draw_remove_folder_question(&ctx);
+        self.draw_remove_collection_question(&ctx);
         self.draw_move_volume_question(&ctx);
         self.draw_open_window(&ctx);
         self.draw_capture_summary(&ctx);
@@ -31776,6 +32337,7 @@ fn prepare_loupe(
             remove_missing_result: None,
             remove_folder_counting: None,
             remove_folder_question: None,
+            remove_collection_question: None,
             remove_folder_pending: None,
             #[cfg(test)]
             catalog_place_builds: 0,
@@ -31924,6 +32486,7 @@ fn prepare_loupe(
             field_values_path,
             template_window: None,
             filter_window: None,
+            collection_window: None,
             template_opening: 0,
             template_io,
             message: None,
@@ -51684,11 +52247,13 @@ mod tests {
                                             .show(ui, |ui| loupe.draw(ui, &mut commands, false));
                                     }
                                     loupe.draw_filter_window(ctx);
+                                    loupe.draw_collection_window(ctx);
                                     loupe.draw_metadata_window(ctx);
                                     loupe.draw_capture_window(ctx);
                                     loupe.draw_delete_window(ctx);
                                     loupe.draw_remove_missing_question(ctx);
                                     loupe.draw_remove_folder_question(ctx);
+                                    loupe.draw_remove_collection_question(ctx);
                                     loupe.draw_move_volume_question(ctx);
                                 },
                             );
@@ -62549,10 +63114,12 @@ mod tests {
                                     loupe.finish_capture_batch(ctx);
                                     loupe.draw_metadata_window(ctx);
                                     loupe.draw_filter_window(ctx);
+                                    loupe.draw_collection_window(ctx);
                                     loupe.draw_capture_window(ctx);
                                     loupe.draw_delete_window(ctx);
                                     loupe.draw_remove_missing_question(ctx);
                                     loupe.draw_remove_folder_question(ctx);
+                                    loupe.draw_remove_collection_question(ctx);
                                     loupe.draw_move_volume_question(ctx);
                                 },
                             );
@@ -69236,6 +69803,1464 @@ mod tests {
                                         search.wait_for_answer("the new rules' images");
                                         assert_eq!(search.names(), ["cedar.jpg"], "{name}");
                                     }
+                                }
+                            }
+                        }
+
+                        /// T674: New, Edit and Remove of a collection (ADR 0030 K-Q180, K-Q181, K-Q184, K-Q185, K-Q208–K-Q210,
+                        /// K-Q217).
+                        mod window {
+                            use super::*;
+                            use crate::{DeleteStep, LibraryAction};
+                            use rawstride::CollectionId;
+                            use rawstride::collection_window::{
+                                CollectionDraft, RuleDraft, RuleField,
+                            };
+                            use rawstride::library_text::{
+                                collection_blocked_text, collection_catalog_closed_text,
+                                collection_remove_changed_text, collection_remove_error_text,
+                                collection_save_error_text, match_text,
+                                remove_collection_question_text,
+                            };
+                            use rawstride::{CollectionError, collection_window::SaveBlocked};
+
+                            const SCREEN: egui::Vec2 = egui::vec2(1000.0, 700.0);
+
+                            impl SearchWindow {
+                                fn in_catalog(
+                                    name: &str,
+                                    collections: &[(&str, RuleSet)],
+                                ) -> Option<Self> {
+                                    let mut search = Self::with_collections(name, collections)?;
+                                    search.show_catalog_mode();
+                                    Some(search)
+                                }
+
+                                /// The plus sign on the heading: left of the symbol that folds the section.
+                                fn plus(&mut self) -> Option<egui::Pos2> {
+                                    let shapes = self.draw_frame(Vec::new());
+                                    let heading =
+                                        visible_menu_label(&shapes, &band()).expect("the heading");
+                                    let symbols: Vec<_> = ["+", "−"]
+                                        .into_iter()
+                                        .flat_map(|symbol| rows_of(&shapes, symbol))
+                                        .filter(|pos| (pos.y - heading.y).abs() < 5.0)
+                                        .collect();
+                                    assert!((1..=2).contains(&symbols.len()), "{symbols:?}");
+                                    (symbols.len() == 2).then(|| {
+                                        symbols
+                                            .into_iter()
+                                            .min_by(|a, b| a.x.total_cmp(&b.x))
+                                            .unwrap()
+                                    })
+                                }
+
+                                fn collection_id(&self, name: &str) -> CollectionId {
+                                    let Some(Ok(read)) = &self.window.loupe.collections else {
+                                        panic!("the collections are not read");
+                                    };
+                                    let mut all = read.list.collections().iter();
+                                    all.find(|collection| collection.name() == name)
+                                        .unwrap_or_else(|| panic!("no collection {name}"))
+                                        .id()
+                                }
+
+                                fn open_new(&mut self) {
+                                    self.window
+                                        .loupe
+                                        .library_action(LibraryAction::NewCollection);
+                                    assert!(self.window_open());
+                                }
+
+                                fn open_edit(&mut self, name: &str) {
+                                    let id = self.collection_id(name);
+                                    self.window
+                                        .loupe
+                                        .library_action(LibraryAction::EditCollection(id));
+                                    assert!(self.window_open());
+                                }
+
+                                fn ask_remove(&mut self, name: &str) {
+                                    let id = self.collection_id(name);
+                                    self.window
+                                        .loupe
+                                        .library_action(LibraryAction::RemoveCollection(id));
+                                    assert!(self.window.loupe.remove_collection_question.is_some());
+                                }
+
+                                /// A choice of a collection's right-click menu.
+                                fn choose_in_menu(&mut self, row: &str, item: &str) {
+                                    let pos = visible_menu_label(&self.draw_frame(Vec::new()), row)
+                                        .unwrap();
+                                    self.right_click_at(pos);
+                                    self.click_label(item);
+                                }
+
+                                fn window_open(&self) -> bool {
+                                    self.window.loupe.collection_window.is_some()
+                                }
+
+                                fn draft(&mut self) -> &mut CollectionDraft {
+                                    &mut self.window.loupe.collection_window.as_mut().unwrap().draft
+                                }
+
+                                /// One rule for each number of stars.
+                                fn fill_stars(&mut self, stars: &[u8]) {
+                                    let draft = self.draft();
+                                    while !draft.rules_mut().is_empty() {
+                                        draft.remove_rule(0);
+                                    }
+                                    for &count in stars {
+                                        draft.add_rule();
+                                        *draft.rules_mut().last_mut().unwrap().draft_mut() =
+                                            RuleDraft::Rating(
+                                                StarFilter::Stars(count),
+                                                StarCondition::Exactly,
+                                            );
+                                    }
+                                }
+
+                                /// The two windows drawn alone: no answer is taken and nothing else of a frame is done.
+                                fn windows_alone(
+                                    &mut self,
+                                    events: Vec<egui::Event>,
+                                ) -> Vec<egui::epaint::ClippedShape>
+                                {
+                                    let Window { ctx, loupe, .. } = &mut self.window;
+                                    let mut output = ctx.run_ui(
+                                        egui::RawInput {
+                                            screen_rect: Some(egui::Rect::from_min_size(
+                                                egui::Pos2::ZERO,
+                                                SCREEN,
+                                            )),
+                                            events,
+                                            ..Default::default()
+                                        },
+                                        |_| {
+                                            loupe.draw_collection_window(ctx);
+                                            loupe.draw_remove_collection_question(ctx);
+                                        },
+                                    );
+                                    output.textures_delta.clear();
+                                    output.shapes
+                                }
+
+                                fn click_alone(&mut self, label: &str) {
+                                    // Floating areas can spend their first frames measuring their size.
+                                    let pos = (0..4)
+                                        .filter_map(|_| {
+                                            visible_menu_label(
+                                                &self.windows_alone(Vec::new()),
+                                                label,
+                                            )
+                                        })
+                                        .last()
+                                        .unwrap_or_else(|| {
+                                            panic!("expected visible label {label}")
+                                        });
+                                    for pressed in [true, false] {
+                                        self.windows_alone(pointer_event(pos, pressed));
+                                    }
+                                }
+
+                                fn row_names(&self) -> Vec<String> {
+                                    let Some(Ok(read)) = &self.window.loupe.collections else {
+                                        return Vec::new();
+                                    };
+                                    read.rows.iter().map(|row| row.text.clone()).collect()
+                                }
+
+                                fn count_collections(&mut self) {
+                                    self.window.loupe.collection_count_interval = Duration::ZERO;
+                                    until_named("the collections' numbers", || {
+                                        let Window { ctx, loupe, .. } = &mut self.window;
+                                        loupe.poll_catalog_queries();
+                                        loupe.send_collection_numbers(ctx);
+                                        !loupe.collection_numbers.count_unanswered()
+                                    });
+                                }
+
+                                fn file(&self) -> Option<Vec<u8>> {
+                                    std::fs::read(self.collections_file()).ok()
+                                }
+
+                                /// The names and rules of the file as a new start of the program reads them.
+                                fn saved(&self) -> Vec<(String, Option<RuleSet>)> {
+                                    SmartCollections::open(Some(self.collections_file()))
+                                        .unwrap()
+                                        .collections()
+                                        .iter()
+                                        .map(|collection| {
+                                            (
+                                                collection.name().to_owned(),
+                                                collection.rules().cloned(),
+                                            )
+                                        })
+                                        .collect()
+                                }
+
+                                /// Every write of the file fails while this folder is where its new version is written.
+                                fn block_file(&self) -> PathBuf {
+                                    let folder =
+                                        self.window.dir.0.join("smart-collections.json.tmp");
+                                    std::fs::create_dir(&folder).unwrap();
+                                    folder
+                                }
+
+                                fn draws_text_with(&mut self, part: &str) -> bool {
+                                    (0..3).any(|_| {
+                                        self.draw_frame(Vec::new()).iter().any(|shape| {
+                                            matches!(&shape.shape, egui::Shape::Text(text)
+                        if text.galley.text().contains(part))
+                                        })
+                                    })
+                                }
+                            }
+
+                            fn with(mode: Match, rules: Vec<Rule>) -> RuleSet {
+                                RuleSet::new(mode, rules).unwrap()
+                            }
+
+                            // ---------- the plus sign ----------
+
+                            #[test]
+                            fn the_plus_sign_opens_the_window_by_mouse_and_keyboard_open_and_folded()
+                             {
+                                let Some(mut search) = SearchWindow::in_catalog("window-plus", &[])
+                                else {
+                                    return;
+                                };
+                                search.click_label(&band());
+                                let heading = search
+                                    .window
+                                    .ctx
+                                    .interaction_snapshot(|frame| frame.clicked);
+                                let heading = heading.unwrap();
+                                for state in [ColumnState::Open, ColumnState::Collapsed] {
+                                    search.window.loupe.settings.shell.library_collections = state;
+                                    let plus = search.plus().expect("the plus sign");
+                                    search.click_at(plus);
+                                    assert!(search.window_open(), "{state:?}");
+                                    assert_eq!(
+                                        search.window.loupe.settings.shell.library_collections,
+                                        state,
+                                        "a click on the plus sign does not fold"
+                                    );
+                                    search.click_label("Cancel");
+                                    assert!(!search.window_open());
+
+                                    // The closed window still takes the focus for one frame.
+                                    search.draw_frame(Vec::new());
+                                    // Tab goes on to it from the heading.
+                                    let accent =
+                                        palette(search.window.loupe.settings.shell.theme).accent;
+                                    let outlined = |shapes: &[egui::epaint::ClippedShape]| {
+                                        shapes.iter().any(|shape| {
+                                            matches!(&shape.shape, egui::Shape::Rect(rect)
+                        if rect.stroke.color == accent
+                            && rect.stroke.width == 1.5
+                            && rect.rect.center().distance(plus) < 3.0)
+                                        })
+                                    };
+                                    search
+                                        .window
+                                        .ctx
+                                        .memory_mut(|memory| memory.request_focus(heading));
+                                    search.draw_frame(Vec::new());
+                                    search.press(egui::Key::Tab, egui::Modifiers::NONE);
+                                    assert!(
+                                        outlined(&search.draw_frame(Vec::new())),
+                                        "the plus sign has the keyboard, {state:?}"
+                                    );
+                                    search.press(egui::Key::Enter, egui::Modifiers::NONE);
+                                    assert!(search.window_open(), "{state:?}");
+                                    search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                                    assert!(!search.window_open());
+                                    assert_eq!(
+                                        search.window.loupe.settings.shell.library_collections,
+                                        state
+                                    );
+                                }
+                                assert!(search.file().is_none());
+                            }
+
+                            #[test]
+                            fn an_unreadable_file_has_no_plus_sign() {
+                                let Some(mut search) =
+                                    SearchWindow::in_catalog("window-unreadable", &[])
+                                else {
+                                    return;
+                                };
+                                assert!(search.plus().is_some());
+                                std::fs::write(search.collections_file(), b"{\n?").unwrap();
+                                search.lose_catalog();
+                                search.open_again(Again::Settings);
+                                assert_eq!(search.plus(), None);
+                                search
+                                    .window
+                                    .loupe
+                                    .library_action(LibraryAction::NewCollection);
+                                assert!(!search.window_open());
+                                assert_eq!(search.file().unwrap(), b"{\n?");
+                            }
+
+                            // ---------- New ----------
+
+                            #[test]
+                            fn a_new_collection_has_its_row_number_tab_and_images() {
+                                let hawk = || Rule::AnyText("hawk".into());
+                                let exactly = |count| {
+                                    Rule::Rating(StarFilter::Stars(count), StarCondition::Exactly)
+                                };
+                                for (mode, rules, images, row) in [
+                                    (
+                                        Match::All,
+                                        vec![
+                                            Rule::Rating(
+                                                StarFilter::Stars(3),
+                                                StarCondition::AtLeast,
+                                            ),
+                                            hawk(),
+                                        ],
+                                        &["cedar.jpg"][..],
+                                        "Best (1)",
+                                    ),
+                                    (
+                                        Match::Any,
+                                        vec![exactly(1), exactly(3)],
+                                        &["sample-alder.jpg", "sample-birch.jpg"],
+                                        "Best (2)",
+                                    ),
+                                    (
+                                        Match::None,
+                                        vec![exactly(1), hawk()],
+                                        &["sample-birch.jpg"],
+                                        "Best (1)",
+                                    ),
+                                ] {
+                                    let Some(mut search) = SearchWindow::in_catalog(
+                                        &format!("window-new-{mode:?}"),
+                                        &[],
+                                    ) else {
+                                        return;
+                                    };
+                                    let plus = search.plus().unwrap();
+                                    search.click_at(plus);
+                                    // The name has the keyboard.
+                                    search.draw_frame(Vec::new());
+                                    search.draw_frame(vec![egui::Event::Text("Best".into())]);
+                                    assert_eq!(search.draft().name, "Best");
+                                    assert_eq!(search.draft().mode, Match::All);
+                                    assert_eq!(search.draft().rules_mut().len(), 1);
+                                    if mode != Match::All {
+                                        search.click_label(match_text(Match::All));
+                                        search.click_label(match_text(mode));
+                                    }
+                                    search.click_label("Add Rule");
+                                    for (index, rule) in rules.iter().enumerate() {
+                                        let draft = &mut search.draft().rules_mut()[index];
+                                        match rule {
+                                            Rule::Rating(stars, condition) => {
+                                                draft.set_field(RuleField::Rating);
+                                                *draft.draft_mut() =
+                                                    RuleDraft::Rating(*stars, *condition);
+                                            }
+                                            Rule::AnyText(text) => {
+                                                draft.set_field(RuleField::AnyText);
+                                                *draft.draft_mut() =
+                                                    RuleDraft::AnyText(text.clone());
+                                            }
+                                            other => panic!("{other:?}"),
+                                        }
+                                    }
+                                    search.click_label("Save");
+                                    assert!(!search.window_open());
+                                    assert_eq!(
+                                        search.saved(),
+                                        [("Best".into(), Some(with(mode, rules)))]
+                                    );
+                                    search.wait_for_answer("the new collection's images");
+                                    assert_eq!(search.title(), "Best");
+                                    assert_eq!(search.sorted_names(), images);
+                                    search.count_collections();
+                                    assert_eq!(search.row_names(), [row]);
+                                    assert!(search.draws_text_with(row));
+                                }
+                            }
+
+                            #[test]
+                            fn the_fields_and_choices_beside_the_filters_are_in_the_window_alone() {
+                                let Some(mut search) =
+                                    SearchWindow::in_catalog("window-fields", &[])
+                                else {
+                                    return;
+                                };
+                                search.command(Command::FilterWindow);
+                                search.click_label("Add Condition");
+                                search.click_label("File Name");
+                                assert!(search.draws_text_with("Camera"));
+                                assert!(!search.draws_text_with("Any Text"));
+                                search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                                search.click_label("Cancel");
+
+                                search.open_new();
+                                search.click_label("File Name");
+                                search.click_label("Any Text");
+                                assert!(search.draws_text_with("Enter a value"));
+                                assert_eq!(
+                                    search.draft().rules_mut()[0].field(),
+                                    RuleField::AnyText
+                                );
+                                search.click_label("Any Text");
+                                search.draw_frame(Vec::new());
+                                search.draft().rules_mut()[0].set_field(RuleField::Label);
+                                search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                                assert!(search.draws_text_with("Pick at least one value"));
+                                search.click_label("No label");
+                                assert!(matches!(
+                                    search.draft().rules_mut()[0].draft_mut(),
+                                    RuleDraft::Label(labels) if labels.contains(rawstride::LabelChoice::NoLabel)
+                                ));
+                                search.draft().rules_mut()[0].set_field(RuleField::Rating);
+                                search.click_label("1 star");
+                                search.click_label("Rejected");
+                                assert!(matches!(
+                                    search.draft().rules_mut()[0].draft_mut(),
+                                    RuleDraft::Rating(StarFilter::Rejected, _)
+                                ));
+                            }
+
+                            #[test]
+                            fn a_greyed_save_shows_its_reason_and_saves_nothing() {
+                                let Some(mut search) = SearchWindow::in_catalog(
+                                    "window-greyed",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                let file = search.file();
+                                search.open_new();
+                                for (name, stars, blocked) in [
+                                    ("", &[1][..], SaveBlocked::EmptyName),
+                                    ("bEST", &[1], SaveBlocked::NameInUse),
+                                    ("New", &[], SaveBlocked::NoRules),
+                                ] {
+                                    search.fill_stars(stars);
+                                    search.draft().name = name.into();
+                                    assert!(
+                                        search.draws_text_with(collection_blocked_text(blocked)),
+                                        "{blocked:?}"
+                                    );
+                                    search.click_label("Save");
+                                    assert!(search.window_open());
+                                    assert_eq!(search.file(), file);
+                                }
+                                search.click_label("Add Rule");
+                                assert!(search.draws_text_with(collection_blocked_text(
+                                    SaveBlocked::Incomplete
+                                )));
+                                search.click_label("Save");
+                                assert!(search.window_open());
+                                assert_eq!(search.file(), file);
+                            }
+
+                            #[test]
+                            fn a_collection_saved_from_folders_opens_in_catalog_unless_the_switch_is_held()
+                             {
+                                for held in [false, true] {
+                                    let Some(mut search) = SearchWindow::in_catalog(
+                                        &format!("window-folders-{held}"),
+                                        &[],
+                                    ) else {
+                                        return;
+                                    };
+                                    search.open_new();
+                                    search.draft().name = "Best".into();
+                                    search.fill_stars(&[5]);
+                                    search.window.loupe.show_library_mode(LibraryMode::Folders);
+                                    search.draw_frame(Vec::new());
+                                    assert!(search.window_open(), "not closed by another tab");
+                                    if held {
+                                        search.hold_answers();
+                                    }
+                                    search.click_alone("Save");
+                                    assert!(!search.window_open());
+                                    assert_eq!(search.row_names(), ["Best"]);
+                                    let kind = search.collection_kind("Best");
+                                    let tabs = &search.window.loupe.tabs;
+                                    let open = tabs
+                                        .tabs_all()
+                                        .filter_map(|tab| tab.catalog.as_ref())
+                                        .any(|tab| tab.kind == kind);
+                                    if held {
+                                        assert_eq!(tabs.mode(), LibraryMode::Folders);
+                                        assert!(!open);
+                                        search.end_hold();
+                                    } else {
+                                        assert_eq!(tabs.mode(), LibraryMode::Catalog);
+                                        assert_eq!(search.search().kind, kind);
+                                        search.wait_for_answer("the new collection's images");
+                                        assert_eq!(search.names(), ["cedar.jpg"]);
+                                    }
+                                }
+                            }
+
+                            // ---------- Edit ----------
+
+                            #[test]
+                            fn edit_changes_the_name_or_the_rules_and_the_tab_keeps_its_search_and_filter()
+                             {
+                                let Some(mut search) = SearchWindow::in_catalog(
+                                    "window-edit",
+                                    &[("Best", any(&[1, 3])), ("Other", any(&[1]))],
+                                ) else {
+                                    return;
+                                };
+                                search.open_collection("Best");
+                                search.window.loupe.set_search("jpg");
+                                search.window.loupe.set_filter(rawstride::Filter {
+                                    stars: StarFilter::NotRejected,
+                                    ..Default::default()
+                                });
+                                search.wait_for_answer("the searched collection");
+                                search.count_collections();
+                                let images = search.names();
+                                assert_eq!(images.len(), 2);
+
+                                search.choose_in_menu("Best (2)", "Edit…");
+                                assert_eq!(search.draft().name, "Best");
+                                search.draft().name = " Newer ".into();
+                                search.click_label("Save");
+                                assert_eq!(search.title(), "Newer: jpg");
+                                assert_eq!(search.names(), images, "a new name searches nothing");
+                                assert_eq!(search.row_names(), ["Newer (2)", "Other (1)"]);
+
+                                search.open_edit("Newer");
+                                search.fill_stars(&[5]);
+                                search.click_label("Save");
+                                assert!(
+                                    search.names().is_empty(),
+                                    "the old rules' images are gone"
+                                );
+                                assert_eq!(search.row_names(), ["Newer", "Other (1)"]);
+                                search.wait_for_answer("the new rules' images");
+                                assert_eq!(search.names(), ["cedar.jpg"]);
+                                let tab = search.tab();
+                                assert_eq!(tab.meta_filter.search(), "jpg");
+                                assert_eq!(tab.filter.stars, StarFilter::NotRejected);
+                                search.count_collections();
+                                assert_eq!(search.row_names(), ["Newer (1)", "Other (1)"]);
+                                assert_eq!(
+                                    search.saved(),
+                                    [
+                                        ("Newer".into(), Some(any(&[5]))),
+                                        ("Other".into(), Some(any(&[1])))
+                                    ]
+                                );
+                            }
+
+                            #[test]
+                            fn a_folder_rule_is_shown_with_its_folder_and_kept_by_edit() {
+                                let place = |folder: &str, volume_key: &str| Rule::Folder {
+                                    volume_key: volume_key.into(),
+                                    folder: folder.into(),
+                                };
+                                let photos =
+                                    SearchWindow::new("window-folder-place").map(|search| {
+                                        rawstride::catalog_place(search.paths[0].parent().unwrap())
+                                            .unwrap()
+                                    });
+                                let Some(photos) = photos else { return };
+                                let rules = with(
+                                    Match::Any,
+                                    vec![
+                                        place("Birds", &photos.volume_key),
+                                        place("Trip", "NTFS:0674-0001"),
+                                    ],
+                                );
+                                let Some(mut search) = SearchWindow::in_catalog(
+                                    "window-folder",
+                                    &[("There", rules.clone())],
+                                ) else {
+                                    return;
+                                };
+                                search.open_edit("There");
+                                assert!(
+                                    search.draws_text_with(&format!(r"{}:\Birds", photos.letter))
+                                );
+                                assert!(
+                                    search.draws_text_with(
+                                        r"\Trip on NTFS:0674-0001 (not connected)"
+                                    )
+                                );
+                                search.draft().name = "Here".into();
+                                search.click_label("Save");
+                                assert_eq!(search.saved(), [("Here".into(), Some(rules))]);
+                            }
+
+                            // ---------- nothing is saved ----------
+
+                            #[test]
+                            fn cancel_escape_and_the_close_button_change_nothing() {
+                                let Some(mut search) = SearchWindow::in_catalog(
+                                    "window-cancel",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                let best = search.open_collection("Best");
+                                let file = search.file();
+                                for edit in [false, true] {
+                                    for how in ["Cancel", "Escape", "close"] {
+                                        if edit {
+                                            search.open_edit("Best");
+                                        } else {
+                                            search.open_new();
+                                        }
+                                        search.draft().name = "Changed".into();
+                                        search.fill_stars(&[1]);
+                                        search.draw_frame(Vec::new());
+                                        search.draw_frame(Vec::new());
+                                        match how {
+                                            "Cancel" => search.click_label("Cancel"),
+                                            "Escape" => search
+                                                .press(egui::Key::Escape, egui::Modifiers::NONE),
+                                            _ => {
+                                                let id = egui::Id::unique("collection-window");
+                                                let rect = search
+                                                    .window
+                                                    .ctx
+                                                    .memory(|memory| memory.area_rect(id));
+                                                search.click_at(
+                                                    rect.unwrap().right_top()
+                                                        + egui::vec2(-16.0, 16.0),
+                                                );
+                                            }
+                                        }
+                                        assert!(!search.window_open(), "{how}");
+                                        assert_eq!(search.file(), file, "{how}");
+                                        assert_eq!(search.row_names(), ["Best"]);
+                                        assert_eq!(search.search().id, best);
+                                        assert_eq!(search.names(), ["cedar.jpg"]);
+                                    }
+                                }
+                            }
+
+                            #[test]
+                            fn escape_with_an_open_list_closes_the_list_alone() {
+                                let Some(mut search) = SearchWindow::in_catalog("window-list", &[])
+                                else {
+                                    return;
+                                };
+                                search.open_new();
+                                search.draft().name = "Kept".into();
+                                search.click_label(match_text(Match::All));
+                                assert!(search.draws_text_with(match_text(Match::None)));
+                                search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                                assert!(!search.draws_text_with(match_text(Match::None)));
+                                assert_eq!(search.draft().name, "Kept");
+                                search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                                assert!(!search.window_open());
+                            }
+
+                            // ---------- Remove ----------
+
+                            #[test]
+                            fn remove_asks_and_closes_the_tab_and_cancel_keeps_everything() {
+                                let Some(mut search) = SearchWindow::in_catalog(
+                                    "window-remove",
+                                    &[("Best", any(&[5])), ("Other", any(&[1]))],
+                                ) else {
+                                    return;
+                                };
+                                let other = search.open_collection("Other");
+                                let best = search.open_collection("Best");
+                                search.count_collections();
+                                let file = search.file();
+                                for how in ["Cancel", "Escape"] {
+                                    search.choose_in_menu("Best (1)", "Remove…");
+                                    assert!(
+                                        search.draws_text_with(&remove_collection_question_text(
+                                            "Best"
+                                        ))
+                                    );
+                                    match how {
+                                        "Cancel" => search.click_label("Cancel"),
+                                        _ => search.press(egui::Key::Escape, egui::Modifiers::NONE),
+                                    }
+                                    assert!(
+                                        search.window.loupe.remove_collection_question.is_none()
+                                    );
+                                    assert_eq!(search.file(), file, "{how}");
+                                    assert!(search.has_tab(best));
+                                }
+
+                                search.choose_in_menu("Best (1)", "Remove…");
+                                search.click_label("Remove");
+                                assert!(search.window.loupe.remove_collection_question.is_none());
+                                assert!(!search.has_tab(best));
+                                assert!(search.has_tab(other));
+                                assert_eq!(search.row_names(), ["Other (1)"]);
+                                assert_eq!(search.saved(), [("Other".into(), Some(any(&[1])))]);
+                                for (index, path) in search.paths.iter().enumerate() {
+                                    assert!(path.is_file());
+                                    search.record(index);
+                                }
+                                search.wait_for_answer("the tab that is now active");
+                            }
+
+                            #[test]
+                            fn a_collection_that_cannot_be_opened_can_be_removed_and_not_edited() {
+                                let Some(mut search) = SearchWindow::in_catalog(
+                                    "window-future",
+                                    &[("Later", any(&[1])), ("Now", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                let text =
+                                    std::fs::read_to_string(search.collections_file()).unwrap();
+                                std::fs::write(
+                                    search.collections_file(),
+                                    text.replacen("\"any\"", "\"future\"", 1),
+                                )
+                                .unwrap();
+                                search.lose_catalog();
+                                search.open_again(Again::Settings);
+                                let file = search.file();
+                                let row = "Later (cannot be opened)";
+
+                                // The library alone, whose time goes on for the hover text.
+                                let pos =
+                                    visible_menu_label(&search.library_shapes(), row).unwrap();
+                                for pressed in [true, false] {
+                                    let event = egui::Event::PointerButton {
+                                        pos,
+                                        button: egui::PointerButton::Secondary,
+                                        pressed,
+                                        modifiers: egui::Modifiers::NONE,
+                                    };
+                                    search.window.library_output(
+                                        vec![egui::Event::PointerMoved(pos), event],
+                                        Some(1.0),
+                                    );
+                                }
+                                let edit = (0..4)
+                                    .find_map(|_| {
+                                        visible_menu_label(&search.library_shapes(), "Edit…")
+                                    })
+                                    .expect("the item");
+                                search.window.library_output(
+                                    vec![egui::Event::PointerMoved(edit)],
+                                    Some(10.0),
+                                );
+                                let reason = library_text(LibraryText::CollectionUnavailable);
+                                assert!((1..5).any(|step| {
+                                    let time = Some(10.0 + f64::from(step));
+                                    let (output, _) =
+                                        search.window.library_output(Vec::new(), time);
+                                    visible_menu_label(&output.shapes, reason).is_some()
+                                }));
+                                for pressed in [true, false] {
+                                    let (_, actions) = search
+                                        .window
+                                        .library_frame_actions(pointer_event(edit, pressed));
+                                    assert_eq!(actions, []);
+                                }
+                                egui::Popup::close_all(&search.window.ctx);
+                                let id = search.collection_id("Later");
+                                search
+                                    .window
+                                    .loupe
+                                    .library_action(LibraryAction::EditCollection(id));
+                                assert!(!search.window_open());
+                                assert_eq!(search.file(), file);
+
+                                search.choose_in_menu(row, "Remove…");
+                                search.click_label("Remove");
+                                assert_eq!(search.saved(), [("Now".into(), Some(any(&[5])))]);
+                                assert_eq!(search.row_names(), ["Now"]);
+                            }
+
+                            // ---------- the file ----------
+
+                            #[test]
+                            fn a_reopened_file_holds_what_was_saved_and_what_this_version_does_not_know()
+                             {
+                                let unknown =
+                                    with(Match::All, vec![Rule::AnyText("future".into())]);
+                                let Some(mut search) = SearchWindow::in_catalog(
+                                    "window-reopened",
+                                    &[
+                                        ("Edited", any(&[1])),
+                                        ("Gone", any(&[3])),
+                                        ("Later", unknown),
+                                    ],
+                                ) else {
+                                    return;
+                                };
+                                search.replace_in_file("\"text\"", "\"future rule\"");
+                                search.replace_in_file(
+                                    "\"collections\":",
+                                    "\"groups\": [\"a group\"], \"collections\":",
+                                );
+                                let json = |search: &SearchWindow| -> serde_json::Value {
+                                    serde_json::from_slice(&search.file().unwrap()).unwrap()
+                                };
+                                let before = json(&search);
+                                search.lose_catalog();
+                                search.open_again(Again::Settings);
+
+                                search.open_new();
+                                search.draft().name = "New".into();
+                                search.fill_stars(&[5]);
+                                search.click_label("Save");
+                                search.open_edit("Edited");
+                                search.draft().name = "Edited again".into();
+                                search.fill_stars(&[3, 5]);
+                                search.click_label("Save");
+                                search.ask_remove("Gone");
+                                search.click_label("Remove");
+
+                                let saved = [
+                                    ("Edited again".into(), Some(any(&[3, 5]))),
+                                    ("Later".into(), None),
+                                    (
+                                        "New".into(),
+                                        Some(with(Match::All, any(&[5]).rules().to_vec())),
+                                    ),
+                                ];
+                                assert_eq!(search.saved(), saved);
+                                let after = json(&search);
+                                assert_eq!(after["groups"], before["groups"]);
+                                assert_eq!(after["collections"][1], before["collections"][2]);
+
+                                search.lose_catalog();
+                                search.open_again(Again::Settings);
+                                assert_eq!(
+                                    search.row_names(),
+                                    ["Edited again", "Later (cannot be opened)", "New"]
+                                );
+                            }
+
+                            #[test]
+                            fn the_other_collections_keep_their_numbers_after_a_save() {
+                                let Some(mut search) = SearchWindow::in_catalog(
+                                    "window-numbers",
+                                    &[("Best", any(&[5])), ("Other", any(&[1, 3]))],
+                                ) else {
+                                    return;
+                                };
+                                search.count_collections();
+                                assert_eq!(search.row_names(), ["Best (1)", "Other (2)"]);
+                                search.open_new();
+                                search.draft().name = "Third".into();
+                                search.fill_stars(&[1]);
+                                search.click_alone("Save");
+                                assert_eq!(search.row_names(), ["Best (1)", "Other (2)", "Third"]);
+                                search.open_edit("Best");
+                                search.fill_stars(&[3]);
+                                search.click_alone("Save");
+                                assert_eq!(search.row_names(), ["Best", "Other (2)", "Third"]);
+                                search.ask_remove("Best");
+                                search.click_alone("Remove");
+                                assert_eq!(search.row_names(), ["Other (2)", "Third"]);
+                                search.count_collections();
+                                assert_eq!(search.row_names(), ["Other (2)", "Third (1)"]);
+                            }
+
+                            // ---------- answers to the old rules ----------
+
+                            #[test]
+                            fn an_old_answer_is_never_shown_after_an_edit_or_a_removal() {
+                                for follow in [false, true] {
+                                    for removed in [false, true] {
+                                        let name = format!("window-late-{follow}-{removed}");
+                                        let Some(mut search) = SearchWindow::in_catalog(
+                                            &name,
+                                            &[("Best", any(&[1, 3]))],
+                                        ) else {
+                                            return;
+                                        };
+                                        let images = search.starred_images();
+                                        let best = search.open_collection("Best");
+                                        if follow {
+                                            let mut record = search.record(2);
+                                            record.stars = Some(3);
+                                            search.write_changes(vec![Change::Upsert(record)]);
+                                            search.leave_answer(|search| {
+                                                let Window { ctx, loupe, .. } = &mut search.window;
+                                                loupe.send_catalog_follow(ctx);
+                                                assert!(search.search().follow_sent);
+                                            });
+                                        } else {
+                                            search.leave_answer(SearchWindow::send_refresh);
+                                        }
+                                        if removed {
+                                            search.ask_remove("Best");
+                                            search.click_alone("Remove");
+                                            assert!(!search.has_tab(best), "{name}");
+                                        } else {
+                                            search.open_edit("Best");
+                                            search.fill_stars(&[5]);
+                                            search.click_alone("Save");
+                                            assert!(search.names().is_empty(), "{name}");
+                                        }
+
+                                        // The old rules' answer comes now.
+                                        assert!(
+                                            search.window.loupe.catalog_query_running.is_some()
+                                        );
+                                        let loupe = &mut search.window.loupe;
+                                        until_named("the answer to the old rules", || {
+                                            loupe.poll_catalog_queries();
+                                            loupe.catalog_query_running.is_none()
+                                        });
+                                        if removed {
+                                            assert!(!search.has_tab(best), "{name}");
+                                            search.wait_for_answer("the tab that is now active");
+                                        } else {
+                                            assert!(search.names().is_empty(), "{name}");
+                                            search.write_images(&images);
+                                            search.wait_for_answer("the new rules' images");
+                                            assert_eq!(search.names(), ["cedar.jpg"], "{name}");
+                                        }
+                                    }
+                                }
+                            }
+
+                            #[test]
+                            fn a_held_answer_is_never_shown_after_an_edit_or_a_removal() {
+                                for follow in [false, true] {
+                                    let name = format!("window-held-{follow}");
+                                    let Some(mut search) = SearchWindow::in_catalog(
+                                        &name,
+                                        &[("Best", any(&[1, 3])), ("Gone", any(&[1]))],
+                                    ) else {
+                                        return;
+                                    };
+                                    let images = search.starred_images();
+                                    let gone = search.open_collection("Gone");
+                                    let best = search.open_collection("Best");
+                                    let old = search.search().kind.clone();
+                                    let shown = search.names();
+                                    search.hold_answers();
+                                    if follow {
+                                        let mut record = search.record(2);
+                                        record.stars = Some(3);
+                                        search.write_changes(vec![Change::Upsert(record)]);
+                                        search.hold_follow_answer();
+                                    } else {
+                                        search.send_refresh();
+                                        search.wait_for_reply();
+                                        let held = &search.window.loupe.catalog_query_deferred;
+                                        assert!(held.contains_key(&best));
+                                    }
+                                    search.open_edit("Best");
+                                    search.draft().name = "New".into();
+                                    search.fill_stars(&[5]);
+                                    search.click_alone("Save");
+                                    search.ask_remove("Gone");
+                                    search.click_alone("Remove");
+                                    assert_eq!(
+                                        search.row_names(),
+                                        ["New"],
+                                        "the rows follow at once"
+                                    );
+                                    search.window.loupe.poll_catalog_queries();
+                                    assert_eq!(search.search().kind, old, "{name}");
+                                    assert_eq!(search.names(), shown, "{name}");
+                                    assert!(search.has_tab(gone));
+
+                                    search.end_hold();
+                                    search.window.loupe.poll_catalog_queries();
+                                    assert!(!search.has_tab(gone), "{name}");
+                                    assert_eq!(search.search().id, best);
+                                    assert_eq!(search.title(), "New");
+                                    assert!(search.names().is_empty(), "{name}");
+                                    search.write_images(&images);
+                                    search.wait_for_answer("the new rules' images");
+                                    assert_eq!(search.names(), ["cedar.jpg"], "{name}");
+                                }
+                            }
+
+                            #[test]
+                            fn a_hidden_tab_takes_the_new_rules_and_closes_with_its_collection() {
+                                let Some(mut search) = SearchWindow::with_collections(
+                                    "window-hidden",
+                                    &[("Best", any(&[1, 3])), ("Gone", any(&[1]))],
+                                ) else {
+                                    return;
+                                };
+                                let best = search.open_collection("Best");
+                                let gone = search.open_collection("Gone");
+                                search.show_catalog_mode();
+                                search.open_edit("Best");
+                                search.fill_stars(&[5]);
+                                search.click_alone("Save");
+                                search.ask_remove("Gone");
+                                search.click_alone("Remove");
+                                assert!(!search.has_tab(gone));
+                                assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Catalog);
+                                let files = |search: &SearchWindow| {
+                                    let tab =
+                                        search.window.loupe.tabs.catalog_tab_by_id(best).unwrap();
+                                    (0..tab.files.len())
+                                        .map(|index| {
+                                            let image = tab.files.catalog_identity(index).unwrap();
+                                            image.file_name.to_owned()
+                                        })
+                                        .collect::<Vec<_>>()
+                                };
+                                assert!(
+                                    files(&search).is_empty(),
+                                    "the old rules' images are gone"
+                                );
+                                search.wait_for_answer("the hidden tab's new images");
+                                assert_eq!(files(&search), ["cedar.jpg"]);
+                            }
+
+                            // ---------- a save that fails ----------
+
+                            #[test]
+                            fn a_failed_save_says_why_and_leaves_everything_as_it_was() {
+                                for changed in [false, true] {
+                                    for what in ["new", "edit", "remove"] {
+                                        let name = format!("window-failed-{what}-{changed}");
+                                        let Some(mut search) = SearchWindow::in_catalog(
+                                            &name,
+                                            &[("Best", any(&[5])), ("Other", any(&[1]))],
+                                        ) else {
+                                            return;
+                                        };
+                                        let best = search.open_collection("Best");
+                                        search.count_collections();
+                                        let kind = search.search().kind.clone();
+                                        match what {
+                                            "new" => search.open_new(),
+                                            "edit" => search.open_edit("Best"),
+                                            _ => search.ask_remove("Best"),
+                                        }
+                                        if what != "remove" {
+                                            search.draft().name = "Typed".into();
+                                            search.fill_stars(&[3]);
+                                        }
+                                        let blocked = (!changed).then(|| search.block_file());
+                                        if changed {
+                                            search.change_collection(
+                                                "Other",
+                                                "By another program",
+                                                any(&[1]),
+                                            );
+                                        }
+                                        let file = search.file();
+                                        search.click_label(if what == "remove" {
+                                            "Remove"
+                                        } else {
+                                            "Save"
+                                        });
+
+                                        let unchanged = |search: &SearchWindow| {
+                                            assert_eq!(search.file(), file, "{name}");
+                                            assert_eq!(
+                                                search.row_names(),
+                                                ["Best (1)", "Other (1)"],
+                                                "{name}"
+                                            );
+                                            assert_eq!(search.search().id, best, "{name}");
+                                            assert_eq!(search.search().kind, kind, "{name}");
+                                            assert_eq!(search.names(), ["cedar.jpg"], "{name}");
+                                        };
+                                        unchanged(&search);
+                                        if what == "remove" {
+                                            let message =
+                                                search.window.loupe.message.clone().unwrap();
+                                            if changed {
+                                                let error = CollectionError::FileChanged;
+                                                assert_eq!(
+                                                    message,
+                                                    collection_remove_error_text("Best", &error)
+                                                );
+                                            } else {
+                                                assert!(
+                                                    message.starts_with(
+                                                        "The collection Best was not removed: "
+                                                    ),
+                                                    "{message}"
+                                                );
+                                            }
+                                            assert!(
+                                                search
+                                                    .window
+                                                    .loupe
+                                                    .remove_collection_question
+                                                    .is_none()
+                                            );
+                                            continue;
+                                        }
+                                        let reason = if changed {
+                                            collection_save_error_text(
+                                                &CollectionError::FileChanged,
+                                            )
+                                        } else {
+                                            "The collection could not be saved: ".to_owned()
+                                        };
+                                        assert!(search.draws_text_with(&reason), "{name}");
+                                        assert_eq!(search.draft().name, "Typed");
+                                        assert_eq!(search.draft().rules_mut().len(), 1);
+                                        if let Some(folder) = blocked {
+                                            std::fs::remove_dir(folder).unwrap();
+                                            search.click_label("Save");
+                                            assert!(
+                                                !search.window_open(),
+                                                "{name}: saved once the disk takes it"
+                                            );
+                                        } else {
+                                            search.click_label("Save");
+                                            assert!(search.window_open());
+                                            unchanged(&search);
+                                        }
+                                    }
+                                }
+                            }
+
+                            #[test]
+                            fn save_is_greyed_while_the_catalog_is_lost_and_works_when_it_is_back()
+                            {
+                                for edit in [false, true] {
+                                    let Some(mut search) = SearchWindow::in_catalog(
+                                        &format!("window-lost-{edit}"),
+                                        &[("Best", any(&[5]))],
+                                    ) else {
+                                        return;
+                                    };
+                                    if edit {
+                                        search.open_edit("Best");
+                                    } else {
+                                        search.open_new();
+                                    }
+                                    search.draft().name = "Typed".into();
+                                    search.fill_stars(&[1]);
+                                    let file = search.file();
+                                    search.lose_catalog();
+                                    assert!(
+                                        search.draws_text_with(collection_catalog_closed_text())
+                                    );
+                                    search.click_label("Save");
+                                    assert!(search.window_open());
+                                    assert_eq!(search.draft().name, "Typed");
+                                    assert_eq!(search.file(), file);
+
+                                    search.open_again(Again::Settings);
+                                    assert!(
+                                        !search.draws_text_with(collection_catalog_closed_text())
+                                    );
+                                    search.click_label("Save");
+                                    assert!(!search.window_open());
+                                    let names: Vec<_> =
+                                        search.saved().into_iter().map(|(name, _)| name).collect();
+                                    if edit {
+                                        assert_eq!(names, ["Typed"]);
+                                    } else {
+                                        assert_eq!(names, ["Best", "Typed"]);
+                                    }
+                                }
+                            }
+
+                            #[test]
+                            fn an_edited_collection_gone_or_changed_in_the_file_is_not_saved() {
+                                for (what, blocked) in [
+                                    ("gone", SaveBlocked::Gone),
+                                    ("renamed", SaveBlocked::Changed),
+                                    ("other rules", SaveBlocked::Changed),
+                                ] {
+                                    let Some(mut search) = SearchWindow::in_catalog(
+                                        &format!("window-meanwhile-{what}"),
+                                        &[("Best", any(&[5])), ("Other", any(&[1]))],
+                                    ) else {
+                                        return;
+                                    };
+                                    search.open_edit("Best");
+                                    search.draft().name = "Typed".into();
+                                    search.lose_catalog();
+                                    match what {
+                                        "gone" => search.remove_collection("Best"),
+                                        "renamed" => {
+                                            search.change_collection("Best", "Renamed", any(&[5]))
+                                        }
+                                        _ => search.change_collection("Best", "Best", any(&[3])),
+                                    }
+                                    let file = search.file();
+                                    search.open_again(Again::Settings);
+                                    assert!(
+                                        search.draws_text_with(collection_blocked_text(blocked)),
+                                        "{what}"
+                                    );
+                                    search.click_label("Save");
+                                    assert!(search.window_open(), "{what}");
+                                    assert_eq!(search.file(), file, "{what}");
+                                }
+                            }
+
+                            #[test]
+                            fn remove_refuses_with_the_catalog_lost_or_another_collection_in_the_file()
+                             {
+                                for what in ["lost", "gone", "other"] {
+                                    let Some(mut search) = SearchWindow::in_catalog(
+                                        &format!("window-remove-{what}"),
+                                        &[("Best", any(&[5]))],
+                                    ) else {
+                                        return;
+                                    };
+                                    let best = search.open_collection("Best");
+                                    search.ask_remove("Best");
+                                    search.lose_catalog();
+                                    if what == "gone" {
+                                        search.remove_collection("Best");
+                                    } else if what == "other" {
+                                        search.change_collection("Best", "Best", any(&[1]));
+                                    }
+                                    let file = search.file();
+                                    if what != "lost" {
+                                        search.open_again(Again::Settings);
+                                    }
+                                    search.click_alone("Remove");
+                                    let message = search.window.loupe.message.clone().unwrap();
+                                    if what == "lost" {
+                                        assert_eq!(message, rawstride::catalog_search_off_text());
+                                    } else {
+                                        assert_eq!(message, collection_remove_changed_text("Best"));
+                                    }
+                                    assert_eq!(search.file(), file, "{what}");
+                                    assert_eq!(search.has_tab(best), what != "gone", "{what}");
+                                }
+                            }
+
+                            // ---------- the value lists ----------
+
+                            #[test]
+                            fn the_value_lists_count_the_whole_catalog_whatever_tab_is_active() {
+                                for active in ["folder", "collection", "none"] {
+                                    let Some(mut search) = SearchWindow::with_collections(
+                                        &format!("window-values-{active}"),
+                                        &[("Alder", any(&[1]))],
+                                    ) else {
+                                        return;
+                                    };
+                                    match active {
+                                        "folder" => assert!(search.tab().folder.is_some()),
+                                        "collection" => {
+                                            search.open_collection("Alder");
+                                        }
+                                        _ => {
+                                            search.command(Command::CloseTab);
+                                            assert!(
+                                                search
+                                                    .window
+                                                    .loupe
+                                                    .tabs
+                                                    .active()
+                                                    .is_none_or(|tab| tab.folder.is_none()
+                                                        && tab.catalog.is_none())
+                                            );
+                                        }
+                                    }
+                                    let wait_for =
+                                        |search: &mut SearchWindow, counts: &[(&str, usize)]| {
+                                            let counts = counts
+                                                .iter()
+                                                .map(|&(value, count)| (value.to_owned(), count))
+                                                .collect();
+                                            let counts = CatalogValueList::Counts(counts);
+                                            until_named("the keywords' counts", || {
+                                                search.draw_frame(Vec::new());
+                                                search.window.loupe.poll_catalog_queries();
+                                                let lists =
+                                                    &search.window.loupe.catalog_value_lists;
+                                                lists.get(&FilterField::Keywords) == Some(&counts)
+                                            });
+                                        };
+                                    let filter_keywords = |search: &mut SearchWindow| {
+                                        search.command(Command::FilterWindow);
+                                        let window =
+                                            search.window.loupe.filter_window.as_mut().unwrap();
+                                        window.draft.add();
+                                        let row = &mut window.draft.rows_mut()[0];
+                                        row.set_field(FilterField::Keywords);
+                                        row.set_kind(ConditionKind::OneOf);
+                                    };
+                                    if active == "collection" {
+                                        // The tab's own lists are there first.
+                                        filter_keywords(&mut search);
+                                        wait_for(&mut search, &[("Hawk", 1)]);
+                                        search.click_label("Cancel");
+                                    }
+                                    search.open_new();
+                                    let rule = &mut search.draft().rules_mut()[0];
+                                    rule.set_field(RuleField::Row(FilterField::Keywords));
+                                    let RuleDraft::Row(row) = rule.draft_mut() else {
+                                        panic!("a filter's field is a row");
+                                    };
+                                    row.set_kind(ConditionKind::OneOf);
+                                    wait_for(&mut search, &[("Hawk", 2), ("Owl", 2)]);
+                                    assert!(search.draws_text_with("Hawk (2)"), "{active}");
+                                    search.click_label("Cancel");
+                                    match active {
+                                        "folder" => {
+                                            filter_keywords(&mut search);
+                                            assert!(!search.draws_text_with("Hawk (2)"));
+                                        }
+                                        "collection" => {
+                                            filter_keywords(&mut search);
+                                            wait_for(&mut search, &[("Hawk", 1)]);
+                                            assert!(search.draws_text_with("Hawk (1)"));
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+
+                            // ---------- the program is held ----------
+
+                            #[test]
+                            fn keys_and_a_dropped_file_do_nothing_while_the_window_or_the_question_is_open()
+                             {
+                                #[derive(Debug)]
+                                struct Dropped(PathBuf);
+
+                                impl egui::DroppedFile for Dropped {
+                                    fn path(&self) -> &Path {
+                                        &self.0
+                                    }
+
+                                    fn bytes(&self) -> Result<Vec<u8>, String> {
+                                        std::fs::read(&self.0).map_err(|error| error.to_string())
+                                    }
+                                }
+
+                                let Some(mut search) = SearchWindow::in_catalog(
+                                    "window-held-keys",
+                                    &[("Best", any(&[1, 3, 5]))],
+                                ) else {
+                                    return;
+                                };
+                                search.open_collection("Best");
+                                search.draw_frame(Vec::new());
+                                for question in [false, true] {
+                                    if question {
+                                        search.ask_remove("Best");
+                                    } else {
+                                        search.open_new();
+                                    }
+                                    let state = |search: &SearchWindow| {
+                                        let tab = search.tab();
+                                        let ratings: Vec<_> = (0..tab.files.len())
+                                            .map(|index| {
+                                                let path = tab.files.path(index).unwrap();
+                                                let metadata = &search.window.loupe.metadata;
+                                                (
+                                                    metadata.write_pending(&path),
+                                                    metadata.current_rating(&path),
+                                                )
+                                            })
+                                            .collect();
+                                        (
+                                            search.search().id,
+                                            tab.current,
+                                            tab.mode,
+                                            search.marked_paths(),
+                                            search.window.loupe.tabs.tabs().len(),
+                                            ratings,
+                                        )
+                                    };
+                                    let before = state(&search);
+                                    let keys = [
+                                        egui::Key::Num3,
+                                        egui::Key::X,
+                                        egui::Key::Delete,
+                                        egui::Key::ArrowRight,
+                                        egui::Key::M,
+                                        egui::Key::Space,
+                                        egui::Key::Enter,
+                                    ];
+                                    let drop = Arc::new(Dropped(search.window.dir.0.join("a.jpg")));
+                                    let Window { ctx, loupe, .. } = &mut search.window;
+                                    let mut output = ctx.run_ui(
+                                        egui::RawInput {
+                                            screen_rect: Some(egui::Rect::from_min_size(
+                                                egui::Pos2::ZERO,
+                                                SCREEN,
+                                            )),
+                                            events: keys
+                                                .into_iter()
+                                                .map(|key| egui::Event::Key {
+                                                    key,
+                                                    physical_key: None,
+                                                    pressed: true,
+                                                    repeat: false,
+                                                    modifiers: egui::Modifiers::NONE,
+                                                })
+                                                .collect(),
+                                            dropped_files: vec![drop],
+                                            ..Default::default()
+                                        },
+                                        |ui| {
+                                            let mut commands = Vec::new();
+                                            loupe.draw(ui, &mut commands, false);
+                                            assert!(commands.is_empty());
+                                        },
+                                    );
+                                    output.textures_delta.clear();
+                                    assert_eq!(state(&search), before, "question: {question}");
+                                    assert!(matches!(search.window.loupe.delete, DeleteStep::Idle));
+                                    assert!(search.window.loupe.dialog_open());
+                                    search.click_label("Cancel");
+                                    assert!(!search.window.loupe.dialog_open());
+                                }
+                            }
+
+                            #[test]
+                            fn neither_opens_over_another_dialog_nor_closes_with_a_change_of_tab() {
+                                let Some(mut search) = SearchWindow::in_catalog(
+                                    "window-dialogs",
+                                    &[("Best", any(&[5]))],
+                                ) else {
+                                    return;
+                                };
+                                search.open_collection("Best");
+                                let id = search.collection_id("Best");
+                                search.command(Command::FilterWindow);
+                                let loupe = &mut search.window.loupe;
+                                for action in [
+                                    LibraryAction::NewCollection,
+                                    LibraryAction::EditCollection(id),
+                                    LibraryAction::RemoveCollection(id),
+                                ] {
+                                    loupe.library_action(action);
+                                    assert!(loupe.collection_window.is_none());
+                                    assert!(loupe.remove_collection_question.is_none());
+                                }
+                                search.click_label("Cancel");
+
+                                for question in [false, true] {
+                                    if question {
+                                        search.ask_remove("Best");
+                                    } else {
+                                        search.open_edit("Best");
+                                    }
+                                    let loupe = &mut search.window.loupe;
+                                    loupe.run_command(&search.window.ctx, Command::FilterWindow);
+                                    assert!(loupe.filter_window.is_none());
+                                    let tab = loupe.tabs.active_index();
+                                    loupe.tab_action(rawstride::TabAction::Previous);
+                                    assert_ne!(loupe.tabs.active_index(), tab);
+                                    search.draw_frame(Vec::new());
+                                    let loupe = &search.window.loupe;
+                                    assert_eq!(loupe.collection_window.is_some(), !question);
+                                    assert_eq!(
+                                        loupe.remove_collection_question.is_some(),
+                                        question
+                                    );
+                                    search.click_label("Cancel");
                                 }
                             }
                         }

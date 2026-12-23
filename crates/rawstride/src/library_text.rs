@@ -10,9 +10,11 @@ use std::path::Path;
 pub use crate::catalog_text::catalog_opening_hover;
 use crate::catalog_text::{catalog_disk_text, month_name_text};
 use crate::catalog_volumes::RootState;
+use crate::collection_window::SaveBlocked;
 use crate::shell::KeyChord;
 use crate::shell_text::key_text;
 use crate::smart_collections::CollectionError;
+use rawstride_core::smart_collection::Match;
 
 /// A fixed text of the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +27,12 @@ pub enum LibraryText {
     NoCollections,
     /// The hover text of a collection that cannot be opened.
     CollectionUnavailable,
+    /// The plus sign on the heading of Collections, and its hover text (ADR 0030 K-Q180).
+    AddCollection,
+    AddCollectionHover,
+    /// The right-click menu of a collection (ADR 0030 K-Q181, K-Q185).
+    EditCollection,
+    RemoveCollection,
     /// The folder tree's section heading.
     Folders,
     /// The favourites' section heading.
@@ -62,6 +70,10 @@ pub fn library_text(text: LibraryText) -> &'static str {
         LibraryText::CollectionUnavailable => {
             "This collection cannot be opened. A newer version of RawStride may have made it."
         }
+        LibraryText::AddCollection => "+",
+        LibraryText::AddCollectionHover => "New Collection…",
+        LibraryText::EditCollection => "Edit…",
+        LibraryText::RemoveCollection => "Remove…",
         LibraryText::Folders => "Folders",
         LibraryText::Favourites => "Favorites",
         LibraryText::Recent => "Recent",
@@ -194,6 +206,122 @@ pub fn collections_error_text(path: Option<&Path>, error: &CollectionError) -> S
     format!(
         "The collections could not be read from {path}: {reason}. Mend the file or move it away, then start RawStride again."
     )
+}
+
+/// A fixed text of the window that makes or edits a collection (ADR 0030 K-Q180).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionText {
+    NewTitle,
+    EditTitle,
+    Name,
+    Match,
+    AddRule,
+    Save,
+}
+
+pub fn collection_text(text: CollectionText) -> &'static str {
+    match text {
+        CollectionText::NewTitle => "New Collection",
+        CollectionText::EditTitle => "Edit Collection",
+        CollectionText::Name => "Name",
+        CollectionText::Match => "Match",
+        CollectionText::AddRule => "Add Rule",
+        CollectionText::Save => "Save",
+    }
+}
+
+/// How many of the rules an image must match.
+pub fn match_text(mode: Match) -> &'static str {
+    match mode {
+        Match::All => "All of the rules",
+        Match::Any => "Any of the rules",
+        Match::None => "None of the rules",
+    }
+}
+
+/// The folder of a rule on a disk that does not give it a full path now.
+pub fn folder_rule_text(folder: &str, disk: &str) -> String {
+    format!("{folder} on {disk}")
+}
+
+/// Why Save is greyed in the window of a collection.
+pub fn collection_blocked_text(blocked: SaveBlocked) -> &'static str {
+    match blocked {
+        SaveBlocked::Gone => {
+            "This collection is no longer in the file of collections, so the changes cannot be saved. Close this window."
+        }
+        SaveBlocked::Changed => {
+            "This collection has been changed in the file of collections since this window was opened, so nothing can be saved here. Close this window and choose Edit… again."
+        }
+        SaveBlocked::EmptyName => "Enter a name.",
+        SaveBlocked::NameInUse => "Another collection already has this name.",
+        SaveBlocked::NoRules => "Add at least one rule.",
+        SaveBlocked::Incomplete => "A rule is not complete.",
+    }
+}
+
+/// Why Save is greyed while the catalog is not open in this window (ADR 0030 K-Q217).
+pub fn collection_catalog_closed_text() -> &'static str {
+    "The collection cannot be saved while the catalog is not open here. Close this window and turn the catalog on in Settings, or start RawStride again. What was typed here is then lost."
+}
+
+/// A collection that could not be saved. The system's own message is not shown, as in
+/// `expand_error_text`.
+pub fn collection_save_error_text(error: &CollectionError) -> String {
+    match error {
+        CollectionError::FileChanged => "The collection could not be saved: another program has changed the file of collections. Close this window, then turn the catalog off and on in Settings, or start RawStride again. What was typed here is then lost.".to_owned(),
+        error => {
+            let reason = collection_write_reason(error);
+            format!("The collection could not be saved: {reason}.")
+        }
+    }
+}
+
+/// The question of Remove… on a collection (ADR 0030 K-Q185).
+pub fn remove_collection_question_text(name: &str) -> String {
+    format!(
+        "Remove the collection {name}? Only its name and rules are removed. No image is removed. This cannot be undone."
+    )
+}
+
+/// A collection that could not be removed.
+pub fn collection_remove_error_text(name: &str, error: &CollectionError) -> String {
+    match error {
+        CollectionError::FileChanged => format!(
+            "The collection {name} was not removed: another program has changed the file of collections. Turn the catalog off and on in Settings, or start RawStride again."
+        ),
+        error => {
+            let reason = collection_write_reason(error);
+            format!("The collection {name} was not removed: {reason}.")
+        }
+    }
+}
+
+/// A collection that is gone from the file, or is another there, since its question was asked.
+pub fn collection_remove_changed_text(name: &str) -> String {
+    format!(
+        "The collection {name} was not removed: it has been changed or removed in the file of collections."
+    )
+}
+
+fn collection_write_reason(error: &CollectionError) -> String {
+    match error {
+        CollectionError::Save(error) | CollectionError::CannotCompare(error) => {
+            match (error.kind(), error.raw_os_error()) {
+                (io::ErrorKind::PermissionDenied, _) => {
+                    "no access to the file of collections".to_owned()
+                }
+                (io::ErrorKind::StorageFull, _) => "the disk is full".to_owned(),
+                (_, Some(code)) => {
+                    format!("the file of collections could not be written (error {code})")
+                }
+                (_, None) => "the file of collections could not be written".to_owned(),
+            }
+        }
+        CollectionError::NameInUse => "another collection already has this name".to_owned(),
+        CollectionError::UnknownId => "it is no longer in the file of collections".to_owned(),
+        _ => "the file of collections cannot be used".to_owned(),
+    }
 }
 
 /// The hover text of the library's Refresh item with the key the key map gives Reload Folder,
@@ -346,6 +474,123 @@ mod tests {
             (1_234_567, "Osprey (1,234,567)"),
         ] {
             assert_eq!(collection_number_row_text("Osprey", images), expected);
+        }
+    }
+
+    #[test]
+    fn the_window_of_a_collection_has_its_own_texts() {
+        for (text, expected) in [
+            (LibraryText::AddCollection, "+"),
+            (LibraryText::AddCollectionHover, "New Collection…"),
+            (LibraryText::EditCollection, "Edit…"),
+            (LibraryText::RemoveCollection, "Remove…"),
+        ] {
+            assert_eq!(library_text(text), expected);
+        }
+        for (text, expected) in [
+            (CollectionText::NewTitle, "New Collection"),
+            (CollectionText::EditTitle, "Edit Collection"),
+            (CollectionText::Name, "Name"),
+            (CollectionText::Match, "Match"),
+            (CollectionText::AddRule, "Add Rule"),
+            (CollectionText::Save, "Save"),
+        ] {
+            assert_eq!(collection_text(text), expected);
+        }
+        for (mode, expected) in [
+            (Match::All, "All of the rules"),
+            (Match::Any, "Any of the rules"),
+            (Match::None, "None of the rules"),
+        ] {
+            assert_eq!(match_text(mode), expected);
+        }
+        assert_eq!(
+            folder_rule_text(r"\Photos", "Archive (not connected)"),
+            r"\Photos on Archive (not connected)"
+        );
+        let question = remove_collection_question_text("Osprey");
+        assert!(question.starts_with("Remove the collection Osprey?"));
+        assert!(question.contains("No image is removed."));
+    }
+
+    #[test]
+    fn a_collection_that_cannot_be_saved_or_removed_says_why_and_what_to_do() {
+        let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "Åtkomst nekad.");
+        for (error, reason) in [
+            (
+                CollectionError::Save(denied()),
+                "no access to the file of collections",
+            ),
+            (
+                CollectionError::CannotCompare(denied()),
+                "no access to the file of collections",
+            ),
+            (
+                CollectionError::Save(io::Error::from(io::ErrorKind::StorageFull)),
+                "the disk is full",
+            ),
+            (
+                CollectionError::Save(io::Error::from_raw_os_error(1117)),
+                "the file of collections could not be written (error 1117)",
+            ),
+            (
+                CollectionError::Save(io::Error::other("anything")),
+                "the file of collections could not be written",
+            ),
+            (
+                CollectionError::UnknownId,
+                "it is no longer in the file of collections",
+            ),
+            (
+                CollectionError::NameInUse,
+                "another collection already has this name",
+            ),
+            (
+                CollectionError::Closed,
+                "the file of collections cannot be used",
+            ),
+        ] {
+            assert_eq!(
+                collection_save_error_text(&error),
+                format!("The collection could not be saved: {reason}.")
+            );
+            assert_eq!(
+                collection_remove_error_text("Osprey", &error),
+                format!("The collection Osprey was not removed: {reason}.")
+            );
+        }
+        let changed = CollectionError::FileChanged;
+        for text in [
+            collection_save_error_text(&changed),
+            collection_remove_error_text("Osprey", &changed),
+        ] {
+            assert!(
+                text.contains("another program has changed the file"),
+                "{text}"
+            );
+            assert!(
+                text.contains("in Settings, or start RawStride again"),
+                "{text}"
+            );
+        }
+        let closed = collection_catalog_closed_text();
+        assert!(closed.contains("turn the catalog on in Settings, or start RawStride again"));
+        assert_eq!(
+            collection_remove_changed_text("Osprey"),
+            "The collection Osprey was not removed: it has been changed or removed in the file of collections."
+        );
+        for (blocked, text) in [
+            (SaveBlocked::Gone, "no longer in the file"),
+            (SaveBlocked::Changed, "has been changed in the file"),
+            (SaveBlocked::EmptyName, "Enter a name."),
+            (SaveBlocked::NameInUse, "already has this name."),
+            (SaveBlocked::NoRules, "Add at least one rule."),
+            (SaveBlocked::Incomplete, "A rule is not complete."),
+        ] {
+            assert!(
+                collection_blocked_text(blocked).contains(text),
+                "{blocked:?}"
+            );
         }
     }
 
