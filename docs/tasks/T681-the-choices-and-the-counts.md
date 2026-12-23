@@ -7,16 +7,20 @@
   `src/lib.rs`, `src/main.rs` (tests; the program's code only if the window needs it); `docs/glossary.md`,
   `docs/test-inventory.md`.
 - **Looks like:** the window as T680 made it, and the zone row of Adjust Capture Time… (`draw_capture_inputs` in
-  `main.rs`): label, `with_field_border`, `button_row`, hint and error beside the field.
+  `main.rs`): label, `with_field_border`, `button_row`, hint and error beside the field;
+  for the gap the row of Map cache size in `main.rs` (label, `with_field_border`, `DragValue`, `suffix`).
 - **What:** from the top: T680's files, the choice of images with "Reading metadata…", then
   1. **"Time zone"** with the number of images it is for, only when some image read in the chosen list has none of its own
      (`MatchCounts::without_zone`). `parse_zone`, its hint and its error text. Empty is the computer's
      (`ZoneChoice::Computer`); a text with an error is `NotUnderstood`, never the computer's.
      - A hidden field keeps its text but changes nothing: the choice is then `Computer`.
      - The zone in use also gives the times in the files' rows: a chosen one its own offset, otherwise the computer's
-       as on that date; UTC while the text cannot be understood. It is worked out before the rows are drawn; if it
-       changes during a frame, another frame is asked for.
+       as on that date; UTC while the text cannot be understood. It is worked out twice in a frame: before the rows, when
+       the metadata answers are taken in, and again when the choices are drawn. The counts and the button come from a
+       result taken after that, never from the zone the frame began with. If it changed, another frame is asked for.
   2. **"Longest gap in the track"**: a drag value in whole minutes, 1 to 1,440, five from the start.
+     A typed number counts at once. Outside the range the nearest end is used; an empty or unreadable text keeps the
+     last number; the field shows the number in use when it is left.
   3. **Two boxes,** ticked: "Leave images that have a position as they are" and "Include altitude".
   4. **The counts,** a line each and only when not 0:
      - the images that get a position (`to_write`), and how many of them replace one (`replaced`);
@@ -27,17 +31,24 @@
        counted, and `NoTrack` gets no line.
   5. **The button** beside Cancel: "Write {n} Images", "Write 1 Image", and "Write Images" when there is none or it is
      calculating. Greyed always in this task (4b makes it work), and it can never be reached by a key.
-  6. **Fixed ids** for the field, the drag value and the boxes, or typing loses the focus when a line comes or goes. The
+  6. **Fixed ids** for the field, the drag value and the boxes, or typing loses the focus when a line comes or goes: each in a
+     `fixed_scope` of its own, with nothing before it there that comes and goes (a `DragValue` takes an automatic id). The
      focus at opening is still on Cancel. Escape in a field closes the window (L7-Q24).
-  7. **Input from the file dialog's time** (T680) changes none of the new choices either: not the text, the gap or a box.
+  7. **Input from the file dialog's time** (T680) changes none of the new choices either: not the text, the gap or a box. They
+     are drawn from copies, kept only when the frame is not from that time. The focus may move, the choices may not.
 - **Tests to add,** through the drawing (`reviewing.md` §6): each line with one and several images, and none for 0; the
   zone field shown, hidden by the other choice of images and shown again with its text; an understood, an empty and a
-  wrong zone, each with the counts and the rows' times; the gap at both ends and one that changes the counts; each box
-  both ways; the button's three texts, and that a click or Enter on it does nothing; typing that goes on
-  when the last metadata answer and a file's answer arrive; Escape in the field; input from the dialog's time; the window opened again
+  wrong zone, each with the counts and the rows' times; the gap at both ends, typed 0, 2000 and empty, and one that changes the counts; each box
+  both ways; the button's three texts, that it is drawn faded (`text_look`) and that Tab through the window never stops on it; in the
+  zone and in the gap, a character before and one after the last metadata answer and a file's answer, and the whole text
+  kept; a zone or list changed and the counts right in the same frame; Escape in the field; the window opened again
   with the choices as from the start; with the real readers, images with a capture time and a zone of their own,
-  one matched and one outside, and their files unchanged.
-- **T679's and T680's tests:** the lists of lines may get the new ones and a new order; no line they check is taken away.
+  one matched and one outside (tags set as in `write_location`), and their files unchanged. Input from the dialog's
+  time, in ways that reach a choice without the rule: on the zone, press and hold, a character in the next frame, release;
+  on the gap, press, move sideways, release over several frames; on a box, a click, and a press released later.
+- **T679's and T680's tests:** the lists of lines may get the new ones and a new order; no line they check is taken away. The
+  helpers `texts`, `answer`, `track` and `gpx_zone` may be changed or get siblings; `gpx_zone` must give a zone at a local
+  time too, with the hour of a clock change marked.
 - **Not in this task:** the map (3b); writing, Tasks and Stop (4a, 4b); the change log; remembering any choice.
 - **Rules:** nothing is written to any image, sidecar, setting or log. No new dependency. Tests that follow threads keep
   to `docs/TESTING.md` §4.8. What can be tested in a library module, so that it also runs on Linux, is. No solution of its
@@ -50,3 +61,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-23 | Blocked | Added, task 3a-2b of [`plans/l7-chain.md`](plans/l7-chain.md), with the points of T680's cold read. Waits for its own cold read |
+| 2026-12-23 | Blocked | Cold read (a fresh agent): ready after corrections. **Written in:** the zone worked out again after the choices, so that no count or button is of the zone before; what the drag value does with typed text; how the ids are fixed; the choices drawn from copies; tests that fail when their rule is broken; the test helpers that may be changed. **For the owner:** (1) "Write Images" without a number until every chosen image is read, or an early click in 4b would write only some of them; (2) the zone's label says what empty means: "Time zone for the {n} images without one (empty: this computer's)", {n} being the images read with a capture time but no zone; (3) the lines and their order: "No track is chosen" or "Calculating…" in the place of "{n} images get a position."; "{n} of them have a position that is replaced."; "{n} images were taken in the hour of a clock change: check them on the map."; T679's lines; "{n} images are outside the track."; "{n} images are in too long a gap in the track."; "{n} images have no capture time."; "{n} images have a time zone that cannot be used."; the gap as "5 min"; the write button before Cancel, as Apply in Adjust Capture Time… |
