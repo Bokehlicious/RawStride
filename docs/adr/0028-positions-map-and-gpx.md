@@ -748,8 +748,13 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q20 | The command in the preview | Not there: the preview has no menu bar. In the contact sheet and the map, as Adjust Capture Time… |
 | L7-Q21 | One marked image | Counts as marked: the window starts with that one, and the user can change to all shown. It never concerns more images than meant |
 | L7-Q22 | The window in two tasks | Yes: first the command, the images and their read, then the GPX files, the choices and the counts. Still one hand check |
+| L7-Q23 | The GPX files, choices and counts in two tasks | Yes: first the files with their times and errors, then the zone, the choices, the counts and the greyed button. Still one hand check |
+| L7-Q24 | Escape while typing in a field | Closes the window and forgets the files, as in Adjust Capture Time…; nothing has been written then |
+| L7-Q25 | How a file's times are shown | "2026-07-15 08:12–16:47 (UTC+02:00)"; both dates and offsets when they differ, over midnight or a clock change |
+| L7-Q26 | Two GPX files with the same name | The folder's name beside each; otherwise only the file's name |
 
-L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's (owner, 2026-12-23).
+L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's, L7-Q23–L7-Q26 from T680's (owner,
+2026-12-23).
 
 L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
 for images on both sides of a clock change is not needed with L7-Q5 as changed.

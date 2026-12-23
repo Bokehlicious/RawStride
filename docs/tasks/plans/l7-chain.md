@@ -1,6 +1,6 @@
 # ADR 0028 L7: the chain
 
-The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q22 §4.17;
+The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q26 §4.17;
 the owner, 2026-12-23). Written by the reviewer, 2026-12-23, the last task's lines first.
 
 **The two parts approved by the owner, 2026-12-23** (L7-Q2, L7-Q3): L7a writes nothing, L7b writes; one
@@ -92,6 +92,19 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      - Two boxes, ticked: "Leave images that have a position as they are", "Include altitude".
      - *The counts,* one line each and only when not 0: those that get a position; how many replace one; left
        because they have one; no position, by each reason; L7-Q19's line. "Write {n} Images", greyed until 4b.
+   - **3a-2 in two (L7-Q23).** **3a-2a** (T680): the files, their rows and times, no track and calculating. **3a-2b**:
+     the zone field, the gap, the boxes, the counts and the greyed button, as above, and from T680's cold read:
+     - The zone in use is worked out before the rows are drawn: the field's only while it is shown, otherwise the
+       computer's. If it changes during a frame, another frame is asked for. While the typed zone cannot be understood
+       the rows' times are in UTC. A hidden field keeps its text but changes nothing. A text with an error is
+       `ZoneChoice::NotUnderstood`, never the computer's zone.
+     - The zone field, the gap and the boxes have fixed ids, or typing loses the focus when a line above comes or
+       goes. Test: typing goes on when the last metadata answer and a file's answer arrive.
+     - T679's lines for the images left out move to the counts, below the choices. Without a track only the reasons that
+       do not depend on one are counted.
+     - The button: "Write {n} Images", "Write 1 Image", and "Write Images" when there is none or it is calculating.
+     - Escape in a field closes the window (L7-Q24).
+     - A test with the real readers: images with a capture time and a zone of their own, one matched and one outside.
 
 ## Part L7b: the writing
 
