@@ -42,6 +42,8 @@
 - **Decided by the owner, 2026-12-03, before H1's tasks were written:** H1's questions Q-E16–Q-E22
   (§5.1), all as proposed. H1 is the chain T425–T430 (H1a–H1f).
 - **H1 done, 2026-12-04:** T425–T430 done; the owner's hand check (Q-E22) passed (§4).
+- **H2 prepared before its turn, 2026-12-23** (the owner's wish; H2 still comes after ADR 0028 L7): Q-E23–Q-E26
+  decided by the owner; Q-E27–Q-E30 proposed (§5.2). The chain is in `docs/tasks/plans/h2-chain.md`.
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: ExifTool as an external process) and ADR 0002 §2.5 (ExifTool is
@@ -241,6 +243,21 @@ behaviour stays as it is, and the golden files are what shows it.
 | Q-E20 | **The import's single ExifTool process,** never replaced once broken (H0; `known-limits.md`, "ExifTool leftovers", item (1)) | **H1e fixes it** as the metadata worker does: a broken process is dropped after its write and the next write starts a new one. The app uses four processes, so the user sees no change; the item leaves `known-limits.md` at H1e's Done |
 | Q-E21 | **What stays outside H1** | The template thread (H3b), the "ExifTool is missing / too old" window and its texts and the version shown (H5 or H9), the caught panic of a read (Q-E15 point (2), when Rust reads), the tests' own ExifTool calls, the tools and packaging. No `CHANGELOG.md` line |
 | Q-E22 | **The hand check** | One short hand check after the whole of H1 (after H1f), on copies: a rating, a rotation, an edit in the metadata window, a capture-time correction and an import with a template; and one `latency.ps1` run, since the write path is touched. H1f is dropped, with a log note, if `main.rs` needs no change |
+
+### 5.2 H2's questions
+
+**Q-E23–Q-E26 decided by the owner, 2026-12-23,** as proposed. **Q-E27–Q-E30 are proposals, not decided.**
+
+| # | Question | Decision or proposal |
+|---|---|---|
+| Q-E23 | **The library that reads the XML** (Q-E4) | `quick-xml`, approved as a direct dependency of `rawstride-metadata`, in the version `rawstride-map` already uses (0.41.0, MIT; the licence checked for ADR 0028 L6-Q11) |
+| Q-E24 | **ExifTool's check refuses RawStride's copy, or the sidecar is built in a way RawStride does not change itself** (with Q-E11) | ExifTool writes the sidecar instead, as today. A refused copy is shown with a line, so that the fault can be corrected; the sidecar is untouched until a checked copy replaces it. What happens without ExifTool is decided at H9 |
+| Q-E25 | **Another program saves the sidecar while RawStride writes it.** Today the sidecar is not compared before the replace, so that change can be lost (found in `safe_write.rs`, 2026-12-23) | The sidecar is compared just before it is replaced. If it has changed, RawStride starts over once, from the new sidecar; if it happens again, nothing is saved and the user is told why. A moment between the comparison and the replace remains |
+| Q-E26 | **The way back during the trial** (Q-E11: "a setting or a hidden switch") | A line in `settings.txt`, not shown in the program, removed when the trial ends |
+| Q-E27 | **What else in the sidecar changes** | *Proposed:* nothing. Everything outside the changed properties stays byte for byte as the other program wrote it, its own name for the program that wrote the file (`x:xmptk`) included; a new sidecar names RawStride there. ExifTool rewrites the whole file in its own form today. `xmp:MetadataDate` is not set, as today |
+| Q-E28 | **Lists whose items have qualifiers** (ADR 0007 §8), which RawStride's own writer could edit | *Proposed:* not in H2. They are shown and not written, as today; editing them stays in `backlog.md` |
+| Q-E29 | **The owner's own sidecars as a test** | *Proposed:* a test run by hand on the owner's computer reads the sidecars in the test folder, writes only to copies in a temporary folder, and lists where RawStride and ExifTool differ. Nothing from them comes into the repository |
+| Q-E30 | **When users get it** | *Proposed:* in the first release after the owner's hand check of H2, with ExifTool's check of every sidecar. ExifTool's removal is decided at H9, as before |
 
 ## 6. Risks and what is not decided
 
