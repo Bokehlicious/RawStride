@@ -1,0 +1,83 @@
+# T678. L7: what the Match GPX Track window calculates — Blocked
+
+- **Why:** ADR 0028 L7 (§2.4, §4.17), task 2 of [`plans/l7-chain.md`](plans/l7-chain.md). The window must
+  say which image gets which position, and how many get none and why, before anything is written. The user
+  notices nothing yet: the window is the next task.
+- **Crates:** `rawstride`. **Files:** new modules in `src/` (the state and its reading of files; the
+  computer's time zone in one of its own), `src/lib.rs`, `Cargo.toml` (only the feature `Win32_System_Time`
+  of `windows-sys`, L7-Q16), `tools/check.ps1` (only the names of the measuring tests in the list its
+  `-Ignored` run skips), `docs/test-inventory.md`.
+- **What:** the window's state without drawing. The shell gives it the images, the files and the choices;
+  it gives back everything the window and later the write need.
+  1. **The files.** GPX files are added and taken away. Each is read, and the tracks of all of them prepared,
+     away from the interface's thread, and only when the files change. For each file: being read; its error
+     (`GpxError`), while the other files are still used (L7-Q8); or its tracks (3b draws them), their number, the
+     earliest and latest time (points are not always in time order) and the number of skipped points.
+     - The same file added again, also with other letter case, counts once.
+     - Tracks are prepared in the order the files were added, whichever is read first: the order decides
+       between two that are equally near (L6-Q2).
+     - **From any change of the files until the tracks of exactly the present files are prepared, the state
+       says that it is calculating and gives no image as one to be written.** A file with an error does not
+       hold this up.
+     - A late answer, from a file taken away or a window closed, is thrown away. A file taken away and added
+       again is read again. Closing never waits for a file being read: the thread is not joined.
+  2. **The images.** Two lists, the marked and all shown, fixed from the start; first the marked if there are
+     any, otherwise all, and the choice can be changed (L7-Q4). Each image has the tab's path and its absolute
+     path; answers are matched on the absolute one, and one given twice counts once. The shell says of each
+     whether it can be written, or that it is on a disk not connected, is missing from its disk, or is a file
+     that Set Position for Marked skips (a type without metadata support, an export the tab knows). What the
+     others hold comes in parts from T677's read. The shell can say that the read ended, or could not start:
+     images without an answer then count as could not be read.
+  3. **The zone** (L7-Q5, L7-Q14). The image's own zone first. Without one: the zone chosen, otherwise the
+     computer's as on **that image's own local date and time**, with the rules of that year. A zone that
+     cannot be understood, or is more than 14 hours from UTC, gives no position, and no other zone is used
+     for it; a chosen zone that is impossible concerns only the images without their own.
+     - `TrackMatcher` takes an unknown zone as the run's, and refuses the whole run when that one is
+       impossible. So the state gives it each image's zone, and never lets one that cannot be understood
+       pass as none.
+     - Windows answers with `TzSpecificLocalTimeToSystemTimeEx`; the form without `Ex` differs in the hour a
+       change skips. `local_offset_seconds` (`tasks.rs`) is not used: it gives today's zone, and 0 when it fails.
+     - **Waits for the owner:** the computer's zone cannot be had for the image's date.
+     - **Waits for the owner:** the hour that a clock change repeats or skips.
+  4. **The other choices:** the longest gap (five minutes from the start); the box that leaves images that have
+     a position as they are, ticked from the start (L7-Q7); whether the altitude is written. The clock's
+     error is always 0 (L7-Q6). An altitude the write refuses (beyond 100,000 m either way) counts as none;
+     its image still gets its position.
+  5. **The result.** Every image of the chosen list is in exactly one group, the first that fits: not
+     connected; missing; skipped; not read yet; could not be read; has a position and is left (box ticked); no
+     capture time; impossible time zone; no track to match with (no usable file, or still calculating); too long
+     a gap or outside the tracks, as the matcher says; to be written. For each to be written: both paths, the
+     position, the altitude, and whether it replaces a position; and the number that do.
+     - The camera's position counts as one the image has, and so does one that is there but cannot be used.
+     - An image that could not be read is never to be written, whatever the box says.
+     - The result also gives the choices it was made with, how many of the chosen list are read, and how many of
+       them have a capture time but no zone of their own (one not understood does not count there).
+  6. **Speed:** changing a choice gives the new result without reading a file, preparing the tracks or asking
+     Windows for the same image again. Measure, in release, and write in the log: reading and preparing a file near
+     the 100 MB limit (made by the test, not kept in the repository), its peak memory on Linux (`VmHWM`), and a
+     changed gap for 10,000 and 500,000 images with that file. These tests are ignored by default.
+- **Tests to add:** each group and each rule of 5, one image in each and the sum equal to the list; the order of
+  the groups for an image that fits several; the box and the number replaced; the lists switched; no image to be
+  written between a change of the files and the new tracks; two equally near tracks with the second file read
+  first; the zone from the image, chosen, and the computer's; not understood beside a chosen zone; 14 hours and
+  one minute more, the image's and the chosen; summer and winter dates in the same run, with the rules given by
+  the test; on Windows, the zone W. Europe Standard Time given by the test (GitHub's computer may be on UTC): a
+  summer and a winter date, the repeated and the skipped hour, and two years that change on different dates; an
+  altitude at and over the limit; a damaged file beside a good one; the same file twice; a file taken away while
+  it is read; closed while a file is read; results that come in parts; a read that ends early or never starts.
+  Tests with the thread follow `docs/TESTING.md` §4.8.
+- **Not in this task:** the window, its texts and the map (tasks 3a and 3b); asking the metadata worker or
+  `main.rs`; writing; remembering a file (L-Q16).
+- **Rules:** nothing is written to any file. No path or position in a log or an error text beyond the file's
+  own name. No new dependency. The new modules use only std, `rawstride-map`, `rawstride-metadata`
+  and `windows-sys`, so that their tests can also be run on Linux, where the program's crate does not build, from a
+  crate outside the repository; the exception from `AGENTS.md` §5 holds for L7's chain (owner, 2026-12-23).
+- **Done when:** `.\tools\check.ps1` is all OK (the reviewer runs it on GitHub) and `git diff --stat` and `git status` show only files named
+  above and this task's file.
+
+## Log
+
+| Date | Status | Note |
+|---|---|---|
+| 2026-12-23 | Blocked | Added, task 2 of [`plans/l7-chain.md`](plans/l7-chain.md). Waits for its cold read |
+| 2026-12-23 | Blocked | Cold read (a fresh agent; the reviewer checked it in the code): not ready. Written in: nothing to be written while tracks are prepared; the order of the files; a group for no track; an impossible chosen zone no longer stops every image; the end of the metadata read; both paths; Windows' function and its test; `check.ps1`; what 3a, 3b and 4 need. Two questions for the owner: a date for which Windows gives no zone, and the hour that a clock change repeats |
