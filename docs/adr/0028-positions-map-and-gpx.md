@@ -30,6 +30,8 @@
 - **Decided by the owner, 2026-12-23:** L6 moved forward, beside ADR 0030 K10a and without a hand
   check (§5); L6's and L7's walkthrough, the steps' goal (§4.15); L6's questions (§4.16), `quick-xml`
   approved as a direct dependency among them (L6-Q11).
+- **Decided by the owner, 2026-12-23:** L7 moved forward, before ADR 0030 K10a2 (§5); L7's questions
+  (§4.17), L-Q6 among them.
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -718,6 +720,29 @@ The edge cases of `docs/tasks/reviewing.md` §6: one image and a batch are match
 is not touched; an image without the value is L6-Q9; L6 writes nothing, so a write that fails is
 L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, with L7's texts.
 
+### 4.17 L7's questions (decided by the owner, 2026-12-23: every proposal approved, L7-Q2 with one hand check for both parts)
+
+| # | Question | Answer |
+|---|---|---|
+| L7-Q1 | Undoing a whole run (L-Q6) | No undo. When a run is done, **Mark Written Images** marks exactly the images that got a position, so Remove Position can take it away from them; the camera's own position is then shown again. The cost: a position added earlier, which the owner chose to replace, cannot be brought back |
+| L7-Q2 | The step in two parts | Yes: **L7a** the window with the files, the map and the counts, which writes nothing; **L7b** the writing. One hand check for both, when L7b is done: the window first, then the writing, on copies of images |
+| L7-Q3 | Where the code is until the hand check | On a branch of its own. It goes into `feature/gui-workspace` after the owner's hand check, an exception for L7, since it writes to many images at once |
+| L7-Q4 | Which images | The marked ones; with none marked, all that the tab shows. The window can change between the two |
+| L7-Q5 | The time zone suggested | The computer's, with summer or winter time as on the first image's date. It holds only for images without a zone of their own, and the window says how many have one |
+| L7-Q6 | The camera's clock was wrong | The user chooses whether it was fast or slow and types hours, minutes and seconds. The images' capture times are not changed |
+| L7-Q7 | Images that already have a position | A box, ticked from the start, leaves them as they are; the camera's position counts too (L-Q3). When it is unticked the window says how many positions are replaced |
+| L7-Q8 | A damaged or unusable track file | The error stands beside the file, and the other files are still used. The window also says how many points were skipped (L6-Q5) |
+| L7-Q9 | Images that get no position | Counted by reason: outside the track, too long a gap, no capture time, an impossible time zone |
+| L7-Q10 | Stopping, and a file that cannot be written | Images already written keep their position, and the rest are left as they were. A file that fails does not stop the others and goes into the error list. A Stop button for this does not exist before L7 and is made in L7b |
+| L7-Q11 | Images on a disk not connected | Left as they are, and counted in the window |
+
+The menu item is **Match GPX Track…** in the Edit menu, after Metadata…, without a key (L-Q13).
+
+The edge cases of `docs/tasks/reviewing.md` §6: one image and a batch are matched and written alike;
+the import is not touched; an image without the value is L6-Q9 and L7-Q9; a write that fails halfway
+is L7-Q10; a position in the file versus a new one is L7-Q7; a file that disappears fails as in
+L7-Q10; what the user sees when it goes wrong is L7-Q8–L7-Q11.
+
 ## 5. Steps
 
 Each step ends with tests (GR11) and the owner's hand check; steps that change the preview also
@@ -742,8 +767,8 @@ order was L1–L7, then L8 and L9. **Placed in the step plan** as order 11a (own
 before ADR 0032 H2, which waits for L7 and not for L8. **ADR 0030 K9 and K10 and ADR 0035's
 steps within one drive come between L5 and L6 (owner, 2026-12-14);** H2 still waits for L7.
 **L6 moved forward, beside ADR 0030 K10a and without a hand check (owner, 2026-12-23):** it is
-calculation only and shows the user nothing. L7 still comes after K10, and its hand check covers
-the matching too.
+calculation only and shows the user nothing. L7's hand check covers the matching too. **L7 moved
+forward, before ADR 0030 K10a2 (owner, 2026-12-23);** before that it came after K10.
 
 ## 6. Not included
 
