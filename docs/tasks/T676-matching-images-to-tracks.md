@@ -1,4 +1,4 @@
-# T676. L6: matching images to GPX tracks — Open
+# T676. L6: matching images to GPX tracks — Ready for review
 
 - **Why:** ADR 0028 §2.4 and §4.16 (L6-Q2, L6-Q3, L6-Q6–L6-Q9, L6-Q12–L6-Q14). The second and last of L6's
   tasks; it uses the tracks that T675 reads.
@@ -66,3 +66,4 @@
 | 2026-12-23 | Blocked | Added, task 2 of [`plans/l6-chain.md`](plans/l6-chain.md). Waits for its cold read |
 | 2026-12-23 | Blocked | Cold read (a fresh agent): it can be done with the named files. Written in: only the first of several points at the same time is ever used; which times do not exist for an image; sums too large to count; an altitude that is not finite. Waits for the owner: an image whose own time zone is impossible, more than 14 hours from UTC (L6-Q7 is about images without a zone) |
 | 2026-12-23 | Open | The owner decided: such an image gets no position and is counted separately (L6-Q14, ADR 0028 §4.16). Written into point 3 |
+| 2026-12-23 | Ready for review | A new module `matching.rs`: `TrackMatcher::new` sorts each track once and keeps the first of the points at the same time; `match_images` finds each image by binary search and gives one result per image. Chosen: times are counted in whole nanoseconds in 128 bits, so no clock's error overflows; a missing capture time and one that does not exist share one reason (`NoCaptureTime`), which also comes before an impossible zone; the longest gap is a `Duration`. `gpx.rs`: two calendar functions made visible in the crate. 25 new tests in `matching_tests.rs`. `cargo fmt -p rawstride-map --check`: no differences. `cargo test -p rawstride-map`: `test result: ok. 107 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.05s`, and for the documentation tests `test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s`. `cargo clippy -p rawstride-map --all-targets`: no warnings. `check.ps1` was not run (Linux); the reviewer runs it on GitHub |
