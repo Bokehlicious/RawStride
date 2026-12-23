@@ -91,8 +91,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
    Protects the user's work: a collection is never lost by a damaged file, a newer version, a full
    disk or a second window.
 4. **The section, the tab and the numbers** (`rawstride`: the library, the catalog tab, the worker).
-   **Waits for the owner's choice on K-Q213:** accept the measured times, or a task that makes the
-   count faster first.
+   The measured times are accepted (owner, 2026-12-23, K-Q213); no task makes the count faster first.
    The user notices: the section Collections below Catalog, in the mode Catalog only, collapsible and
    its state kept; a row per collection in alphabetical order with its name and number; a click opens
    its tab, or shows the one already open, also in the other mode's tabs (K-Q125).

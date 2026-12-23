@@ -875,7 +875,7 @@ Ordinary named collections of picked images are not part of K10 (K-Q7).
 | K-Q210 | Removing a collection whose tab is open (**with K-Q185**) | The tab is closed (owner, 2026-12-23, writing K10a's chain) |
 | K-Q211 | Locate Folder… and This Volume Moved to… (**with K-Q207**) | A Folder rule follows, as the catalog's rows do, although the folder was moved outside RawStride (owner, 2026-12-23, writing K10a's chain) |
 | K-Q212 | The command of K-Q183 | **Save as Smart Collection…**, in the Catalog menu and in View ▸ Filter, without a default key; from a folder tab as well as a catalog tab (owner, 2026-12-23, writing K10a's chain) |
-| K-Q213 | The numbers' limits (**with K-Q186**) | On 500,000 images: one collection's number within 0.5 s, 20 collections' within 5 s. A limit not met is the owner's choice (owner, 2026-12-23, writing K10a's chain) |
+| K-Q213 | The numbers' limits (**with K-Q186**) | On 500,000 images: one collection's number within 0.5 s, 20 collections' within 5 s. A limit not met is the owner's choice (owner, 2026-12-23, writing K10a's chain). **Measured in T670, not met, and accepted by the owner, 2026-12-23:** one collection 0.13–0.94 s, all 20 9.6 s. The cost: an opened tab can wait up to about a second more while a number is counted. The count can be made faster later |
 | K-Q214 | A new folder with the old folder's name (raised by K10a's chain review; **with K-Q207**) | A Folder rule means the folder at a place on a disk. If the folder was deleted, or renamed by another program, and a new folder later gets the same name in the same place, the collection shows the new folder's images. Accepted: it is rare, the window shows the folder's path, and no image file is changed (owner, 2026-12-23) |
 
 **Groups in the list (K10e):**
