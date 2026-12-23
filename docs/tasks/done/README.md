@@ -674,3 +674,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T675](T675-reading-a-gpx-file.md) | Reading the recorded tracks of a GPX file with `quick-xml`, and refusing a damaged one whole (ADR 0028 L6, L6-Q1, L6-Q3–L6-Q6, L6-Q10–L6-Q12) |
 | [T676](T676-matching-images-to-tracks.md) | Matching images to GPX tracks: the zone, the clock's error, the longest gap, several tracks and altitude, or the reason for no position (ADR 0028 L6, L6-Q2, L6-Q3, L6-Q6–L6-Q9, L6-Q13, L6-Q14) |
 | [T690](T690-faster-collection-numbers.md) | The numbers of smart collections counted faster, with the same answers (ADR 0030 K10a1, K-Q213) |
+| [T691](T691-what-a-moving-date-means.md) | What This Year, Last Year and Last N Days mean on a given day, as an ordinary Capture Date row; the calculation only (ADR 0030 K10d, K-Q194) |

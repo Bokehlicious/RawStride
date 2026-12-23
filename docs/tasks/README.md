@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T691](T691-what-a-moving-date-means.md) | K10d: what a moving date means, the calculation | Ready for review |
 
 ## Writing a task (owner and reviewer)
 
