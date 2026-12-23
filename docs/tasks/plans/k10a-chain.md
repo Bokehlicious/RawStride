@@ -48,7 +48,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
    - An empty set of rules is refused, never read as "every image".
 
    Protects the files: read only; no schema change.
-2. **The numbers measured** (ignored tests beside `catalog_tab_measure.rs`; no production code beyond
+2. **The numbers measured** (T670; ignored tests beside `catalog_tab_measure.rs`; no production code beyond
    what the count needs). The user notices nothing. On 500,000 made-up images, 20 collections of
    mixed rules (All, Any, None; text, keywords, dates, "is empty", ratings), measured per collection
    and for all of them: the count alone, and the count as the tab shows it.
