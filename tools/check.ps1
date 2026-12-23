@@ -321,6 +321,7 @@ try {
             'smart_collection_numbers_on_500000'
             'timing_of_apply_to_marked_in_folder_and_catalog_tabs'
             'hit_list_with_500000_images'
+            'smart_counts_with_500000_images'
             'delete_group_puts_the_three_files_in_the_recycle_bin'
             'folder_trial_a_hidden_readonly_and_empty'
             'folder_trial_b_held_file'

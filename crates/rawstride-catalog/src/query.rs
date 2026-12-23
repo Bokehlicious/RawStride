@@ -386,41 +386,65 @@ fn smart_sql(rules: &RuleSet, projection: &str) -> (String, Vec<SqlValue>) {
     )
 }
 
-fn smart_exports(
-    connection: &Connection,
-    ids: &HashSet<i64>,
-) -> rusqlite::Result<Vec<SmartExport>> {
+/// A link without a subfolder names a file in its original's own folder, which
+/// `export_location` gives as the same path on the same volume.
+pub(crate) const SMART_EXPORT_BESIDE: &str = "SELECT e.id, o.file_name, e.preserved_name
+     FROM images AS o CROSS JOIN images AS e ON e.folder_id = o.folder_id AND e.file_name = ?2
+     WHERE o.id = ?1";
+
+/// Finds the links whose original and export are both among `ids`, which are sorted.
+/// Only links from an original among them cost a lookup.
+fn smart_exports(connection: &Connection, ids: &[i64]) -> rusqlite::Result<Vec<SmartExport>> {
     let mut exports = Vec::new();
     if ids.is_empty() {
         return Ok(exports);
     }
-    let mut statement = connection.prepare(
-        "SELECT e.image_id, e.program, e.export_file, i.file_name, f.volume_id, f.path
-         FROM editor_links AS e CROSS JOIN images AS i ON i.id = e.image_id
-         CROSS JOIN folders AS f ON f.id = i.folder_id WHERE e.export_file IS NOT NULL",
+    let found = |id: &i64| ids.binary_search(id).is_ok();
+    let mut links = connection.prepare(
+        "SELECT image_id, program, export_file FROM editor_links WHERE export_file IS NOT NULL",
     )?;
-    let mut lookup = connection.prepare(
+    let mut beside = connection.prepare(SMART_EXPORT_BESIDE)?;
+    let mut original_place = connection.prepare(
+        "SELECT i.file_name, f.volume_id, f.path FROM images AS i
+         JOIN folders AS f ON f.id = i.folder_id WHERE i.id = ?",
+    )?;
+    let mut below = connection.prepare(
         "SELECT i.id, i.preserved_name FROM images AS i JOIN folders AS f ON f.id = i.folder_id
          WHERE f.volume_id = ? AND f.path = ? AND i.file_name = ?",
     )?;
-    let mut rows = statement.query([])?;
+    let mut rows = links.query([])?;
     while let Some(row) = rows.next()? {
         let original = row.get::<_, i64>(0)?;
-        if !ids.contains(&original) {
+        if !found(&original) {
             continue;
         }
         let file: String = row.get(2)?;
-        let (folder, name) = export_location(&row.get::<_, String>(5)?, &file);
-        let target = lookup
-            .query_row(params![row.get::<_, i64>(4)?, folder, name], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get(1)?))
-            })
-            .optional()?;
-        if let Some((export, preserved)) = target.filter(|(id, _)| ids.contains(id)) {
+        let target = if file.contains('\\') {
+            let (original_name, volume, path) = original_place.query_row([original], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            let (folder, name) = export_location(&path, &file);
+            below
+                .query_row(params![volume, folder, name], |r| {
+                    Ok((r.get::<_, i64>(0)?, original_name, r.get(1)?))
+                })
+                .optional()?
+        } else {
+            beside
+                .query_row(params![original, file], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()?
+        };
+        if let Some((export, original_name, preserved)) = target.filter(|(id, _, _)| found(id)) {
             exports.push(SmartExport {
                 original,
                 export,
-                original_name: row.get(3)?,
+                original_name,
                 program: row.get(1)?,
                 preserved,
             });
@@ -448,13 +472,17 @@ impl Reader {
             .unchecked_transaction()
             .map_err(from_sqlite)?;
         let (sql, params) = smart_sql(rules, "i.id");
-        let ids = transaction
+        let mut ids = transaction
             .prepare(&sql)
             .map_err(from_sqlite)?
             .query_map(params_from_iter(params), |row| row.get::<_, i64>(0))
             .map_err(from_sqlite)?
-            .collect::<rusqlite::Result<HashSet<_>>>()
+            .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(from_sqlite)?;
+        // The search gives the ids in whatever order its plan reads the images.
+        if !ids.is_sorted() {
+            ids.sort_unstable();
+        }
         let exports = smart_exports(&transaction, &ids).map_err(from_sqlite)?;
         transaction.commit().map_err(from_sqlite)?;
         Ok((ids.len() as u64, exports))

@@ -11,8 +11,8 @@ use crate::{
     LanguageField, LibrarySummary, Query, Reader, Scope, SortBy, Writer, export_location,
     image_values,
     query::{
-        DETAILS_BY_PATH, EXPORT_BY_PATH, HIT_LIST_LINKS, LINKS_BY_ID, VALUE_COUNT_ROWS,
-        VALUES_BY_ID, uncut_hit_list_sql,
+        DETAILS_BY_PATH, EXPORT_BY_PATH, HIT_LIST_LINKS, LINKS_BY_ID, SMART_EXPORT_BESIDE,
+        VALUE_COUNT_ROWS, VALUES_BY_ID, uncut_hit_list_sql,
     },
 };
 
@@ -3204,6 +3204,288 @@ mod smart {
         db.execute_batch("DROP TABLE editor_links").unwrap();
         assert!(reader.smart_count_with_exports(&rules).is_err());
         assert_eq!(reader.smart_count(&rules).unwrap(), 1);
+    }
+
+    /// An image in or outside the collection of five stars.
+    fn rated(volume: &str, folder: &str, name: &str, found: bool) -> ImageRecord {
+        ImageRecord {
+            volume_key: volume.into(),
+            folder: folder.into(),
+            stars: Some(if found { 5 } else { 1 }),
+            ..image(name)
+        }
+    }
+
+    fn five_stars() -> RuleSet {
+        let five = Rule::Rating(StarFilter::Stars(5), StarCondition::Exactly);
+        RuleSet::new(Match::All, vec![five]).unwrap()
+    }
+
+    /// The count, and per link the original's and the export's volume, folder and name, the
+    /// name the link carries, the program and the preserved name. Sorted, repeated links kept.
+    fn count_and_links(directory: &TestDir, reader: &Reader) -> (u64, Vec<[String; 5]>) {
+        let set = five_stars();
+        let (count, links) = reader.smart_count_with_exports(&set).unwrap();
+        assert_eq!(count, reader.smart_count(&set).unwrap());
+        let db = rusqlite::Connection::open(directory.0.join("catalog.sqlite")).unwrap();
+        let place = |id: i64| {
+            db.query_row(
+                "SELECT v.volume_key || ':' || f.path || ':' || i.file_name FROM images AS i
+                 JOIN folders AS f ON f.id = i.folder_id JOIN volumes AS v ON v.id = f.volume_id
+                 WHERE i.id = ?",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        let mut links: Vec<_> = links
+            .into_iter()
+            .map(|link| {
+                [
+                    place(link.original),
+                    place(link.export),
+                    link.original_name,
+                    link.program,
+                    link.preserved.unwrap_or_else(|| "unknown".into()),
+                ]
+            })
+            .collect();
+        links.sort();
+        (count, links)
+    }
+
+    fn at(folder: &str, name: &str) -> String {
+        format!("{VOLUME}:{folder}:{name}")
+    }
+
+    fn found_link(original: &str, export: String) -> [String; 5] {
+        [
+            at("photos", original),
+            export,
+            original.into(),
+            "editor".into(),
+            "unknown".into(),
+        ]
+    }
+
+    #[test]
+    fn links_need_both_ends_among_the_found_images() {
+        for (original_found, export_found) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let directory = TestDir::new(&format!("smart-ends-{original_found}-{export_found}"));
+            let original = rated(VOLUME, "photos", "a.raw", original_found);
+            let export = rated(VOLUME, "photos", "a.jpg", export_found);
+            let reader = directory.write(vec![
+                Change::Upsert(original.clone()),
+                Change::Upsert(export.clone()),
+                set_links(&original, vec![export_link(0, "a.jpg")]),
+                set_preserved_name(&export, "a.raw"),
+            ]);
+            let mut expected = Vec::new();
+            if original_found && export_found {
+                let mut link = found_link("a.raw", at("photos", "a.jpg"));
+                link[4] = "a.raw".into();
+                expected.push(link);
+            }
+            let count = u64::from(original_found) + u64::from(export_found);
+            assert_eq!(count_and_links(&directory, &reader), (count, expected));
+        }
+    }
+
+    #[test]
+    fn missing_originals_and_exports_give_no_links() {
+        for missing_original in [true, false] {
+            let directory = TestDir::new(&format!("smart-missing-{missing_original}"));
+            let original = rated(VOLUME, "photos", "a.raw", true);
+            let export = rated(VOLUME, "photos", "a.jpg", true);
+            let missing = if missing_original { &original } else { &export };
+            let gone = mark_missing(missing);
+            let reader = directory.write(vec![
+                Change::Upsert(original.clone()),
+                Change::Upsert(export.clone()),
+                set_links(&original, vec![export_link(0, "a.jpg")]),
+                gone,
+            ]);
+            assert_eq!(count_and_links(&directory, &reader), (1, Vec::new()));
+        }
+    }
+
+    #[test]
+    fn exports_are_found_beside_and_below_the_original_on_its_own_volume() {
+        let directory = TestDir::new("smart-places");
+        let beside = rated(VOLUME, "photos", "a.raw", true);
+        let below = rated(VOLUME, "photos", "b.raw", true);
+        let only_elsewhere = rated(VOLUME, "photos", "c.raw", true);
+        let top = rated(VOLUME, "", "top.raw", true);
+        let mut changes: Vec<_> = [
+            beside.clone(),
+            below.clone(),
+            only_elsewhere.clone(),
+            top.clone(),
+            rated(VOLUME, "photos", "same.jpg", true),
+            rated(VOLUME, r"photos\out\web", "same.jpg", true),
+            rated(VOLUME, "out", "same.jpg", true),
+            rated(OTHER_VOLUME, "photos", "same.jpg", true),
+            rated(OTHER_VOLUME, "photos", "c.jpg", true),
+            rated(OTHER_VOLUME, r"photos\out", "c.jpg", true),
+            rated(VOLUME, "elsewhere", "c.jpg", true),
+        ]
+        .into_iter()
+        .map(Change::Upsert)
+        .collect();
+        changes.extend([
+            set_links(&beside, vec![export_link(0, "same.jpg")]),
+            set_links(&below, vec![export_link(0, r"out\web\same.jpg")]),
+            set_links(
+                &only_elsewhere,
+                vec![export_link(0, "c.jpg"), export_link(1, r"out\c.jpg")],
+            ),
+            set_links(&top, vec![export_link(0, r"out\same.jpg")]),
+        ]);
+        let reader = directory.write(changes);
+        let mut from_top = found_link("top.raw", at("out", "same.jpg"));
+        from_top[0] = at("", "top.raw");
+        assert_eq!(
+            count_and_links(&directory, &reader),
+            (
+                11,
+                vec![
+                    from_top,
+                    found_link("a.raw", at("photos", "same.jpg")),
+                    found_link("b.raw", at(r"photos\out\web", "same.jpg")),
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn shared_chained_and_repeated_links_are_all_kept() {
+        let directory = TestDir::new("smart-repeated");
+        let raw = rated(VOLUME, "photos", "a.raw", true);
+        let second = rated(VOLUME, "photos", "b.raw", true);
+        let export = rated(VOLUME, "photos", "a.jpg", true);
+        let mut changes: Vec<_> = [
+            raw.clone(),
+            second.clone(),
+            export.clone(),
+            rated(VOLUME, "photos", "a.tif", true),
+        ]
+        .into_iter()
+        .map(Change::Upsert)
+        .collect();
+        let edit_only = EditorLink {
+            edit_file: Some("a.raw.dop".into()),
+            export_file: None,
+            ..export_link(2, "")
+        };
+        changes.extend([
+            set_links(
+                &raw,
+                vec![
+                    export_link(0, "a.jpg"),
+                    export_link(1, "a.jpg"),
+                    edit_only,
+                    export_link(3, "a.tif"),
+                    export_link(4, "not-in-the-catalog.jpg"),
+                    export_link(5, r"none\a.jpg"),
+                ],
+            ),
+            set_links(&second, vec![export_link(0, "a.jpg")]),
+            set_links(&export, vec![export_link(0, "a.tif")]),
+        ]);
+        let reader = directory.write(changes);
+        assert_eq!(
+            count_and_links(&directory, &reader),
+            (
+                4,
+                vec![
+                    found_link("a.jpg", at("photos", "a.tif")),
+                    found_link("a.raw", at("photos", "a.jpg")),
+                    found_link("a.raw", at("photos", "a.jpg")),
+                    found_link("a.raw", at("photos", "a.tif")),
+                    found_link("b.raw", at("photos", "a.jpg")),
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn a_set_that_finds_nothing_gives_no_count_and_no_links() {
+        let directory = TestDir::new("smart-nothing");
+        let original = rated(VOLUME, "photos", "a.raw", false);
+        let reader = directory.write(vec![
+            Change::Upsert(original.clone()),
+            Change::Upsert(rated(VOLUME, "photos", "a.jpg", false)),
+            set_links(&original, vec![export_link(0, "a.jpg")]),
+        ]);
+        assert_eq!(count_and_links(&directory, &reader), (0, Vec::new()));
+    }
+
+    #[test]
+    fn links_are_found_with_gaps_and_ids_of_any_size() {
+        let directory = TestDir::new("smart-ids");
+        let originals = ["a.raw", "b.raw", "c.raw", "d.raw"];
+        let mut changes = Vec::new();
+        for name in originals {
+            let original = rated(VOLUME, "photos", name, true);
+            let export = name.replace(".raw", ".jpg");
+            changes.extend([
+                Change::Upsert(original.clone()),
+                Change::Upsert(rated(VOLUME, "photos", &export, true)),
+                set_links(&original, vec![export_link(0, &export)]),
+            ]);
+        }
+        changes.push(Change::Remove {
+            volume_key: VOLUME.into(),
+            folder: "photos".into(),
+            file_name: "b.raw".into(),
+        });
+        drop(directory.write(changes));
+        let path = directory.0.join("catalog.sqlite");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        // The program never gives such ids; this disposable catalog shows that they are safe.
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             UPDATE editor_links SET image_id = -9223372036854775807
+              WHERE image_id = (SELECT id FROM images WHERE file_name = 'c.raw');
+             UPDATE images SET id = -9223372036854775807 WHERE file_name = 'c.raw';
+             UPDATE images SET id = 9223372036854775807 WHERE file_name = 'c.jpg';",
+        )
+        .unwrap();
+        drop(db);
+        let reader = Reader::open(&path).unwrap();
+        assert_eq!(
+            count_and_links(&directory, &reader),
+            (
+                7,
+                ["a", "c", "d"]
+                    .map(|name| {
+                        found_link(&format!("{name}.raw"), at("photos", &format!("{name}.jpg")))
+                    })
+                    .to_vec()
+            )
+        );
+    }
+
+    #[test]
+    fn the_lookup_of_an_export_beside_its_original_reads_no_whole_table() {
+        let directory = TestDir::new("smart-export-plan");
+        let reader = directory.write(vec![Change::Upsert(image("one.jpg"))]);
+        let plan = reader
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {SMART_EXPORT_BESIDE}"))
+            .unwrap()
+            .query_map(rusqlite::params![1, "one.jpg"], |row| {
+                row.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            plan.iter().all(|line| line.starts_with("SEARCH")),
+            "{plan:?}"
+        );
     }
 
     fn catalog(directory: &TestDir) -> Reader {
