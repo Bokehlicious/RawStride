@@ -9,8 +9,10 @@ given until the task before it is Done (`reviewing.md` §6 point 5).
 **Chain review (2026-12-23, a fresh agent; the reviewer checked the code its findings rest on):** the
 order holds; no task needs a later one. Its findings are written below as requirements ("Chain
 review:") of the task they concern. The owner decided its one question the same day (K-Q214).
-Task 4 was split after it, every requirement kept word for word; 4a has had its cold read, and the
-split part is read again (`reviewing.md` §7 point 2) before 4b is written.
+Task 4 was split after it, every requirement kept word for word. **The split part read again
+(2026-12-23, a fresh agent; the reviewer checked its findings in the code):** nothing in 4a has to
+change; what it found for 4b, 5 and the hand check is written below ("Second chain review:"). One
+question waits for the owner, in 4b.
 
 Built on (read in the code, 2026-12-23): the filter model (`rawstride-core`'s `filter.rs` and
 `rating_filter.rs`); the catalog's search (`rawstride-catalog`'s `query.rs`); the one worker that
@@ -119,8 +121,8 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      working never waits for more than one count. They are counted again when the catalog's images
      change, a collection changes, or an editor profile or Show Exports as Own Images changes. While
      an import or an update runs they follow at a calm pace, not at every commit. The old number
-     stays until the new one is there; an answer from before a change is thrown away; a count that
-     fails shows no number, never a wrong one.
+     stays until the new one is there, but see the second chain review below; a count that fails
+     shows no number, never a wrong one.
    - A Missing image stays in an open tab until F5 (K-Q155) but is not in the number; the two can
      differ until then.
    - Chain review: the numbers have a signal of their own, raised by every catalog write that can change
@@ -129,7 +131,33 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
    - Chain review: a count waits behind everything else the worker does, also a delete's lookup, the
      value lists and the library, and not among the value lists, which each new search clears. At
      most one is sent at a time. When the catalog is turned off or replaced, the waiting ones are
-     dropped and a late answer is thrown away, so Start a New Catalog… waits for one count at most.
+     dropped and a late answer is thrown away.
+   - Second chain review, the signal: the shell does not learn of every such write today. The index's
+     batches of marks (Missing, found again, editor links) raise nothing, nor do those still on their
+     way when the index stops; the Missing marks the shell sends itself are only in the write's
+     report; Locate Folder…, This Volume Moved to… and a followed folder move only search the tabs
+     again, and a Folder rule can already be in the file. All of them raise the numbers' signal; a
+     disk being seen and stored thumbnails do not.
+   - Second chain review, a long import: commits can come faster than a count, and much faster than a
+     round of 20. An answer overtaken only by a catalog write is shown, and its collection is counted
+     again later. It is thrown away only when the rules, the editor profiles, Show Exports as Own
+     Images or the opening of the catalog are others. Every collection is reached before any is
+     counted a second time.
+   - Second chain review, an old number: it is taken away at once when the collection's rules are
+     changed, which is then counted first, and when the catalog is opened again or replaced. A new
+     name alone keeps it. An answer is known by a number never used again, also after the catalog
+     has been off, not by the collection's identity.
+   - Second chain review, never stuck: the next count is sent also after an answer that was thrown
+     away or came with the catalog off, and after a waiting count was dropped. A failed count is
+     tried again after a pause, without holding up the others.
+   - Second chain review, Start a New Catalog… renames the catalog's files at once
+     (`rawstride-catalog`'s `set_aside`), and a count that still reads them can make it fail. No
+     count is sent unless the catalog is open, and a running one neither makes the command fail nor
+     freezes the window.
+   - **Waits for the owner:** two more cases where the number and an open tab differ until F5 or a new
+     search: an image found again is in the number but not in the tab, and an export whose link an
+     update has just found is not in the number but still in the tab. Proposed: accepted, as
+     K-Q155.
 5. **The window: New, Edit and Remove** (`rawstride`: the window, the menus, the texts, the
    glossary). The user notices: the plus sign on the section's heading opens the window (K-Q180);
    Edit… and Remove… in a collection's right-click menu (K-Q181, K-Q185).
@@ -218,7 +246,7 @@ folder on copies.
 
 **K10a1, after task 5:** the walkthrough's *Morning*, *Opening one* and *Making one*.
 1. Make No description, Five stars last year (two dates for now) and an Any and a None collection;
-   the numbers equal what the tabs show, also with exports hidden.
+   the numbers equal what the tabs show after F5, also with exports hidden.
 2. Write a description in No description: the image leaves the list, and the number goes down.
 3. An import brings an image that matches: it appears by itself.
 4. Search and filter in a collection's tab, then Show All: the collection is unchanged.
