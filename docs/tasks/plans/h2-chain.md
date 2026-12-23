@@ -9,8 +9,8 @@ is Done (`reviewing.md` §6 point 5).
 
 **Chain review (2026-12-23, a fresh agent; the reviewer checked in the code the findings about the check, the
 values' reading and the structures; nothing was run):** the order of the parts holds. Its findings are written
-below as requirements ("Chain review:"). **Waits for the owner:** Q-E31, Q-E32 and the split of tasks 2 and 4
-(three tasks more). No task file is written before that.
+below as requirements ("Chain review:"). **Q-E31, Q-E32 and the split of tasks 2 and 4, eight tasks in all,
+approved by the owner, 2026-12-23.**
 
 **What the user notices:** nothing, when all goes well: ratings, labels, rotations, capture times, metadata
 and templates are saved in the sidecar as today. It is not faster (Q-E13): ExifTool still reads the file
@@ -39,7 +39,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 
 ## Part H2a: the engine
 
-1. **Reading a sidecar's build** (`rawstride-metadata`, a module of its own). From the file's bytes: where each
+1. **Reading a sidecar's build** (T692; `rawstride-metadata`, a module of its own). From the file's bytes: where each
    property stands, or why the file is not one RawStride changes itself.
    - A property is found in every form XMP allows: as an element or as an attribute of `rdf:Description`, in
      one of several `rdf:Description`, and by its namespace, not its prefix.
@@ -71,9 +71,9 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      ExifTool reads the same values from it as from its own write of the same change (in `check.ps1`, which has
      ExifTool), and its listing of everything else is unchanged.
 
-   - Chain review, the split proposed: **2a** single values and a new sidecar; **2b** lists, languages and
+   - The split: **2a** single values and a new sidecar; **2b** lists, languages and
      structures.
-   - Chain review, 2b: a structure's fields that RawStride does not know are kept (Q-E31, proposed). Today they
+   - Chain review, 2b: a structure's fields that RawStride does not know are kept (Q-E31). Today they
      are left out by the reading (`build_struct`, `read.rs`) and lost when the structure is written, for example
      when a position is set on an image that has Location Created.
    - Chain review: what the engine finds is compared with what the plan's reading found, there or not and
@@ -98,7 +98,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    - Dates, numbers, `True`/`False` and the vocabulary codes are written in XMP's form, not in the form
      ExifTool shows (ADR 0032 §4, "ExifTool's value forms").
 4. **RawStride writes the copy** (`safe_write.rs`: the inner seam, a writer and a verifier; `settings.rs`).
-   - Chain review, the split proposed: **4a** the comparison before the replace, for ExifTool's writing too; it
+   - The split: **4a** the comparison before the replace, for ExifTool's writing too; it
      needs no engine and closes a gap that is there today, so it can come first in H2b. **4b** the writer, its
      checks, the fallback and the switch. **4c** the line the user sees.
    - Chain review, 4a: the safe write gets a finished plan, so the comparison and the new start cannot be made there
@@ -107,8 +107,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      The import's own pool can meet the metadata worker's on one sidecar, so it holds there too. Afterwards the
      image's values are read again, so that the other program's new values are shown.
    - Chain review, 4a: the backup is the file that was really replaced. It is compared too before it is
-     deleted; if it is another than the one the copy was made from, it is kept and the user is told (Q-E32,
-     proposed).
+     deleted; if it is another than the one the copy was made from, it is kept and the user is told (Q-E32).
    - Chain review, 4b: today's check (`verify_copy`) never compares the values of what the plan changes; it only
      sees to it that nothing else changed. A wrong or missing value would pass. So 2's check runs at every
      write, and ExifTool's reading of the changed values in the copy must equal the plan's.

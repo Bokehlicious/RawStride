@@ -42,8 +42,8 @@
 - **Decided by the owner, 2026-12-03, before H1's tasks were written:** H1's questions Q-E16–Q-E22
   (§5.1), all as proposed. H1 is the chain T425–T430 (H1a–H1f).
 - **H1 done, 2026-12-04:** T425–T430 done; the owner's hand check (Q-E22) passed (§4).
-- **H2 prepared before its turn, 2026-12-23** (the owner's wish; H2 still comes after ADR 0028 L7): Q-E23–Q-E30
-  decided by the owner; Q-E31 and Q-E32 proposed after the chain review (§5.2). The chain is in `docs/tasks/plans/h2-chain.md`.
+- **H2 prepared before its turn, 2026-12-23** (the owner's wish; H2 still comes after ADR 0028 L7): Q-E23–Q-E32
+  decided by the owner (§5.2). The chain is in `docs/tasks/plans/h2-chain.md`.
 - Date: 2026-11-30
 - Related:
   - ADR 0001 (technology stack: ExifTool as an external process) and ADR 0002 §2.5 (ExifTool is
@@ -246,8 +246,7 @@ behaviour stays as it is, and the golden files are what shows it.
 
 ### 5.2 H2's questions
 
-Q-E23–Q-E30 decided by the owner, 2026-12-23, every row as proposed. **Q-E31 and Q-E32, raised by the
-chain review, are proposals, not decided.**
+Decided by the owner, 2026-12-23, every row as proposed; Q-E31 and Q-E32 were raised by the chain review.
 
 | # | Question | Decision |
 |---|---|---|
@@ -259,8 +258,8 @@ chain review, are proposals, not decided.**
 | Q-E28 | **Lists whose items have qualifiers** (ADR 0007 §8), which RawStride's own writer could edit | Not in H2. They are shown and not written, as today; editing them stays in `backlog.md` |
 | Q-E29 | **The owner's own sidecars as a test** | A test run by hand on the owner's computer reads the sidecars in the test folder, writes only to copies in a temporary folder, and lists where RawStride and ExifTool differ. Nothing from them comes into the repository |
 | Q-E30 | **When users get it** | In the first release after the owner's hand check of H2, with ExifTool's check of every sidecar. ExifTool's removal is decided at H9, as before |
-| Q-E31 | **Details another program saved in a place or a person, which RawStride does not know.** Today they are lost when that place or person is written, for example Location Created when a position is set (read in the code, 2026-12-23; not tried) | *Proposed:* RawStride's own writer keeps them. Embedded metadata, and a sidecar ExifTool writes instead (Q-E24), stay as today until H6 and H7; that goes to `known-limits.md` |
-| Q-E32 | **The moment that remains in Q-E25,** between the comparison and the replace | *Proposed:* the backup, which is the file really replaced, is compared before it is deleted. If another program had changed it, it is kept beside the sidecar and the user is told its name |
+| Q-E31 | **Details another program saved in a place or a person, which RawStride does not know.** Today they are lost when that place or person is written, for example Location Created when a position is set (read in the code, 2026-12-23; not tried) | RawStride's own writer keeps them. Embedded metadata, and a sidecar ExifTool writes instead (Q-E24), stay as today until H6 and H7; that goes to `known-limits.md` |
+| Q-E32 | **The moment that remains in Q-E25,** between the comparison and the replace | The backup, which is the file really replaced, is compared before it is deleted. If another program had changed it, it is kept beside the sidecar and the user is told its name |
 
 ## 6. Risks and what is not decided
 
