@@ -405,8 +405,8 @@ Explorer raises the number of Missing images) OK. K4 is done.
 | K-Q58 | Sorting, and the folder in each cell | The same sort choice as a folder tab (U14), descending included, done in SQL; equal keys by folder, then file name; an own write moves no image (U14-Q5); images without a capture time last, as in a folder tab. Each cell shows the folder's name under the file name (§3.7), with its parents added only when two hit folders have the same name (as the list Recent, T164); the inspector shows the whole path |
 | K-Q59 | Large hit lists | **The cap removed by K-Q126 (owner, 2026-12-13).** **Which hits the cap keeps changed by the owner, 2026-12-10 (K-Q94).** K5 keeps the tab model (every path and value in memory), not §3.2's page-by-page fetch. Measured on about 250,000 made-up images, all of them hits: if the query and building the tab take over 1 s, or the memory over 300 MB, the owner chooses between a cap (for example "Showing 10,000 of 48,213 images") and fetching page by page |
 | K-Q60 | "Filter…" and value lists in a catalog tab | **What the lists count changed by K-Q122 (owner, 2026-12-12).** The same window and fields as a folder tab. "is one of" counts over the whole catalog, Missing images left out, so spelling variants stand out (§3.6) and nothing waits for reads. Values that differ only in case count as one (S4-Q6). A value list of more than 30 values gets a box that narrows it, in both kinds of tab, since the window is the same |
-| K-Q61 | Value columns over the catalog (`backlog.md`) | Not in K5; stays in `backlog.md` and is taken up after the owner has used the catalog for a while, as K6 and K7 |
-| K-Q62 | A search for images with an export, yes or no (`backlog.md`) | Not in K5: the catalog does not know whether an image has an export (that needs ADR 0029's matching in the catalog). Stays in `backlog.md`, taken up with smart collections |
+| K-Q61 | Value columns over the catalog (`backlog.md`) | Not in K5; stays in `backlog.md` and is taken up after the owner has used the catalog for a while, as K6 and K7. **Taken up in K10c (K-Q201–K-Q206, owner, 2026-12-23)** |
+| K-Q62 | A search for images with an export, yes or no (`backlog.md`) | Not in K5: the catalog does not know whether an image has an export (that needs ADR 0029's matching in the catalog). Stays in `backlog.md`, taken up with smart collections. **Taken up in K10d (K-Q195, owner, 2026-12-23)** |
 | K-Q63 | The shared filter model (the step plan's note on K5) | The filter model, the star and label filter, and the Exif and IPTC value conversion move from `rawstride` to `rawstride-core`; no new crate and no new dependency. The translation to SQL is in `rawstride-catalog`. One table of common test cases (images and filters) is run through Rust and through SQL and must give the same hits |
 | K-Q64 | What works in a catalog tab | Everything a folder tab has: keys, rating, labels, marking, "Open in {name}", Show in File Explorer, Apply to All Marked and templates (a batch may now span folders). Move to Picked, the reject move and Delete take the image out of the list, as in a folder tab. Undo Move puts the file back; the tab shows it after F5 (a known limit). New in the right-click menu: **Open Folder** (the name checked against the glossary), which opens the image's folder in a new folder tab with the image current |
 | K-Q65 | The catalog off, another window, an index running, an error | A tab whose catalog is turned off keeps its list; F5 and a new search say "The catalog is turned off." While a change check runs (K3, K4) the tab says its hits may be incomplete. A failed query is shown in the Tasks list and in the tab; the folder tabs are not touched |
@@ -824,68 +824,99 @@ once if their value was never read, a narrow exception to K-Q139's "No file is r
 The links themselves are counted from the listing at every change check, without reading any
 image.
 
-### 5.10 Smart collections: the groundwork for K10 (2026-12-21; the proposals not decided)
+### 5.10 Smart collections, the quick collection and value columns (K10; decided by the owner, 2026-12-23)
 
-A smart collection is a saved search, not a saved set of images: it keeps its conditions, and its
-images are found in the catalog, so an image enters or leaves it as its values change.
+A smart collection is a saved search, not a saved set of images: it keeps its rules, and its images
+are found in the catalog, so an image enters or leaves it as its values change. The quick collection
+is the opposite: a set of images picked by hand. Smart collections as a library section of their own,
+each with a name the user gives, were decided on 2026-12-21; value columns and a quick collection
+were added to K10 on 2026-12-22.
 
-**Decided by the owner, 2026-12-21:**
+**The walkthrough (the step's goal, approved by the owner, 2026-12-23):**
 
-- Smart collections are a section of their own in the library, beside the Catalog section and not
-  inside it (changes §3.7 and step K10's first text).
-- The user gives each saved search a name of their own.
+- *Morning.* RawStride starts in Catalog. Below the Catalog section is the section Collections, each
+  row with a number: a group Birds with the collections Osprey and White-tailed Eagle under it, and
+  the collections Five stars last year, No description and Export again.
+- *Opening one.* A click on No description opens a tab with its images, from every folder and disk.
+  The photographer writes descriptions; each image leaves the list when it has one, and the number
+  goes down.
+- *Making one.* The plus sign opens a window: a name, whether all, any or none of the rules must
+  match, and the rules. The next import's ospreys enter Osprey by themselves once they have the
+  keyword and the stars.
+- *From what is shown.* A search with stars and a filter in a catalog tab is saved as a smart
+  collection; the window opens filled in.
+- *Picking by hand.* For an exhibition the photographer goes through several years and presses one
+  key for each image wanted. The image gets a small mark. The quick collection holds 23 images from
+  nine folders, is still there the next day, and is emptied when the work is done. No image file is
+  changed.
+- *Looking without knowing what for.* The value columns are turned on above the images: date, camera,
+  lens and file type, with counts. A click on 2025 and on a lens narrows the images and the other
+  columns' counts, together with the search text, the stars and the labels. What is found can be
+  saved as a smart collection.
 
-**The reviewer's proposals, written in at the owner's request, not decided.** They are settled with
-K10's walkthrough and questions:
+Ordinary named collections of picked images are not part of K10 (K-Q7).
 
-- **The section:** Smart Collections, below Catalog and collapsible, shown only in the mode Catalog
-  (K-Q124). Each row shows the name and the number of images that match now.
-- **Opening:** a click opens the collection as a catalog tab, as All Photos does.
-- **Creating:** a plus sign at the section's heading, and a command that saves the shown catalog
-  tab's search and filter. The conditions are edited in the "Filter…" window.
-- **Right-click menu:** edit the conditions, rename, remove. Removing a collection removes only the
-  saved search, never an image.
-- **Storage:** a small file of its own beside the program's settings, holding only names and
-  conditions, not in the catalog. A catalog that is rebuilt or started anew then loses no
-  collection, and §2's principle holds. The cost: one more file to back up.
-- **The numbers** are counted again when the catalog changes; the time this takes with many
-  collections is measured on a large catalog.
+**Smart collections (K10a):**
 
-**Open questions for K10:**
+| # | Question | Answer |
+|---|---|---|
+| K-Q179 | The section | **Collections**, below Catalog and collapsible, shown only in the mode Catalog (K-Q124); it holds the smart collections, their groups and the quick collection. Each row shows its name and number of images. A click opens a catalog tab, as All Photos does |
+| K-Q180 | The rules | A smart collection searches the whole catalog, over every folder and disk, unless the user adds a Folder rule. A window of its own with a name, **Match** All, Any or None of the rules, and one row per rule. The fields are those of "Filter…" and also Rating (Rejected included), Label (No Label included), Folder (with its subfolders) and any text (the search box's fields). At least one rule is needed. "Filter…" itself keeps every row matching (ADR 0022 §2.3). With None, an image without a value is also found: "none of: Keywords contains bird" finds images with no keywords |
+| K-Q181 | Changing one | Edit in its right-click menu opens the same window |
+| K-Q182 | Filtering in its tab | The search box, stars, labels, "Filter…" and the value columns narrow what the tab shows and never change the collection. Show All shows the whole collection again |
+| K-Q183 | Saving what a tab shows | A command opens the window filled in with the tab's search, stars, labels and filter rows. A folder tab's folder is never filled in, so the collection searches the whole catalog; the cost: it can find more images than the tab showed. A month's tab keeps its month, a capture date rule that can be removed. The command is not available in Last Import, Missing, Could Not Be Read and No Capture Date, which no rule describes, nor in a filtered tab of a collection with Any or None, since that needs groups of rules (K-Q193) |
+| K-Q207 | A Folder rule whose folder changes | Renamed or moved by RawStride: the rule follows. No longer in the catalog: the rule finds no images, and the window says that the folder was not found |
+| K-Q184 | The name | An empty name, or one already used in the same group (case ignored), cannot be saved, and the window says why |
+| K-Q185 | Removing one | RawStride asks first. Only the saved search goes, never an image |
+| K-Q186 | The number | The same images the tab shows: those on disks not connected included, Missing images not. It is counted again when the catalog changes. K10a measures this with many collections on a large catalog; if it is too slow, the owner chooses |
+| K-Q187 | Storage | A small file beside the program's settings, not in the catalog, so a catalog that is rebuilt or started anew loses no collection and §2's principle holds. A damaged file is left untouched and the user is told. The cost: one more file to back up |
 
-- Whether a collection can match when any of its conditions does; today every row must match
-  (ADR 0022 §2.3), so this extends the filter model.
-- Whether collections can be placed in groups, and their order in the section.
-- Whether a condition can hold a moving date, such as last year or the last 30 days.
-- An empty name, and a name already used.
-- A search made in a folder's or a month's tab: whether the collection keeps that limit or
-  searches the whole catalog.
-- Searching on edits and exports (K-Q62, `backlog.md`).
+**Groups in the list (K10e):**
 
-**Also wanted in K10 (owner, 2026-12-22); nothing more is decided:**
+| # | Question | Answer |
+|---|---|---|
+| K-Q188 | What a group is | A row that holds smart collections and other groups, at any depth. It has no rules of its own, and the collections under it inherit nothing |
+| K-Q189 | Opening a group | A click on its name unfolds it and opens a tab with the images of every collection in it, each image once; the arrow only folds and unfolds, and a click on the name never folds. Its number counts each image once. An image that no collection in it finds is not shown |
+| K-Q190 | Making and moving | The plus sign offers New Smart Collection… and New Group…. The group is chosen in the collection's window, or later with Move to Group… in the right-click menu. No dragging for now |
+| K-Q191 | Order and names | Groups first, then collections, each in alphabetical order. The same name may be used in different groups. The unfolded groups are kept over a restart |
+| K-Q192 | Removing a group | RawStride asks first. What the group held moves up one level, so no search is lost |
 
-- **Value columns over the catalog:** the wish and its open questions are in `backlog.md`.
-- **A quick collection:** images picked by hand, from any folders, with one key that adds the image or
-  takes it out again. It stays until the user empties it. Unlike a smart collection it is a set of
-  images, not a search.
+**New conditions (K10d), both as rows of "Filter…" and as rules:**
 
-**The reviewer's proposals for these, not decided:**
+| # | Question | Answer |
+|---|---|---|
+| K-Q193 | Groups of rules | Not in K10: one rule already takes several values ("Keywords is one of lion, leopard"). They would only add "or" between different fields inside a collection that otherwise needs every rule. In `backlog.md`, taken up if the owner misses them |
+| K-Q194 | Moving dates | This Year, Last Year and Last … Days for Capture Date. An image without a capture date does not match |
+| K-Q195 | Edits and exports (**with K-Q62**) | Three yes or no rows, **Edited**, **Exported** and **Export Older Than Edit**, in folder and catalog tabs. In the catalog they are as of its last check (K-Q138) |
 
-- K10 in three parts, each with its own hand check: **K10a** smart collections, **K10b** the quick
-  collection, in the same library section, **K10c** the value columns, whose picks can then be saved
-  as a smart collection.
-- The quick collection is kept in a small file of its own, as the smart collections, not in the
-  catalog: a set picked by hand cannot be rebuilt from the image files (§2, K-Q7).
-- Saving it as an ordinary named collection waits, since RawStride has none (K-Q7).
+**The quick collection (K10b):**
 
-**Open questions for the quick collection:**
+| # | Question | Answer |
+|---|---|---|
+| K-Q196 | The key | Q by default, changeable (ADR 0017 U8); it adds the image or takes it out. With several marked images: if any is not in it, all are added, otherwise all are taken out |
+| K-Q197 | Which images | Only images in the catalog. The key also works in Folders and in the preview; for another image the status line says why it was not added |
+| K-Q198 | The mark | A small mark in a corner of the thumbnail, in the contact sheet and the filmstrip |
+| K-Q199 | What happens to an image in it | Moved or renamed by RawStride: it follows. Deleted by RawStride or removed from the catalog: it leaves. Missing or on a disk not connected: it stays, with that mark. The cost: a file renamed by another program shows as Missing |
+| K-Q200 | Keeping and emptying | It is kept over a restart, in a file as K-Q187's, since a set picked by hand cannot be rebuilt from the image files. **Empty Quick Collection…** asks first and names the number; it cannot be undone |
 
-- Which key: B is Auto Exposure by default.
-- Whether an image outside the catalog's folders can be added, and whether it is added from a folder
-  tab too.
-- What marks an image that is in it, and whether a command acts on several marked images at once.
-- What happens to an image in it that is renamed, moved, deleted, missing or on a disk that is not
-  connected.
+**Value columns (K10c):**
+
+| # | Question | Answer |
+|---|---|---|
+| K-Q201 | Where | A panel above the images, only in catalog tabs, turned on and off in the View menu |
+| K-Q202 | With the other filters | The picks, the search text, the stars, the labels and "Filter…" all apply together, and the picks can be saved as a smart collection |
+| K-Q203 | The columns | Up to eight; the field is chosen in the column's heading, and columns are added and removed. At first Capture Date, Camera, Lens and File Type. The choice is kept between sessions. The fields: Capture Date, Camera, Lens, File Type, Keywords, Label, Rating, City, Country, ISO, Aperture and Focal Length |
+| K-Q204 | Picking values | Ctrl+click and Shift+click pick several values in a column, and an image matches any of them; picks in different columns must all match. The row All is at the top, with the number of values and of images. Capture Date is a tree of years, months and days, where several can be picked |
+| K-Q205 | The counts | They follow the search text, the stars, the labels and "Filter…". A pick narrows every other column's counts, not its own column's. An image without a value is counted only in All |
+| K-Q206 | Speed | K10c starts with a measurement on a large catalog, since one value list over 250,000 images took up to 0.83 s (T488). The rest of its tasks are written after it, and a limit not met is the owner's choice |
+
+**The parts and their order (owner, 2026-12-23):** K10a → K10e → K10d → K10b → K10c, each with its
+own hand check.
+
+**To settle after K10c's measurement** (not decided):
+
+- Several picked values in Rating, ISO, Aperture, Focal Length and Capture Date, which the
+  filter model holds today only as one bound or one range.
 
 ## 6. Steps
 
@@ -903,7 +934,7 @@ Each step ends with tests (GR11) and the owner's hand check.
 | **K7** | The drift check and the keyword report | K4 |
 | **K8** | Original and export as one image in a catalog tab (owner, 2026-12-13); the finished picture as the thumbnail, in folder and catalog tabs (owner, 2026-12-14); in three parts K8a–K8c (§5.9) | K6, ADR 0029 P4 |
 | **K9** | Folders \| Catalog: the switch, each mode's tabs, no cap (K-Q124–K-Q133, owner, 2026-12-13) | K8 |
-| **K10** | Smart collections: named saved searches over the catalog, in a library section of their own (owner, 2026-12-14 and 2026-12-21, §5.10); value columns and a quick collection are wanted here too (owner, 2026-12-22, §5.10); questions and a walkthrough first | K9 |
+| **K10** | Smart collections in groups, a quick collection and value columns (owner, 2026-12-14, 2026-12-21 and 2026-12-22; the walkthrough and decisions 2026-12-23, §5.10, K-Q179–K-Q207); in five parts, in this order: **K10a** smart collections, **K10e** their groups, **K10d** moving dates and the edit and export rows, **K10b** the quick collection, **K10c** the value columns, a measurement first | K9 |
 
 Order: K0 first, then K1–K7. K5 waits for ADR 0022's filter, so the folder tab and the catalog tab
 share one filter model.

@@ -112,24 +112,11 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   ADR 0014 §15): a row "0★ 1★ 2★ 3★ 4★ 5★" and a row of colour swatches, each clicked on and off,
   with a check box per row that turns the row on or off. Needs an amendment of ADR 0014 first: the
   star part would become a set of star values instead of the ≥ / = / ≤ condition (T60).
-- **Value columns over the catalog** (owner, 2026-11-26, during S4's hand check; ADR 0030 K5,
-  ADR 0022): columns side by side, for example Capture Date, Camera, Lens and File Type, each
-  listing the catalog's values with the number of images for each and an "All" row at the top
-  (the number of values and of images). Several values picked in one column mean "or", picks in
-  different columns "and", and a pick narrows the other columns' counts. Capture Date as a tree
-  of years, months and days. **Only in the catalog, not in a folder tab** (owner, 2026-11-26): a
-  folder holds one shoot or day, so its columns would hold one or two values each, and the
-  "Filter…" window's "is one of" rows cover a folder; over the catalog the values are in the
-  database, so the counts are cheap queries. To build on the filter's model (a column as an "is
-  one of" row) so a folder version stays possible if it is ever wanted. Open questions, settled
-  with K5's questions: where the columns are shown (a panel above the contact sheet or the
-  "Filter…" window); whether the columns and the window's rows are one filter; how picks change
-  the other columns' counts; the date tree. Not in K5 (owner, 2026-12-07, ADR 0030 K-Q61): taken up after the owner has used the
-  catalog for a while, as K6 and K7, and these questions are settled then. The user picks the
-  field each column shows, since only a few columns fit on a screen (owner, 2026-12-13). Still
-  open: how many columns, which fields can be picked (every field of "Filter…", ISO included, or
-  fewer), the columns shown at first, and whether the choice is kept between sessions. **Wanted in
-  K10** (owner, 2026-12-22; ADR 0030 §5.10), where these questions are settled.
+- **Groups of rules in a smart collection** (owner, 2026-12-23; ADR 0030 K-Q193): a group with its
+  own All, Any or None inside the rules, for "or" between different fields, for example 2026 and
+  (keyword lion or city Nairobi). One rule already takes several values of one field, and two
+  smart collections in one group of the list cover much of the rest. Would also let a filtered
+  tab of a collection with Any or None be saved (K-Q183). Taken up if the owner misses it.
 - **Search by place radius** (owner, 2026-12-13, ADR 0028 L-Q21, ADR 0030 §7): find the images
   taken within a distance of a point, in a folder tab or over the catalog. Taken up after ADR 0028
   L7, when the owner has used the map; until then a catalog tab's search shown on the map (L-Q19)
@@ -155,15 +142,6 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   T270–T272, 2026-11-22; a tooling change, so a task). Both become tasks if ADR 0032 keeps
   ExifTool, and are dropped if it replaces it. Stays until ADR 0032 H9, where ExifTool's removal
   is decided (owner, 2026-12-04, sorted after H1).
-
-- **Searching on exports** (owner, 2026-12-13). Takes in "Search for images with an export, yes
-  or no" (2026-12-04, ADR 0030 K-Q62). The pairing of original and export in a catalog tab, its
-  walkthrough and its decisions moved to ADR 0030 §5.9 (K8, K-Q134–K-Q140, owner, 2026-12-13), and
-  the finished picture as the thumbnail (the item of 2026-12-04 "The export as the thumbnail in the
-  contact sheet") moved into K8 too (owner, 2026-12-14); what is left here is for folder tabs and
-  catalog tabs alike, an addition to ADR 0029, after ADR 0028's map. Draft proposal, not decided:
-  three rows in "Filter…": **Edited**, **Exported** and **Export Older Than Edit**, yes or no, in
-  both kinds of tab; in SQL in the catalog (on K8's links). Takes up K-Q62.
 
 - **A badge naming the export's file type on the thumbnail** (owner, 2026-12-14, K8c's hand
   check). A cell that shows its export's picture (ADR 0030 K-Q143) still has the original's name,
