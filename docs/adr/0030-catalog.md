@@ -878,6 +878,7 @@ Ordinary named collections of picked images are not part of K10 (K-Q7).
 | K-Q213 | The numbers' limits (**with K-Q186**) | On 500,000 images: one collection's number within 0.5 s, 20 collections' within 5 s. A limit not met is the owner's choice (owner, 2026-12-23, writing K10a's chain). **Measured in T670, not met, and accepted by the owner, 2026-12-23:** one collection 0.13–0.94 s, all 20 9.6 s. The cost: an opened tab can wait up to about a second more while a number is counted. The count can be made faster later |
 | K-Q214 | A new folder with the old folder's name (raised by K10a's chain review; **with K-Q207**) | A Folder rule means the folder at a place on a disk. If the folder was deleted, or renamed by another program, and a new folder later gets the same name in the same place, the collection shows the new folder's images. Accepted: it is rare, the window shows the folder's path, and no image file is changed (owner, 2026-12-23) |
 | K-Q215 | The number and an open tab (raised by K10a's second chain review; **with K-Q155 and K-Q186**) | Once it has been counted again the number is right, but an open tab can differ from it until F5 or a new search, in two more cases than K-Q155's: a Missing image found again is in the number but not yet in the tab, and an export that an update has just linked to its original is no longer in the number but still in the tab. Accepted (owner, 2026-12-23) |
+| K-Q216 | Counting while the numbers are not seen (raised by T673's cold read; **with K-Q186 and K-Q213**) | The collections are counted only while their numbers are seen: in the mode Catalog, with the section Collections open and the library column shown. The cost: when the section is seen again the numbers can be old until they have been counted again, up to about 10 s for 20 collections on 500,000 images (owner, 2026-12-23) |
 
 **Groups in the list (K10e):**
 
@@ -944,7 +945,7 @@ Each step ends with tests (GR11) and the owner's hand check.
 | **K7** | The drift check and the keyword report | K4 |
 | **K8** | Original and export as one image in a catalog tab (owner, 2026-12-13); the finished picture as the thumbnail, in folder and catalog tabs (owner, 2026-12-14); in three parts K8a–K8c (§5.9) | K6, ADR 0029 P4 |
 | **K9** | Folders \| Catalog: the switch, each mode's tabs, no cap (K-Q124–K-Q133, owner, 2026-12-13) | K8 |
-| **K10** | Smart collections in groups, a quick collection and value columns (owner, 2026-12-14, 2026-12-21 and 2026-12-22; the walkthrough and decisions 2026-12-23, §5.10, K-Q179–K-Q215); in five parts, in this order: **K10a** smart collections (in two parts, K10a1 and K10a2), **K10e** their groups, **K10d** moving dates and the edit and export rows, **K10b** the quick collection, **K10c** the value columns, a measurement first | K9 |
+| **K10** | Smart collections in groups, a quick collection and value columns (owner, 2026-12-14, 2026-12-21 and 2026-12-22; the walkthrough and decisions 2026-12-23, §5.10, K-Q179–K-Q216); in five parts, in this order: **K10a** smart collections (in two parts, K10a1 and K10a2), **K10e** their groups, **K10d** moving dates and the edit and export rows, **K10b** the quick collection, **K10c** the value columns, a measurement first | K9 |
 
 Order: K0 first, then K1–K7. K5 waits for ADR 0022's filter, so the folder tab and the catalog tab
 share one filter model.

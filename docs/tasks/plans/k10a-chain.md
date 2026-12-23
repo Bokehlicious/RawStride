@@ -114,7 +114,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      again when the rules have changed.
    - The catalog off, damaged or held by another window: no section, as the Catalog section.
 
-   **4b. The numbers** (`rawstride`: the worker, the library's rows, the signal). The measured times are
+   **4b. The numbers** (T673; `rawstride`: the worker, the library's rows, the signal). The measured times are
    accepted (owner, 2026-12-23, K-Q213); no task makes the count faster first. The user notices: each
    row of 4a has its number of images. A collection that cannot be opened has none.
    - The numbers are counted one collection at a time, behind every request of an open tab, so
@@ -157,6 +157,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
    - Two more cases where the number and an open tab differ until F5 or a new search (K-Q215): an
      image found again is in the number but not in the tab, and an export whose link an update has
      just found is not in the number but still in the tab. The tabs follow as they do today.
+   - Counted only while the numbers are seen (K-Q216, the owner, 2026-12-23).
 5. **The window: New, Edit and Remove** (`rawstride`: the window, the menus, the texts, the
    glossary). The user notices: the plus sign on the section's heading opens the window (K-Q180);
    Edit… and Remove… in a collection's right-click menu (K-Q181, K-Q185).
