@@ -7,7 +7,9 @@ hand check. Written by the reviewer, 2026-12-23, the last task's lines first.
 **The split in two approved by the owner, 2026-12-23,** with L6-Q13. The owner works from the phone
 for some days, so for this chain also (owner, 2026-12-23): each task is done by an agent of its own;
 the work is committed and pushed to a branch of its own before `check.ps1`, which runs on GitHub on
-that branch; `feature/gui-workspace` is not moved before the owner says so.
+that branch; `feature/gui-workspace` is not moved before the owner says so. While working on Linux,
+`rawstride-map` may be tested and linted on its own (`-p`), an exception from `AGENTS.md` §5 for this
+chain only.
 
 No chain review: both tasks are plain calculation in one crate. No threads, nothing running while the
 user works, and no file written (`reviewing.md` §7 point 2).

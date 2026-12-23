@@ -1,4 +1,4 @@
-# T675. L6: reading a GPX file — Blocked
+# T675. L6: reading a GPX file — Open
 
 - **Why:** ADR 0028 §2.4 and §4.16 (L6-Q1, L6-Q3–L6-Q6, L6-Q10–L6-Q12). The first of L6's two tasks; the
   matching comes next and builds on what this one returns.
@@ -53,8 +53,10 @@
 - **Not in this task:** matching; the interface and its texts; remembering a file (L-Q16); making
   `THIRD-PARTY-NOTICES.txt`, which is done at a release.
 - **Rules:** `AGENTS.md` §3, §5 and §7. No existing test is changed. The work is done on Linux, where
-  `check.ps1` does not run; the reviewer runs it on GitHub. What may be run while working waits for the
-  owner (the log).
+  `check.ps1` does not run; the reviewer runs it on GitHub. While working, run
+  `cargo fmt --all --check`, `cargo test -p rawstride-map` and
+  `cargo clippy -p rawstride-map --all-targets`: an exception from `AGENTS.md` §5 for this chain only
+  (owner, 2026-12-23), since the whole workspace does not build on Linux.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` and `git status` show only files named
   above and this task's file.
 
@@ -64,3 +66,4 @@
 |---|---|---|
 | 2026-12-23 | Blocked | Added, task 1 of [`plans/l6-chain.md`](plans/l6-chain.md). Waits for its cold read |
 | 2026-12-23 | Blocked | Cold read (a fresh agent, which also read `quick-xml`'s source): it can be done with the named files and `docs/architecture.md`, now named. Written in: the damage `quick-xml` does not report, values in pieces, other namespaces, repeated values, and nesting past 65,535 levels. Waits for the owner: whether `rawstride-map` may be tested and linted on its own on Linux, which `AGENTS.md` §5 forbids (`cargo test -p`, `cargo clippy -p`) |
+| 2026-12-23 | Open | The owner decided: `rawstride-map` may be tested and linted on its own on Linux, for this chain only. Written into Rules |
