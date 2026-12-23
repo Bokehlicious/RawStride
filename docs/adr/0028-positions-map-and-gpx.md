@@ -755,7 +755,7 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q27 | The write button while the images are read | "Write Images" without a number, and greyed, until every chosen image has been read, so that an early click never writes only some of them. The cost: the user waits for the reading |
 | L7-Q28 | Which zone an empty field means | The label says it: "Time zone for the 12 images without one (empty: this computer's)" |
 | L7-Q29 | The texts and order of the counts | "{n} images get a position."; "{n} of them have a position that is replaced."; "{n} images were taken in the hour of a clock change: check them on the map."; the images skipped and those that already have a position; "… are outside the track."; "… are in too long a gap in the track."; "… have no capture time."; "… have a time zone that cannot be used." A line only when it is not 0. The write button stands before Cancel, as Apply in Adjust Capture Time… |
-| L7-Q30 | Where the track is shown | On a map in the window, as a preview, not in the tab's map. It zooms to the track when it opens, and shows only the track and the matched images, not the other pins. Its heading is not decided: the owner was not sure of "Preview: nothing is written yet" |
+| L7-Q30 | Where the track is shown | On a map in the window, as a preview, not in the tab's map. It zooms to the track when it opens, and shows only the track and the matched images, not the other pins. It has no heading |
 
 L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's, L7-Q23–L7-Q26 from T680's, L7-Q27–L7-Q29 from T681's, L7-Q30 from the owner's question about the map (owner,
 2026-12-23).
