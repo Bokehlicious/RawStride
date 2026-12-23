@@ -72,7 +72,8 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      slowest number; All Photos 1.4 s and 2.3 s. About 0.13 s per collection is every export link
      being looked up before it is known whether its original is in the collection (T670's log).
    - **Made faster afterwards (T690, done; asked for by the owner, 2026-12-23):** on a cloud computer the
-     number of every image took 32 % less time and that of a few images 78 % less. K-Q213's limits are
+     number of every image took 32 % less time and that of a few images 78 % less, with every export in
+     its original's own folder; exports in subfolders gain less. K-Q213's limits are
      not measured again: `smart_collection_numbers_on_500000` is run on the owner's computer when it is
      at hand, and K-Q213 is changed only after that.
 3. **The collections and their file** (T671, done; `rawstride`, plain Rust, a module of its own). The user notices
