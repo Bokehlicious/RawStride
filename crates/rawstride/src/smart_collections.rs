@@ -44,7 +44,7 @@ pub enum CollectionError {
     Closed,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CollectionId(u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]

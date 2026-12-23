@@ -15,6 +15,7 @@ use crate::filter_values::ImagePosition;
 use crate::library::{display_name, list_names};
 use crate::meta_filter::{Condition, Field, Row};
 use crate::settings::ExternalProgram;
+use crate::smart_collections::CollectionId;
 use crate::sort::SortKey;
 use crate::tab_files::{CatalogEntry, CatalogFolder, TabFiles};
 use crate::{FileList, Tab};
@@ -38,6 +39,12 @@ pub enum CatalogKind {
     LastImport,
     Missing,
     Unreadable,
+    /// A smart collection, known by its id; the name and the rules are as last read.
+    Collection {
+        id: CollectionId,
+        name: String,
+        rules: RuleSet,
+    },
 }
 
 impl CatalogKind {
@@ -61,6 +68,7 @@ impl CatalogKind {
             Self::LastImport => Scope::LastImport,
             Self::Missing => Scope::Missing,
             Self::Unreadable => Scope::Unreadable,
+            Self::Collection { rules, .. } => Scope::Smart(rules),
         }
     }
 }
@@ -226,6 +234,38 @@ impl Tab {
 }
 
 impl CatalogSearch {
+    pub fn collection(&self) -> Option<CollectionId> {
+        match &self.kind {
+            CatalogKind::Collection { id, .. } => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Takes the name and the rules of `read`, this tab's collection as it now is. Returns
+    /// whether the rules are others.
+    pub fn take_collection(&mut self, read: &CatalogKind) -> bool {
+        let (
+            CatalogKind::Collection { id, name, rules },
+            CatalogKind::Collection {
+                id: read_id,
+                name: read_name,
+                rules: read_rules,
+            },
+        ) = (&mut self.kind, read)
+        else {
+            return false;
+        };
+        if id != read_id {
+            return false;
+        }
+        name.clone_from(read_name);
+        let others = rules != read_rules;
+        if others {
+            rules.clone_from(read_rules);
+        }
+        others
+    }
+
     /// Discards the oldest details that neither the view nor a write needs; an image written in
     /// this tab is kept.
     pub fn trim_details(&mut self, keep: impl Fn(&Path) -> bool) -> HashSet<PathBuf> {

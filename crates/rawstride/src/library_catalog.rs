@@ -1,4 +1,5 @@
-//! Rows and actions for the catalog section of the library.
+//! Rows and actions for the catalog section of the library, and the rows of the Collections
+//! section below it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
@@ -11,7 +12,9 @@ use crate::catalog_volumes::{RootState, folder_on_letter, lies_under, moved_path
 use crate::library::{Drive, DriveKind, folder_key};
 use crate::library_text::{
     CatalogRowText, catalog_folder_row_text, catalog_library_disk_name, catalog_row_text,
+    collection_row_text,
 };
+use crate::smart_collections::{CollectionId, SmartCollection};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CatalogRowId {
@@ -48,6 +51,42 @@ pub struct CatalogRow {
     catalog_folder: Option<String>,
     pub not_connected_disk: bool,
     children: Vec<CatalogRow>,
+}
+
+/// A smart collection's row (ADR 0030 K-Q179).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CollectionRow {
+    pub id: CollectionId,
+    pub text: String,
+    /// The tab a click opens; `None` for a collection whose rules are not known.
+    pub kind: Option<CatalogKind>,
+}
+
+impl CollectionRow {
+    pub fn selected(&self, kind: Option<&CatalogKind>) -> bool {
+        matches!(kind, Some(CatalogKind::Collection { id, .. }) if *id == self.id)
+    }
+}
+
+/// The rows in the order of the library's folder names; equal names by their identity.
+pub fn collection_rows(collections: &[SmartCollection]) -> Vec<CollectionRow> {
+    let mut collections: Vec<_> = collections.iter().collect();
+    collections.sort_by_cached_key(|collection| {
+        let name = collection.name();
+        (name.to_lowercase(), name.to_owned(), collection.id())
+    });
+    collections
+        .into_iter()
+        .map(|collection| CollectionRow {
+            id: collection.id(),
+            text: collection_row_text(collection.name(), collection.rules().is_some()),
+            kind: collection.rules().map(|rules| CatalogKind::Collection {
+                id: collection.id(),
+                name: collection.name().to_owned(),
+                rules: rules.clone(),
+            }),
+        })
+        .collect()
 }
 
 impl CatalogRowId {

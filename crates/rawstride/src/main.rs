@@ -38,10 +38,11 @@ use rawstride::library::{
     Drive, FolderList, Library, TreeRowKind, folder_key, read_drives, suppress_no_disk_dialogs,
 };
 use rawstride::library_catalog::{
-    CatalogRow, CatalogRowAction, CatalogRowId, LibraryCatalog, known_missing_folder,
+    CatalogRow, CatalogRowAction, CatalogRowId, CollectionRow, LibraryCatalog, collection_rows,
+    known_missing_folder,
 };
 use rawstride::library_text::{
-    LibraryText, catalog_opening_hover, library_text, refresh_hover_text,
+    LibraryText, catalog_opening_hover, collections_error_text, library_text, refresh_hover_text,
 };
 use rawstride::map_draw::{
     MapBackground, PinSelection, StreetMap, TileTextures, hit_pin, location_map_height,
@@ -78,9 +79,9 @@ use rawstride::{
     metadata_steps, more_lines, no_export_text, no_match_text, notice_text, other_values,
     panel_text, parse_args, position_text, preview_line, preview_summary,
     primary_monitor_profile_path, progress_text, property_label, request_cell,
-    save_settings_with_library, settings_path, star_condition_text, star_filter_text, star_glyphs,
-    status_line, status_text, step_allowed, step_thumbnail_size, take_wheel_steps, visible_range,
-    wheel_factor, window_title,
+    save_settings_with_library, settings_path, smart_collections_path, star_condition_text,
+    star_filter_text, star_glyphs, status_line, status_text, step_allowed, step_thumbnail_size,
+    take_wheel_steps, visible_range, wheel_factor, window_title,
 };
 use rawstride::{
     AddOutcome, CatalogDraft, CatalogIndex, CatalogPlace, CatalogReadGroups, CatalogShell,
@@ -148,7 +149,7 @@ use rawstride::{
     catalog_missing_hits_text, catalog_offline_listed_text, catalog_search_error_text,
     catalog_search_failed_text, catalog_search_hint_text, catalog_search_no_hits_text,
     catalog_search_not_connected_text, catalog_search_off_text, catalog_search_updating_text,
-    catalog_searching_text, month_capture_row, sort_by,
+    catalog_searching_text, collection_no_match_text, month_capture_row, sort_by,
 };
 use rawstride::{ClippingText, clipping_state_text, clipping_text};
 use rawstride::{
@@ -156,6 +157,7 @@ use rawstride::{
     errors_heading_text, import_done_text, import_route_text, importing_text, pending_write_text,
     pending_writes, tasks_text,
 };
+use rawstride::{CollectionId, SmartCollections};
 use rawstride::{
     Compare, Layout, compare_side_text, follow, offline_side_text, open_indexes, sides,
 };
@@ -841,7 +843,8 @@ fn with_month_row(rows: &[Row], month_row: Row) -> Vec<Row> {
     kept
 }
 
-/// Whether `tab` is a catalog tab of `kind`; a folder's tab by its place, whatever its name.
+/// Whether `tab` is a catalog tab of `kind`; a folder's tab by its place, whatever its name, and a
+/// collection's by its identity, whatever its name and rules.
 fn is_catalog_kind(tab: &Tab, kind: &CatalogKind) -> bool {
     tab.catalog
         .as_ref()
@@ -856,6 +859,9 @@ fn is_catalog_kind(tab: &Tab, kind: &CatalogKind) -> bool {
                     ..
                 },
             ) => volume_key == clicked_volume && folder == clicked_folder,
+            (CatalogKind::Collection { id, .. }, CatalogKind::Collection { id: clicked, .. }) => {
+                id == clicked
+            }
             _ => search.kind == *kind,
         })
 }
@@ -3394,6 +3400,26 @@ thread_local! {
     static GRID_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
+/// The smart collections as read when this window got the catalog, and their rows.
+struct ReadCollections {
+    list: SmartCollections,
+    rows: Vec<CollectionRow>,
+}
+
+/// What the library's Collections section shows; `None` while the catalog is not open here.
+fn shown_collections<'a>(
+    state: &CatalogState,
+    collections: Option<&'a Result<ReadCollections, String>>,
+) -> Option<Result<&'a [CollectionRow], &'a str>> {
+    if state != &CatalogState::Open {
+        return None;
+    }
+    Some(match collections? {
+        Ok(read) => Ok(&read.rows),
+        Err(text) => Err(text),
+    })
+}
+
 struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
@@ -3406,6 +3432,14 @@ struct Loupe {
     scroll_to_catalog: Option<CatalogRowId>,
     library_catalog_number: u64,
     library_catalog_rows: Option<Result<Vec<CatalogRow>, CatalogError>>,
+    /// The file of smart collections. Only the program's start asks for the user's own.
+    collections_path: Option<PathBuf>,
+    /// The collections while the catalog is open here (ADR 0030 K-Q26), or the text that says why
+    /// their file could not be read (K-Q208).
+    collections: Option<Result<ReadCollections, String>>,
+    /// The collections were read again and their open tabs have not taken it yet
+    /// (`follow_collections`).
+    collections_follow_due: bool,
     catalog_query_dirty: HashSet<u64>,
     catalog_query_queue: VecDeque<(QueryRequest, SortOrder)>,
     /// The query on the worker: its tab, number, order and whether it is a follow query (T609).
@@ -5327,21 +5361,27 @@ impl Loupe {
             catalog_text(CatalogText::StartNewQuestion),
             CatalogText::StartNewConfirm,
         ) {
-            let seconds = unix_now()
-                .and_then(|seconds| i64::try_from(seconds).ok())
-                .unwrap_or(0);
-            let date = local_date_text(seconds, local_offset_seconds(seconds));
-            self.catalog_places = None;
-            self.catalog_value_lists.clear();
-            self.clear_stored_thumbnails();
-            let result = self.catalog.start_new(&date);
-            if self.catalog.state() == &CatalogState::Open {
-                self.catalog_opened();
-            }
-            self.load_catalog_draft(enabled);
-            self.refresh_catalog_page();
-            self.settings_catalog_recovery = Some(catalog_start_new_result_text(result.as_deref()));
+            self.start_new_catalog_confirmed(enabled);
         }
+    }
+
+    /// Start a New Catalog… after its question was answered; `enabled` is the page's check box.
+    fn start_new_catalog_confirmed(&mut self, enabled: bool) {
+        let seconds = unix_now()
+            .and_then(|seconds| i64::try_from(seconds).ok())
+            .unwrap_or(0);
+        let date = local_date_text(seconds, local_offset_seconds(seconds));
+        self.catalog_places = None;
+        self.catalog_value_lists.clear();
+        self.clear_stored_thumbnails();
+        self.close_collections();
+        let result = self.catalog.start_new(&date);
+        if self.catalog.state() == &CatalogState::Open {
+            self.catalog_opened();
+        }
+        self.load_catalog_draft(enabled);
+        self.refresh_catalog_page();
+        self.settings_catalog_recovery = Some(catalog_start_new_result_text(result.as_deref()));
     }
 
     fn save_catalog_page(&mut self, draft: CatalogDraft, stored: &[RootRow], was_enabled: bool) {
@@ -5417,6 +5457,7 @@ impl Loupe {
             self.clear_catalog_import_number();
             self.catalog_index.stop();
             self.clear_stored_thumbnails();
+            self.close_collections();
             for error in self.catalog.turn_off() {
                 self.tasks
                     .add_error(&catalog_write_error_text(&error), ClockTime::now());
@@ -6401,6 +6442,10 @@ impl Loupe {
 
     fn poll_catalog(&mut self) {
         let mut writes = self.catalog.poll_with_reports();
+        if self.catalog.state() != &CatalogState::Open {
+            // Its writer has ended by itself.
+            self.close_collections();
+        }
         for error in writes.thumbnail_errors {
             if let Some(notice) = self.catalog_index.thumbnail_failed(error) {
                 self.add_catalog_index_notice(notice);
@@ -6848,6 +6893,9 @@ impl Loupe {
                 }
                 if let Some(search) = self.tabs.active_mut().and_then(|tab| tab.catalog.as_mut())
                     && search.kind != kind
+                    // A collection's tab takes new rules in `follow_collections` alone, which
+                    // empties the old rules' images and waits while answers are held.
+                    && search.collection().is_none()
                 {
                     search.kind = kind;
                 }
@@ -7116,6 +7164,139 @@ impl Loupe {
                 &mut self.catalog_query_dirty,
             );
         }
+        self.read_collections();
+    }
+
+    /// Reads the file of smart collections, each time this window gets the catalog; only the
+    /// window that has it does (ADR 0030 K-Q26).
+    fn read_collections(&mut self) {
+        self.close_collections();
+        self.collections = Some(
+            SmartCollections::open(self.collections_path.clone())
+                .map(|list| ReadCollections {
+                    rows: collection_rows(list.collections()),
+                    list,
+                })
+                .map_err(|error| collections_error_text(self.collections_path.as_deref(), &error)),
+        );
+        self.collections_follow_due = true;
+        self.follow_collections();
+    }
+
+    /// Before this window lets go of the catalog, or as soon as it learns that it is lost.
+    fn close_collections(&mut self) {
+        if let Some(Ok(mut read)) = self.collections.take() {
+            read.list.close();
+        }
+        self.collections_follow_due = false;
+    }
+
+    /// Gives the collections' open tabs, in both sets, their names and rules as last read; the tab
+    /// of a collection that is gone or cannot be opened is closed (ADR 0030 K-Q210). It waits
+    /// while answers are held or a compare is open, and the tabs stay as they were until then.
+    fn follow_collections(&mut self) {
+        if !self.collections_follow_due || self.catalog_follow_held() {
+            return;
+        }
+        self.collections_follow_due = false;
+        let Some(read) = &self.collections else {
+            return;
+        };
+        let kinds: HashMap<CollectionId, CatalogKind> = read
+            .iter()
+            .flat_map(|read| &read.rows)
+            .filter_map(|row| Some((row.id, row.kind.clone()?)))
+            .collect();
+        let stays = self.tabs.tabs_all().all(|tab| {
+            tab.catalog.as_ref().is_none_or(|search| {
+                search
+                    .collection()
+                    .is_none_or(|id| kinds.get(&id) == Some(&search.kind))
+            })
+        });
+        if stays {
+            return;
+        }
+        // Text typed in the search box and not applied yet is dropped when a tab closes.
+        self.sync_search_edit();
+        if self.search_edited_at.is_some() {
+            self.apply_search_edit();
+        }
+
+        let (active_closed, closed) = self.tabs.close_catalog_tabs(|search| {
+            search
+                .collection()
+                .is_some_and(|id| !kinds.contains_key(&id))
+        });
+        for id in &closed {
+            self.catalog_query_deferred.remove(id);
+            self.catalog_follow_deferred.remove(id);
+        }
+        let mut emptied = Vec::new();
+        for tab in self.tabs.tabs_all_mut() {
+            let Some(search) = &mut tab.catalog else {
+                continue;
+            };
+            let Some(kind) = search.collection().and_then(|id| kinds.get(&id)) else {
+                continue;
+            };
+            if search.take_collection(kind) {
+                // An answer to the old rules no longer matches the tab's request.
+                Self::queue_catalog_query(
+                    search,
+                    &mut self.catalog_query_deferred,
+                    &mut self.catalog_query_dirty,
+                );
+                self.catalog_follow_deferred.remove(&search.id);
+                emptied.push(search.id);
+                tab.map.view = None;
+            }
+        }
+        let order = self.settings.shell.sort;
+        for &id in &emptied {
+            // An empty list always has room.
+            let _ = self.tabs.set_catalog_files_by_id(
+                id,
+                order,
+                rawstride::CatalogFiles::default(),
+                (0, 0),
+            );
+        }
+
+        if active_closed {
+            // It has nothing unsaved: that would have held this back.
+            if self.metadata_window.is_some() {
+                self.close_metadata_window();
+            }
+            self.load_library_mode_tab();
+        } else {
+            if let Some(window) = &mut self.filter_window
+                && !closed.is_empty()
+                && self.tabs.active().is_some_and(|tab| {
+                    tab.folder == window.folder
+                        && tab.catalog.as_ref().map(|search| search.id) == window.id
+                })
+            {
+                // Its tab moved when one before it closed; what it holds is kept.
+                window.index = self.tabs.active_index();
+            }
+            if self
+                .tabs
+                .active_catalog_id()
+                .is_some_and(|id| emptied.contains(&id))
+            {
+                let message = self.message.take();
+                if self.load_tab(false) {
+                    self.message = message;
+                }
+                self.loupe_follows_visible();
+                self.follow_catalog_metadata_window(false);
+            }
+        }
+        if !closed.is_empty() {
+            self.prune_metadata_to_open_tabs();
+        }
+        self.sync_search_edit();
     }
 
     fn clear_stored_thumbnails(&mut self) {
@@ -7419,7 +7600,8 @@ impl Loupe {
             && self.compare.is_none()
             && !self.catalog_answer_held();
         let follow = !self.catalog_follow_deferred.is_empty() && !self.catalog_follow_held();
-        if query || follow {
+        let collections = self.collections_follow_due && !self.catalog_follow_held();
+        if query || follow || collections {
             ctx.request_repaint();
         }
     }
@@ -8036,6 +8218,8 @@ impl Loupe {
     }
 
     fn poll_catalog_queries(&mut self) {
+        // Before a held answer is applied: it can be to a collection's old rules.
+        self.follow_collections();
         // A held answer stays while its tab is open in either set (K-Q125).
         let tabs = &self.tabs;
         self.catalog_query_deferred.retain(|id, _| {
@@ -9299,7 +9483,9 @@ impl Loupe {
                 command.total,
             ));
         }
-        if search.request != search.answered {
+        if search.request != search.answered
+            && !parts.iter().any(|part| part == catalog_searching_text())
+        {
             parts.push(catalog_searching_text().to_owned());
         }
         let offline = tab.files.offline_count();
@@ -13123,6 +13309,18 @@ impl Loupe {
                         && !tab.filter.is_active()
                     {
                         catalog_search_hint_text().to_owned()
+                    } else if search.collection().is_some()
+                        && !tab.meta_filter.is_active()
+                        && !tab.filter.is_active()
+                    {
+                        if self.catalog.state() != &CatalogState::Open {
+                            // Answered without a search (`drop_answer_without_catalog`).
+                            self.catalog_unavailable_text()
+                        } else if search.request != search.answered {
+                            catalog_searching_text().to_owned()
+                        } else {
+                            collection_no_match_text().to_owned()
+                        }
                     } else {
                         catalog_search_no_hits_text().to_owned()
                     }
@@ -22323,6 +22521,7 @@ impl Loupe {
                 let shell = &mut self.settings.shell;
                 let state = match section {
                     LibrarySection::Catalog => &mut shell.library_catalog,
+                    LibrarySection::Collections => &mut shell.library_collections,
                     LibrarySection::Folders => &mut shell.library_folders,
                     LibrarySection::Favourites => &mut shell.library_favourites,
                     LibrarySection::Recent => &mut shell.library_recent,
@@ -22392,6 +22591,7 @@ impl Loupe {
                     mode: self.tabs.mode(),
                     switch_held: self.library_mode_held() || self.dialog_open(),
                     rows: self.library_catalog_rows.as_ref(),
+                    collections: shown_collections(self.catalog.state(), self.collections.as_ref()),
                     expansion: &self.library_catalog,
                     scroll_to: self.scroll_to_catalog.as_ref(),
                     active_kind: active_kind.as_ref(),
@@ -27935,6 +28135,7 @@ fn column_note(ui: &mut egui::Ui, text: &str) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LibrarySection {
     Catalog,
+    Collections,
     Folders,
     Favourites,
     Recent,
@@ -28000,6 +28201,7 @@ const LIST_HEIGHT_SHARE: f32 = 0.2;
 #[derive(Clone, Copy, Debug, Hash)]
 enum BandSection {
     Catalog,
+    Collections,
     Folders,
     Favourites,
     Recent,
@@ -28031,7 +28233,8 @@ fn band_menu(section: BandSection) -> &'static [BandItem] {
         BandSection::Catalog => &[BandItem::RefreshCatalog],
         BandSection::Folders => &[BandItem::Refresh],
         BandSection::Recent => &[BandItem::ClearRecent],
-        BandSection::Favourites
+        BandSection::Collections
+        | BandSection::Favourites
         | BandSection::Tasks
         | BandSection::InspectorInfo
         | BandSection::InspectorEdits
@@ -28617,13 +28820,16 @@ struct CatalogLibraryView<'a> {
     mode: LibraryMode,
     switch_held: bool,
     rows: Option<&'a Result<Vec<CatalogRow>, CatalogError>>,
+    /// The Collections section's rows, or why they could not be read; no section without either.
+    collections: Option<Result<&'a [CollectionRow], &'a str>>,
     expansion: &'a LibraryCatalog,
     scroll_to: Option<&'a CatalogRowId>,
     active_kind: Option<&'a CatalogKind>,
     active_folder: Option<&'a str>,
 }
 
-/// The library's Catalog, Folders, Favourites and Recent sections, each collapsible and in its
+/// The library's Catalog, Collections, Folders, Favourites and Recent sections, each
+/// collapsible and in its
 /// own scroll area when long. The active tab is highlighted in the catalog and folder trees.
 /// `refresh_hover` is the Refresh item's hover text with the key map's key (T280). Every text
 /// comes from `library_text.rs`; names and paths are data.
@@ -28649,6 +28855,12 @@ fn draw_library(
             shell.library_catalog,
         ),
         (
+            BandSection::Collections,
+            LibrarySection::Collections,
+            LibraryText::Collections,
+            shell.library_collections,
+        ),
+        (
             BandSection::Folders,
             LibrarySection::Folders,
             LibraryText::Folders,
@@ -28668,7 +28880,13 @@ fn draw_library(
         ),
     ];
     for (band, section, title, state) in sections {
-        if (section == LibrarySection::Catalog) != (catalog.mode == LibraryMode::Catalog) {
+        let in_catalog = matches!(
+            section,
+            LibrarySection::Catalog | LibrarySection::Collections
+        );
+        if in_catalog != (catalog.mode == LibraryMode::Catalog)
+            || (section == LibrarySection::Collections && catalog.collections.is_none())
+        {
             continue;
         }
         let result = draw_library_band(
@@ -28706,6 +28924,26 @@ fn draw_library(
                     .auto_shrink([false, true]),
                 |ui, pointer| draw_catalog_rows(ui, &catalog, &colours, actions, pointer),
             ),
+            LibrarySection::Collections => match catalog.collections {
+                None => false,
+                Some(Err(text)) => {
+                    column_note(ui, text);
+                    false
+                }
+                Some(Ok([])) => {
+                    column_note(ui, library_text(LibraryText::NoCollections));
+                    false
+                }
+                Some(Ok(rows)) => pointer.show(
+                    ui,
+                    section,
+                    egui::ScrollArea::both()
+                        .id_salt("library-collections")
+                        .max_height(height * LIST_HEIGHT_SHARE)
+                        .auto_shrink([false, true]),
+                    |ui, _| draw_collection_rows(ui, rows, catalog.active_kind, &colours, actions),
+                ),
+            },
             LibrarySection::Folders => pointer.show(
                 ui,
                 section,
@@ -28980,6 +29218,86 @@ fn draw_catalog_rows(
                     ui.close();
                 }
             });
+        }
+    }
+    has_focus
+}
+
+/// The rows of the Collections section (ADR 0030 K-Q179), as `draw_catalog_rows` draws the
+/// catalog's, without triangle and icon. A collection that cannot be opened has a weak row that
+/// opens nothing.
+fn draw_collection_rows(
+    ui: &mut egui::Ui,
+    rows: &[CollectionRow],
+    active_kind: Option<&CatalogKind>,
+    colours: &Palette,
+    actions: &mut Vec<LibraryAction>,
+) -> bool {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let height = ui.spacing().interact_size.y;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let (_, name_x) = tree_row_layout(0, TREE_INDENT, ui.spacing().icon_width);
+    let mut width = ui.available_width();
+    let row_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+    // The names stand under those of the catalog's rows without an icon.
+    let text_x = icon_and_name_x(name_x, row_rect).1;
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let galley = ui.painter().layout_no_wrap(
+                row.text.clone(),
+                font.clone(),
+                egui::Color32::PLACEHOLDER,
+            );
+            width = tree_row_width(width, text_x + galley.size().x);
+            (row, galley)
+        })
+        .collect();
+
+    let mut has_focus = false;
+    for (row, galley) in rows {
+        let (_, rect) = ui.allocate_space(egui::vec2(width, height));
+        let id = ui.make_persistent_id(("library-collections", row.id));
+        // As a favourite that is not found: a hover text and no action.
+        let sense = if row.kind.is_some() {
+            egui::Sense::click()
+        } else {
+            egui::Sense::CLICK
+        };
+        let response = ui.interact(rect, id, sense);
+        let selected = row.selected(active_kind);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::TreeItem,
+                ui.is_enabled() && row.kind.is_some(),
+                selected,
+                &row.text,
+            )
+        });
+        paint_folder_row(
+            ui,
+            rect,
+            selected,
+            row.kind.is_some() && response.hovered(),
+            colours,
+        );
+        let colour = if selected {
+            colours.selection_text
+        } else if row.kind.is_some() {
+            colours.text
+        } else {
+            colours.weak_text
+        };
+        let text_y = rect.center().y - galley.size().y / 2.0;
+        ui.painter()
+            .galley(egui::pos2(rect.left() + text_x, text_y), galley, colour);
+        has_focus |= library_focus_outline(ui, &response, colours, selected);
+        if let Some(kind) = &row.kind {
+            if response.clicked() {
+                actions.push(LibraryAction::OpenCatalog(kind.clone()));
+            }
+        } else {
+            response.on_hover_text(library_text(LibraryText::CollectionUnavailable));
         }
     }
     has_focus
@@ -30763,6 +31081,7 @@ impl eframe::App for Loupe {
     /// Waits up to 5 s for rating writes and the editor's write still on their way to disk, then
     /// lists the ones that were not saved (ADR 0013 Q6, R4, T105).
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close_collections();
         let unsaved = metadata::finish_pending_writes(
             &mut self.metadata,
             &mut self.metadata_worker,
@@ -31126,6 +31445,7 @@ fn run(options: Options) -> Result<(), String> {
             field_values_path,
             template_folder: raw_stride_folder(),
             catalog_path: rawstride_catalog::default_path(),
+            collections_path: smart_collections_path(),
         },
     )?;
     // The window as it was left (ADR 0017 §2.5, T109): maximized unless a normal size on a
@@ -31195,6 +31515,7 @@ struct LoupeStartup {
     field_values_path: Option<PathBuf>,
     template_folder: Option<PathBuf>,
     catalog_path: Option<PathBuf>,
+    collections_path: Option<PathBuf>,
 }
 
 /// Starts the workers and returns the UI state once its egui context is available.
@@ -31214,6 +31535,7 @@ fn prepare_loupe(
         field_values_path,
         template_folder,
         catalog_path,
+        collections_path,
     } = startup;
     let indicator_after = config.indicator_after;
     // One backend for the view core and the inspector's histogram reader (U7c-Q2, T144).
@@ -31309,6 +31631,9 @@ fn prepare_loupe(
             scroll_to_catalog: None,
             library_catalog_number: 0,
             library_catalog_rows: None,
+            collections_path,
+            collections: None,
+            collections_follow_due: false,
             catalog_query_dirty: HashSet::new(),
             catalog_query_queue: VecDeque::new(),
             catalog_query_running: None,
@@ -37038,6 +37363,7 @@ mod tests {
                     field_values_path: None,
                     template_folder: None,
                     catalog_path: None,
+                    collections_path: Some(folder.join("smart-collections.json")),
                 },
             )
             .unwrap();
@@ -47521,6 +47847,10 @@ mod tests {
                                     switch_held: self.loupe.library_mode_held()
                                         || self.loupe.dialog_open(),
                                     rows: self.loupe.library_catalog_rows.as_ref(),
+                                    collections: crate::shown_collections(
+                                        self.loupe.catalog.state(),
+                                        self.loupe.collections.as_ref(),
+                                    ),
                                     expansion: &self.loupe.library_catalog,
                                     scroll_to: self.loupe.scroll_to_catalog.as_ref(),
                                     active_kind: active_kind.as_ref(),
@@ -49529,6 +49859,7 @@ mod tests {
                         field_values_path: None,
                         template_folder: None,
                         catalog_path: Some(dir.join("catalog.sqlite")),
+                        collections_path: Some(dir.join("smart-collections.json")),
                     },
                 )
                 .unwrap()(ctx)
@@ -50690,6 +51021,7 @@ mod tests {
                             field_values_path: None,
                             template_folder: None,
                             catalog_path: Some(catalog_path),
+                            collections_path: Some(dir.0.join("smart-collections.json")),
                         },
                     )
                     .unwrap();
@@ -66798,6 +67130,1240 @@ mod tests {
                                     "What the map adds to the working set: {added} bytes ({:.1} MB)",
                                     added as f64 / (1024.0 * 1024.0)
                                 );
+                            }
+                        }
+                    }
+
+                    /// T672: the library's Collections section and its tabs (ADR 0030 §5.10).
+                    mod collections {
+                        use super::super::super::{
+                            library_row_text, pointer_event, visible_menu_label,
+                        };
+                        use super::*;
+                        use crate::{
+                            CatalogValueList, EditorText, FilterMenuChoice, LibraryMode,
+                            LibraryText, MoveRun, band_title, catalog_searching_text,
+                            collection_no_match_text, editor_text, library_text, palette,
+                        };
+                        use rawstride::{
+                            CatalogQueries, SmartCollections, catalog_search_no_hits_text,
+                        };
+                        use rawstride_core::rating_filter::{StarCondition, StarFilter};
+                        use rawstride_core::smart_collection::{Match, Rule, RuleSet};
+                        use std::sync::Arc;
+                        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+                        /// How the catalog is opened again after it was lost.
+                        #[derive(Clone, Copy, Debug, PartialEq)]
+                        enum Again {
+                            Settings,
+                            StartNew,
+                        }
+
+                        const EACH_WAY: [Again; 2] = [Again::Settings, Again::StartNew];
+
+                        /// Images with one of these numbers of stars, in `mode`.
+                        fn stars(mode: Match, counts: &[u8]) -> RuleSet {
+                            let rules = counts
+                                .iter()
+                                .map(|&count| {
+                                    Rule::Rating(StarFilter::Stars(count), StarCondition::Exactly)
+                                })
+                                .collect();
+                            RuleSet::new(mode, rules).unwrap()
+                        }
+
+                        fn any(counts: &[u8]) -> RuleSet {
+                            stars(Match::Any, counts)
+                        }
+
+                        /// Every place a text is drawn at, from the top.
+                        fn rows_of(
+                            shapes: &[egui::epaint::ClippedShape],
+                            label: &str,
+                        ) -> Vec<egui::Pos2> {
+                            let mut places: Vec<_> = shapes
+                                .iter()
+                                .filter_map(|shape| {
+                                    visible_menu_label(std::slice::from_ref(shape), label)
+                                })
+                                .collect();
+                            places.sort_by(|a, b| a.y.total_cmp(&b.y));
+                            places
+                        }
+
+                        impl SearchWindow {
+                            /// alder has 1 star and the keyword Hawk, birch 3 and Owl, cedar 5 and both; the file
+                            /// of collections holds `collections`, and the catalog was opened after it was made.
+                            fn with_collections(
+                                name: &str,
+                                collections: &[(&str, RuleSet)],
+                            ) -> Option<Self> {
+                                let search = Self::new(name)?;
+                                Some(search.fill_collections(collections))
+                            }
+
+                            fn fill_collections(mut self, collections: &[(&str, RuleSet)]) -> Self {
+                                // Not in the catalog, so an index run would add it.
+                                std::fs::remove_file(
+                                    self.window.dir.0.join("Photos").join("image.jpg"),
+                                )
+                                .unwrap();
+                                self.window.loupe.catalog_follow_interval = Duration::ZERO;
+                                let changes = self.starred_images();
+                                self.write_changes(changes);
+                                if !collections.is_empty() {
+                                    self.edit_collections(|list| {
+                                        for (name, rules) in collections {
+                                            list.add(name, rules.clone()).unwrap();
+                                        }
+                                    });
+                                }
+                                // As the program's start opens it: no index run, whose threads read the catalog too.
+                                self.lose_catalog();
+                                let loupe = &mut self.window.loupe;
+                                loupe.catalog.turn_on();
+                                assert_eq!(loupe.catalog.state(), &CatalogState::Open);
+                                loupe.catalog_opened();
+                                self
+                            }
+
+                            fn starred_images(&self) -> Vec<Change> {
+                                [
+                                    (1, vec!["Hawk"]),
+                                    (3, vec!["Owl"]),
+                                    (5, vec!["Hawk", "Owl"]),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, (stars, keywords))| {
+                                    let mut record = self.record(index);
+                                    record.stars = Some(stars);
+                                    record.keywords =
+                                        keywords.into_iter().map(str::to_owned).collect();
+                                    Change::Upsert(record)
+                                })
+                                .collect()
+                            }
+
+                            fn collections_file(&self) -> PathBuf {
+                                self.window.dir.0.join("smart-collections.json")
+                            }
+
+                            /// Changes the file as another program does: the window does not know of it.
+                            fn edit_collections(&self, change: impl FnOnce(&mut SmartCollections)) {
+                                let mut list =
+                                    SmartCollections::open(Some(self.collections_file())).unwrap();
+                                change(&mut list);
+                            }
+
+                            fn replace_in_file(&self, from: &str, to: &str) {
+                                let text =
+                                    std::fs::read_to_string(self.collections_file()).unwrap();
+                                assert!(text.contains(from), "{from} is not in {text}");
+                                std::fs::write(self.collections_file(), text.replace(from, to))
+                                    .unwrap();
+                            }
+
+                            fn change_collection(&self, old: &str, new: &str, rules: RuleSet) {
+                                self.edit_collections(|list| {
+                                    let id = list
+                                        .collections()
+                                        .iter()
+                                        .find(|collection| collection.name() == old)
+                                        .unwrap()
+                                        .id();
+                                    list.change(id, new, rules).unwrap();
+                                });
+                            }
+
+                            fn remove_collection(&self, name: &str) {
+                                self.edit_collections(|list| {
+                                    let id = list
+                                        .collections()
+                                        .iter()
+                                        .find(|collection| collection.name() == name)
+                                        .unwrap()
+                                        .id();
+                                    list.remove(id).unwrap();
+                                });
+                            }
+
+                            /// The kind that a click on the row named `name` opens.
+                            fn collection_kind(&self, name: &str) -> CatalogKind {
+                                let Some(Ok(read)) = &self.window.loupe.collections else {
+                                    panic!("the collections are not read");
+                                };
+                                read.rows
+                                    .iter()
+                                    .find(|row| row.text == name)
+                                    .and_then(|row| row.kind.clone())
+                                    .unwrap_or_else(|| {
+                                        panic!("no collection {name} that can be opened")
+                                    })
+                            }
+
+                            fn open_collection(&mut self, name: &str) -> u64 {
+                                let kind = self.collection_kind(name);
+                                self.window.loupe.open_catalog_kind(kind);
+                                self.wait_for_answer("the collection's images");
+                                self.search().id
+                            }
+
+                            fn show_catalog_mode(&mut self) {
+                                self.window.loupe.show_library_mode(LibraryMode::Catalog);
+                                self.wait_for_answer("the Catalog mode's tab");
+                            }
+
+                            fn click_collection(&mut self, name: &str) {
+                                self.window.click_library_row(name);
+                                self.wait_for_answer("the clicked collection's images");
+                            }
+
+                            /// The library as drawn, with nothing done by it.
+                            fn library_shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
+                                self.window.library_frame_actions(Vec::new()).0
+                            }
+
+                            /// The catalog is lost while its worker is idle, so nothing has the file open.
+                            fn lose_catalog(&mut self) {
+                                self.settle_worker();
+                                self.lose_catalog_now();
+                            }
+
+                            /// Waits until the catalog's worker has answered everything it was sent. It takes the
+                            /// library's request last and closes the file before each answer, so the answer to the
+                            /// newest one is the last.
+                            fn settle_worker(&mut self) {
+                                let loupe = &mut self.window.loupe;
+                                loupe.library_catalog_rows = None;
+                                loupe.request_library_catalog();
+                                let start = Instant::now();
+                                while loupe.library_catalog_rows.is_none() {
+                                    assert!(
+                                        start.elapsed() < Duration::from_secs(10),
+                                        "timed out waiting for the library's answer; saw the catalog {:?}, running {:?}",
+                                        loupe.catalog.state(),
+                                        loupe.catalog_query_running,
+                                    );
+                                    loupe.poll_catalog_queries();
+                                    std::thread::sleep(Duration::from_millis(2));
+                                }
+                            }
+
+                            /// Sends one request with `send` and waits until its answer has been left, not taken:
+                            /// the worker has then closed the file, and the answer comes at the next poll.
+                            fn leave_answer(&mut self, send: impl FnOnce(&mut Self)) {
+                                self.settle_worker();
+                                let left = Arc::new(AtomicUsize::new(0));
+                                let queries = CatalogQueries::start(Box::new({
+                                    let left = left.clone();
+                                    move || {
+                                        left.fetch_add(1, Relaxed);
+                                    }
+                                }));
+                                self.window.loupe.catalog_queries = Ok(queries.unwrap());
+                                send(self);
+                                let start = Instant::now();
+                                while left.load(Relaxed) == 0 {
+                                    let loupe = &self.window.loupe;
+                                    assert!(
+                                        start.elapsed() < Duration::from_secs(10),
+                                        "timed out waiting for an answer to be left; saw the catalog {:?}, running {:?}",
+                                        loupe.catalog.state(),
+                                        loupe.catalog_query_running,
+                                    );
+                                    std::thread::sleep(Duration::from_millis(2));
+                                }
+                                assert!(self.window.loupe.catalog_query_running.is_some());
+                            }
+
+                            fn lose_catalog_now(&mut self) {
+                                assert!(self.window.loupe.catalog.turn_off().is_empty());
+                                self.window.loupe.poll_catalog();
+                                assert!(self.window.loupe.collections.is_none());
+                            }
+
+                            /// Opens the lost catalog. A new catalog is empty: `write_images` fills it. The file is
+                            /// found damaged only when nothing had it open as it was lost: a query at work leaves
+                            /// the catalog's `-wal` file, and SQLite then reads the sound pages in that.
+                            fn open_again(&mut self, again: Again) {
+                                match again {
+                                    Again::Settings => self.turn_catalog_on_in_settings(),
+                                    Again::StartNew => {
+                                        let path =
+                                            self.window.loupe.catalog.path().unwrap().to_owned();
+                                        std::fs::write(path, b"damaged catalog").unwrap();
+                                        let loupe = &mut self.window.loupe;
+                                        loupe.catalog.turn_on();
+                                        loupe.poll_catalog();
+                                        assert!(
+                                            loupe.catalog.can_start_new(),
+                                            "the damaged catalog is {:?}",
+                                            loupe.catalog.state()
+                                        );
+                                        assert!(loupe.collections.is_none());
+                                        loupe.start_new_catalog_confirmed(true);
+                                        assert_eq!(
+                                            loupe.catalog.state(),
+                                            &CatalogState::Open,
+                                            "{:?}",
+                                            loupe.settings_catalog_recovery
+                                        );
+                                    }
+                                }
+                                assert!(self.window.loupe.collections.is_some());
+                                self.window.finish();
+                            }
+
+                            fn write_images(&mut self, images: &[Change]) {
+                                self.write_changes(images.to_vec());
+                            }
+
+                            /// The active tab's file names, sorted.
+                            fn sorted_names(&self) -> Vec<String> {
+                                let mut names = self.names();
+                                names.sort();
+                                names
+                            }
+
+                            fn title(&self) -> String {
+                                let tabs = &self.window.loupe.tabs;
+                                tabs.titles()[tabs.active_index()].clone()
+                            }
+
+                            fn has_tab(&self, id: u64) -> bool {
+                                self.window.loupe.tabs.catalog_tab_by_id(id).is_some()
+                            }
+
+                            /// F5 on the active tab, sent and not polled.
+                            fn send_refresh(&mut self) {
+                                self.window.loupe.refresh_catalog_tab();
+                                let Window { ctx, loupe, .. } = &mut self.window;
+                                loupe.send_catalog_queries(ctx);
+                                assert!(loupe.catalog_query_running.is_some());
+                            }
+
+                            fn hold_answers(&mut self) {
+                                self.window.loupe.moves.running = Some(MoveRun::Undo(Vec::new()));
+                                assert!(self.window.loupe.catalog_answer_held());
+                            }
+
+                            fn end_hold(&mut self) {
+                                self.window.loupe.moves.running = None;
+                                assert!(!self.window.loupe.catalog_answer_held());
+                            }
+                        }
+
+                        fn band() -> String {
+                            band_title(library_text(LibraryText::Collections))
+                        }
+
+                        // ---------- the section ----------
+
+                        #[test]
+                        fn the_section_is_only_in_mode_catalog_and_with_the_catalog_open() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-where",
+                                &[("Best", any(&[5]))],
+                            ) else {
+                                return;
+                            };
+                            let shown = |search: &mut SearchWindow| {
+                                let shapes = search.library_shapes();
+                                [
+                                    visible_menu_label(&shapes, &band()).is_some(),
+                                    visible_menu_label(&shapes, "Best").is_some(),
+                                ]
+                            };
+                            assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Folders);
+                            assert_eq!(shown(&mut search), [false, false]);
+                            search.show_catalog_mode();
+                            assert_eq!(shown(&mut search), [true, true]);
+
+                            // Lost by itself: gone at once, before the window has polled the catalog.
+                            assert!(search.window.loupe.catalog.turn_off().is_empty());
+                            assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Catalog);
+                            assert_eq!(shown(&mut search), [false, false]);
+                            search.window.loupe.poll_catalog();
+                            assert!(search.window.loupe.collections.is_none());
+                        }
+
+                        #[test]
+                        fn the_rows_are_alphabetical_and_the_active_tabs_row_is_highlighted() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-order",
+                                &[
+                                    ("Zebra", any(&[1])),
+                                    ("beta", any(&[3])),
+                                    ("Alpha", any(&[5])),
+                                ],
+                            ) else {
+                                return;
+                            };
+                            search.show_catalog_mode();
+                            let shapes = search.library_shapes();
+                            let places =
+                                ["Alpha", "beta", "Zebra"].map(|name| rows_of(&shapes, name)[0].y);
+                            assert!(places.is_sorted(), "{places:?}");
+
+                            search.click_collection("beta");
+                            let shapes = search.library_shapes();
+                            let colours = palette(search.window.loupe.settings.shell.theme);
+                            for (name, selected) in
+                                [("Alpha", false), ("beta", true), ("Zebra", false)]
+                            {
+                                let text = library_row_text(&shapes, name);
+                                let filled = shapes.iter().any(|shape| {
+                                    matches!(&shape.shape, egui::Shape::Rect(fill)
+                                        if fill.fill == colours.selection
+                                            && fill.rect.contains_rect(text.visual_bounding_rect()))
+                                });
+                                assert_eq!(filled, selected, "{name}");
+                                let colour = if selected {
+                                    colours.selection_text
+                                } else {
+                                    colours.text
+                                };
+                                assert_eq!(text.fallback_color, colour, "{name}");
+                            }
+                        }
+
+                        #[test]
+                        fn a_folded_section_hides_its_rows_and_is_kept_in_the_settings() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-folded",
+                                &[("Best", any(&[5]))],
+                            ) else {
+                                return;
+                            };
+                            search.show_catalog_mode();
+                            for state in [ColumnState::Collapsed, ColumnState::Open] {
+                                search.window.click_library_row(&band());
+                                let shapes = search.library_shapes();
+                                assert!(visible_menu_label(&shapes, &band()).is_some());
+                                assert_eq!(
+                                    visible_menu_label(&shapes, "Best").is_some(),
+                                    state == ColumnState::Open
+                                );
+                                let settings = &search.window.loupe.settings;
+                                assert_eq!(settings.shell.library_collections, state);
+                                let path = search.window.dir.0.join("folded-settings.txt");
+                                rawstride::save_settings(&path, settings).unwrap();
+                                let (loaded, _) = rawstride::load_settings(&path);
+                                assert_eq!(loaded.shell.library_collections, state);
+                            }
+                        }
+
+                        #[test]
+                        fn a_section_without_collections_says_so_and_makes_no_file() {
+                            let Some(mut search) =
+                                SearchWindow::with_collections("collections-none", &[])
+                            else {
+                                return;
+                            };
+                            search.show_catalog_mode();
+                            let shapes = search.library_shapes();
+                            let text = library_text(LibraryText::NoCollections);
+                            assert!(visible_menu_label(&shapes, text).is_some());
+                            // Drawn in a colour of its own, not the text's.
+                            let drawn = library_row_text(&shapes, text);
+                            let colour = drawn.galley.job.sections[0].format.color;
+                            assert_ne!(colour, egui::Color32::PLACEHOLDER);
+                            assert_ne!(colour, drawn.fallback_color);
+                            assert!(!search.collections_file().exists());
+                        }
+
+                        #[test]
+                        fn an_unreadable_file_shows_its_path_and_reason_and_is_left_as_it_is() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-unreadable",
+                                &[("Best", any(&[5]))],
+                            ) else {
+                                return;
+                            };
+                            let file = search.collections_file();
+                            let bytes = b"{\n?".to_vec();
+                            std::fs::write(&file, &bytes).unwrap();
+                            search.lose_catalog();
+                            search.open_again(Again::Settings);
+                            search.show_catalog_mode();
+                            let shapes = search.library_shapes();
+                            let text = shapes
+                                .iter()
+                                .find_map(|shape| match &shape.shape {
+                                    egui::Shape::Text(text)
+                                        if text
+                                            .galley
+                                            .text()
+                                            .contains(&file.display().to_string()) =>
+                                    {
+                                        Some(text)
+                                    }
+                                    _ => None,
+                                })
+                                .expect("the text with the file's path");
+                            assert!(text.galley.text().contains("line 2"), "the reason");
+                            assert!(text.galley.text().contains("start RawStride again"));
+                            assert!(text.galley.rows.len() > 1, "the text wraps");
+                            let drawn = text.visual_bounding_rect();
+                            assert!(drawn.right() <= 350.0, "{drawn:?}");
+                            for other in [library_text(LibraryText::NoCollections), "Best"] {
+                                assert!(visible_menu_label(&shapes, other).is_none(), "{other}");
+                            }
+                            assert_eq!(std::fs::read(&file).unwrap(), bytes);
+                        }
+
+                        #[test]
+                        fn a_collection_that_cannot_be_opened_has_a_weak_row_that_opens_nothing() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-future",
+                                &[("Later", any(&[1])), ("Now", any(&[5]))],
+                            ) else {
+                                return;
+                            };
+                            // The first collection's mode, as a newer version could write it.
+                            let file = search.collections_file();
+                            let text = std::fs::read_to_string(&file).unwrap();
+                            std::fs::write(&file, text.replacen("\"any\"", "\"future\"", 1))
+                                .unwrap();
+                            let bytes = std::fs::read(&file).unwrap();
+                            search.lose_catalog();
+                            search.open_again(Again::Settings);
+                            search.show_catalog_mode();
+
+                            let row = "Later (cannot be opened)";
+                            let shapes = search.library_shapes();
+                            let colours = palette(search.window.loupe.settings.shell.theme);
+                            assert_eq!(
+                                library_row_text(&shapes, row).fallback_color,
+                                colours.weak_text
+                            );
+                            assert_eq!(
+                                library_row_text(&shapes, "Now").fallback_color,
+                                colours.text
+                            );
+                            let pos = visible_menu_label(&shapes, row).unwrap();
+                            for pressed in [true, false] {
+                                let (_, actions) = search
+                                    .window
+                                    .library_frame_actions(pointer_event(pos, pressed));
+                                assert_eq!(actions, []);
+                            }
+
+                            let hover = library_text(LibraryText::CollectionUnavailable);
+                            search
+                                .window
+                                .library_output(vec![egui::Event::PointerMoved(pos)], Some(10.0));
+                            assert!((1..5).any(|step| {
+                                let time = Some(10.0 + f64::from(step));
+                                let (output, _) = search.window.library_output(Vec::new(), time);
+                                visible_menu_label(&output.shapes, hover).is_some()
+                            }));
+                            assert_eq!(std::fs::read(&file).unwrap(), bytes);
+                        }
+
+                        // ---------- the tab ----------
+
+                        #[test]
+                        fn a_click_opens_one_tab_with_the_images_of_all_any_and_none() {
+                            let both = RuleSet::new(
+                                Match::All,
+                                vec![
+                                    Rule::Rating(StarFilter::Stars(3), StarCondition::AtLeast),
+                                    Rule::AnyText("cedar".into()),
+                                ],
+                            )
+                            .unwrap();
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-click",
+                                &[
+                                    ("Every", both),
+                                    ("Either", any(&[1, 5])),
+                                    ("Neither", stars(Match::None, &[1, 5])),
+                                ],
+                            ) else {
+                                return;
+                            };
+                            search.show_catalog_mode();
+                            let before = search.window.loupe.tabs.tabs().len();
+                            for (opened, (name, images)) in [
+                                ("Every", vec!["cedar.jpg"]),
+                                ("Either", vec!["cedar.jpg", "sample-alder.jpg"]),
+                                ("Neither", vec!["sample-birch.jpg"]),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                search.click_collection(name);
+                                assert_eq!(search.sorted_names(), images, "{name}");
+                                assert_eq!(search.title(), name);
+                                let id = search.search().id;
+                                assert_eq!(
+                                    search.window.loupe.tabs.tabs().len(),
+                                    before + opened + 1
+                                );
+                                search.click_collection(name);
+                                assert_eq!(search.search().id, id, "{name}");
+                                assert_eq!(
+                                    search.window.loupe.tabs.tabs().len(),
+                                    before + opened + 1
+                                );
+                            }
+                        }
+
+                        #[test]
+                        fn a_click_shows_the_tab_that_is_only_in_the_other_modes_tabs() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-hidden",
+                                &[("Best", any(&[5]))],
+                            ) else {
+                                return;
+                            };
+                            assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Folders);
+                            let id = search.open_collection("Best");
+                            search.show_catalog_mode();
+                            assert_ne!(search.search().id, id);
+                            let tabs = search.window.loupe.tabs.tabs_all().count();
+                            search.click_collection("Best");
+                            assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Folders);
+                            assert_eq!(search.search().id, id);
+                            assert_eq!(search.window.loupe.tabs.tabs_all().count(), tabs);
+                            assert_eq!(search.names(), ["cedar.jpg"]);
+                        }
+
+                        #[test]
+                        fn two_collections_with_equal_names_have_a_tab_each() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-equal",
+                                &[("Twin", any(&[1])), ("Twin 2", any(&[5]))],
+                            ) else {
+                                return;
+                            };
+                            search.replace_in_file("Twin 2", "Twin");
+                            search.lose_catalog();
+                            search.open_again(Again::Settings);
+                            search.show_catalog_mode();
+                            let mut ids = Vec::new();
+                            // The first one made is the first row.
+                            for (row, image) in [(0, "sample-alder.jpg"), (1, "cedar.jpg")] {
+                                let places = rows_of(&search.library_shapes(), "Twin");
+                                assert_eq!(places.len(), 2);
+                                for pressed in [true, false] {
+                                    search
+                                        .window
+                                        .library_frame(pointer_event(places[row], pressed));
+                                }
+                                search.wait_for_answer("the twin's images");
+                                assert_eq!(search.names(), [image]);
+                                assert_eq!(search.title(), "Twin");
+                                ids.push(search.search().id);
+                            }
+                            assert_ne!(ids[0], ids[1]);
+                        }
+
+                        #[test]
+                        fn search_filter_and_rows_narrow_the_whole_collection_until_show_all() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-narrow",
+                                &[("Either", any(&[1, 5]))],
+                            ) else {
+                                return;
+                            };
+                            let file = std::fs::read(search.collections_file()).unwrap();
+                            search.open_collection("Either");
+                            let all = ["cedar.jpg", "sample-alder.jpg"];
+                            assert_eq!(search.sorted_names(), all);
+
+                            // birch is in the catalog and not in the collection.
+                            for (text, images) in
+                                [("alder", vec!["sample-alder.jpg"]), ("birch", vec![])]
+                            {
+                                search.window.loupe.set_search(text);
+                                search.wait_for_answer("the searched collection");
+                                assert_eq!(search.sorted_names(), images, "{text}");
+                                assert_eq!(search.title(), format!("Either: {text}"));
+                            }
+                            let show_all = |search: &mut SearchWindow| {
+                                let Window { ctx, loupe, .. } = &mut search.window;
+                                loupe.apply_filter_menu_choice(ctx, FilterMenuChoice::ShowAll);
+                                search.wait_for_answer("the whole collection");
+                                assert_eq!(search.sorted_names(), all);
+                                assert_eq!(search.title(), "Either");
+                            };
+                            show_all(&mut search);
+
+                            let filter = rawstride::Filter {
+                                stars: StarFilter::Stars(3),
+                                condition: StarCondition::AtLeast,
+                                ..rawstride::Filter::default()
+                            };
+                            let Window { ctx, loupe, .. } = &mut search.window;
+                            loupe.apply_filter(ctx, filter);
+                            search.wait_for_answer("the collection from three stars");
+                            assert_eq!(search.names(), ["cedar.jpg"]);
+                            show_all(&mut search);
+
+                            let row = Row::new(FilterField::Keywords, Condition::Is("Owl".into()))
+                                .unwrap();
+                            assert!(crate::set_tab_rows(
+                                &mut search.window.loupe.tabs,
+                                vec![row]
+                            ));
+                            search.window.loupe.refresh_catalog_tab();
+                            search.wait_for_answer("the collection's owls");
+                            assert_eq!(search.names(), ["cedar.jpg"]);
+                            show_all(&mut search);
+                            assert_eq!(std::fs::read(search.collections_file()).unwrap(), file);
+                        }
+
+                        #[test]
+                        fn an_image_that_starts_to_match_enters_without_f5() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-follow",
+                                &[("Best", any(&[5]))],
+                            ) else {
+                                return;
+                            };
+                            search.open_collection("Best");
+                            assert_eq!(search.names(), ["cedar.jpg"]);
+                            let request = search.search().request;
+                            let mut record = search.record(1);
+                            record.stars = Some(5);
+                            search.write_changes(vec![Change::Upsert(record)]);
+                            search.wait_for_follow("birch is in the collection", |names| {
+                                names.len() == 2
+                                    && names.iter().any(|name| name == "sample-birch.jpg")
+                            });
+                            assert_eq!(search.search().request, request, "no query of the user's");
+                        }
+
+                        #[test]
+                        fn an_empty_collection_has_its_own_text_once_the_search_is_answered() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-empty",
+                                &[("Two", any(&[2]))],
+                            ) else {
+                                return;
+                            };
+                            let own = collection_no_match_text();
+                            let none = catalog_search_no_hits_text();
+                            let kind = search.collection_kind("Two");
+                            search.window.loupe.open_catalog_kind(kind);
+                            // Answers are taken only by an explicit poll.
+                            assert!(search.sees_text(catalog_searching_text()));
+                            assert!(!search.sees_text(own));
+                            assert!(!search.sees_text(none));
+                            search.wait_for_answer("the empty collection");
+                            assert!(search.sees_text(own));
+                            assert!(!search.sees_text(none));
+
+                            // A new search is on its way.
+                            search.send_refresh();
+                            assert!(search.sees_text(catalog_searching_text()));
+                            assert!(!search.sees_text(own));
+                            search.wait_for_answer("the empty collection again");
+
+                            search.window.loupe.set_search("cedar");
+                            search.wait_for_answer("the empty collection searched");
+                            assert!(search.sees_text(none));
+                            assert!(!search.sees_text(own));
+                            search.window.loupe.set_search("");
+                            search.wait_for_answer("the empty collection without a search");
+                            assert!(search.sees_text(own));
+
+                            // A search that failed says so.
+                            let tab = search.window.loupe.tabs.active_mut().unwrap();
+                            tab.catalog.as_mut().unwrap().error = Some("The search failed.".into());
+                            assert!(search.sees_text("The search failed."));
+                            assert!(!search.sees_text(own));
+                        }
+
+                        #[test]
+                        fn value_lists_count_the_active_collection_and_are_asked_again_for_another()
+                        {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-values",
+                                &[("Either", any(&[1, 5])), ("Middle", any(&[3]))],
+                            ) else {
+                                return;
+                            };
+                            search.open_collection("Middle");
+                            search.open_collection("Either");
+                            let open_keywords = |search: &mut SearchWindow| {
+                                search.command(Command::FilterWindow);
+                                let draft =
+                                    &mut search.window.loupe.filter_window.as_mut().unwrap().draft;
+                                draft.add();
+                                draft.rows_mut()[0].set_field(FilterField::Keywords);
+                                draft.rows_mut()[0].set_kind(ConditionKind::OneOf);
+                            };
+                            let wait_for_counts =
+                                |search: &mut SearchWindow, counts: &[(&str, usize)]| {
+                                    let counts = counts
+                                        .iter()
+                                        .map(|&(value, count)| (value.to_owned(), count))
+                                        .collect();
+                                    let counts = CatalogValueList::Counts(counts);
+                                    until_named("the keywords' counts", || {
+                                        search.draw_frame(Vec::new());
+                                        search.window.loupe.poll_catalog_queries();
+                                        search
+                                            .window
+                                            .loupe
+                                            .catalog_value_lists
+                                            .get(&FilterField::Keywords)
+                                            == Some(&counts)
+                                    });
+                                };
+                            open_keywords(&mut search);
+                            wait_for_counts(&mut search, &[("Hawk", 2), ("Owl", 1)]);
+                            assert!(search.sees_text("Hawk (2)"));
+                            search.click_label("Cancel");
+
+                            search.command(Command::PreviousTab);
+                            assert_eq!(search.title(), "Middle");
+                            open_keywords(&mut search);
+                            assert!(!search.sees_text("Hawk (2)"));
+                            wait_for_counts(&mut search, &[("Owl", 1)]);
+
+                            // Other rules for the open tab: asked again, and the window keeps what it holds.
+                            search.change_collection("Middle", "Middle", any(&[1]));
+                            search.lose_catalog();
+                            search.open_again(Again::Settings);
+                            search.wait_for_answer("the collection's new images");
+                            let draft = &search.window.loupe.filter_window.as_ref().unwrap().draft;
+                            assert_eq!(draft.rows().len(), 1);
+                            wait_for_counts(&mut search, &[("Hawk", 1)]);
+                        }
+
+                        // ---------- the collections read again ----------
+
+                        #[test]
+                        fn a_file_changed_while_the_catalog_was_off_is_read_when_it_is_turned_on() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-off-on",
+                                &[("Old", any(&[5]))],
+                            ) else {
+                                return;
+                            };
+                            search.show_catalog_mode();
+                            assert!(visible_menu_label(&search.library_shapes(), "Old").is_some());
+                            search.window.loupe.save_catalog_page(
+                                CatalogDraft::new(false, &[]),
+                                &[],
+                                true,
+                            );
+                            assert!(search.window.loupe.collections.is_none());
+
+                            search.remove_collection("Old");
+                            search.edit_collections(|list| {
+                                list.add("New", any(&[1])).unwrap();
+                            });
+                            search.open_again(Again::Settings);
+                            search.show_catalog_mode();
+                            let shapes = search.library_shapes();
+                            assert!(visible_menu_label(&shapes, "Old").is_none());
+                            search.click_collection("New");
+                            assert_eq!(search.names(), ["sample-alder.jpg"]);
+                        }
+
+                        #[test]
+                        fn open_tabs_take_new_names_and_rules_and_removed_collections_tabs_close() {
+                            for again in EACH_WAY {
+                                let Some(mut search) = SearchWindow::with_collections(
+                                    &format!("collections-again-{again:?}"),
+                                    &[
+                                        ("Changed", any(&[1, 3])),
+                                        ("Gone", any(&[3])),
+                                        ("Same", any(&[5])),
+                                        ("Hidden gone", any(&[1])),
+                                        ("Hidden future", any(&[3, 5])),
+                                    ],
+                                ) else {
+                                    return;
+                                };
+                                let images = search.starred_images();
+                                let hidden_gone = search.open_collection("Hidden gone");
+                                let hidden_future = search.open_collection("Hidden future");
+                                search.show_catalog_mode();
+                                let gone = search.open_collection("Gone");
+                                let same = search.open_collection("Same");
+                                let changed = search.open_collection("Changed");
+                                search.window.loupe.set_search("jpg");
+                                search.wait_for_answer("the searched collection");
+                                assert_eq!(
+                                    search.sorted_names(),
+                                    ["sample-alder.jpg", "sample-birch.jpg"]
+                                );
+                                // Typed and not yet applied when the catalog is lost.
+                                search.command(Command::Search);
+                                search.draw_frame(Vec::new());
+                                search.press(egui::Key::End, egui::Modifiers::NONE);
+                                search.draw_frame(vec![egui::Event::Text(" cedar".into())]);
+                                assert_eq!(search.window.loupe.search_edit, "jpg cedar");
+                                assert_eq!(search.tab().meta_filter.search(), "jpg");
+
+                                search.lose_catalog();
+                                search.change_collection("Changed", "Renamed", any(&[5]));
+                                search.remove_collection("Gone");
+                                search.remove_collection("Hidden gone");
+                                // "Hidden future" is the last one in the file.
+                                let text =
+                                    std::fs::read_to_string(search.collections_file()).unwrap();
+                                let (start, end) = text.rsplit_once("\"any\"").unwrap();
+                                let text = format!("{start}\"future\"{end}");
+                                std::fs::write(search.collections_file(), text).unwrap();
+
+                                search.open_again(again);
+                                assert_eq!(search.search().id, changed, "{again:?}");
+                                assert_eq!(search.title(), "Renamed: jpg cedar");
+                                assert!(search.names().is_empty(), "the old rules' images");
+                                for (id, open) in [
+                                    (gone, false),
+                                    (hidden_gone, false),
+                                    (hidden_future, false),
+                                    (same, true),
+                                ] {
+                                    assert_eq!(search.has_tab(id), open, "{again:?} {id}");
+                                }
+                                if again == Again::StartNew {
+                                    search.write_images(&images);
+                                }
+                                search.wait_for_answer("the new rules' images");
+                                search.window.loupe.refresh_catalog_tab();
+                                search.wait_for_answer(
+                                    "the new rules' images in the written catalog",
+                                );
+                                assert_eq!(search.names(), ["cedar.jpg"]);
+                            }
+                        }
+
+                        #[test]
+                        fn the_active_tab_of_a_removed_collection_or_an_unreadable_file_closes() {
+                            for again in EACH_WAY {
+                                for unreadable in [false, true] {
+                                    let name = format!("collections-closed-{again:?}-{unreadable}");
+                                    let Some(mut search) = SearchWindow::with_collections(
+                                        &name,
+                                        &[("Gone", any(&[5])), ("Kept", any(&[1]))],
+                                    ) else {
+                                        return;
+                                    };
+                                    search.show_catalog_mode();
+                                    let all = search.search().id;
+                                    let kept = search.open_collection("Kept");
+                                    let gone = search.open_collection("Gone");
+                                    search.lose_catalog();
+                                    if unreadable {
+                                        std::fs::write(search.collections_file(), b"{\n?").unwrap();
+                                    } else {
+                                        search.remove_collection("Gone");
+                                    }
+                                    search.open_again(again);
+                                    assert!(!search.has_tab(gone), "{name}");
+                                    assert_eq!(search.has_tab(kept), !unreadable, "{name}");
+                                    assert!(search.has_tab(all), "{name}");
+                                    assert_eq!(
+                                        search.window.loupe.collections.as_ref().unwrap().is_err(),
+                                        unreadable
+                                    );
+                                    assert_ne!(search.search().id, gone);
+                                    search.wait_for_answer("the tab that is now active");
+                                    search.draw_frame(Vec::new());
+                                }
+                            }
+                        }
+
+                        #[test]
+                        fn a_catalog_mode_left_without_tabs_opens_all_photos() {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-last-tab",
+                                &[("Gone", any(&[5]))],
+                            ) else {
+                                return;
+                            };
+                            search.show_catalog_mode();
+                            let all = search.search().id;
+                            let gone = search.open_collection("Gone");
+                            search.command(Command::PreviousTab);
+                            assert_eq!(search.search().id, all);
+                            search.command(Command::CloseTab);
+                            assert_eq!(search.search().id, gone);
+                            search.lose_catalog();
+                            search.remove_collection("Gone");
+                            search.open_again(Again::Settings);
+                            assert!(!search.has_tab(gone));
+                            assert_eq!(search.window.loupe.tabs.mode(), LibraryMode::Catalog);
+                            assert_eq!(search.search().kind, CatalogKind::AllPhotos);
+                            search.wait_for_answer("All Photos");
+                            assert_eq!(search.names().len(), 3);
+                        }
+
+                        #[test]
+                        fn late_answers_to_the_old_rules_are_never_shown() {
+                            for again in EACH_WAY {
+                                for follow in [false, true] {
+                                    let name = format!("collections-late-{again:?}-{follow}");
+                                    let Some(mut search) = SearchWindow::with_collections(
+                                        &name,
+                                        &[("Best", any(&[1, 3]))],
+                                    ) else {
+                                        return;
+                                    };
+                                    let images = search.starred_images();
+                                    search.open_collection("Best");
+                                    if follow {
+                                        let mut record = search.record(2);
+                                        record.stars = Some(3);
+                                        search.write_changes(vec![Change::Upsert(record)]);
+                                        search.leave_answer(|search| {
+                                            let Window { ctx, loupe, .. } = &mut search.window;
+                                            loupe.send_catalog_follow(ctx);
+                                            assert!(search.search().follow_sent);
+                                        });
+                                    } else {
+                                        search.leave_answer(SearchWindow::send_refresh);
+                                    }
+                                    search.lose_catalog_now();
+                                    search.change_collection("Best", "Best", any(&[5]));
+                                    search.open_again(again);
+                                    assert!(search.names().is_empty(), "{name}");
+                                    if again == Again::StartNew {
+                                        search.write_images(&images);
+                                    }
+
+                                    // The old rules' answer comes now.
+                                    assert!(
+                                        search.window.loupe.catalog_query_running.is_some(),
+                                        "{name}"
+                                    );
+                                    let loupe = &mut search.window.loupe;
+                                    until_named("the answer to the old rules", || {
+                                        loupe.poll_catalog_queries();
+                                        loupe.catalog_query_running.is_none()
+                                    });
+                                    assert!(search.names().is_empty(), "{name}");
+                                    assert_ne!(search.search().answered, search.search().request);
+                                    search.write_images(&images);
+                                    search.wait_for_answer("the new rules' images");
+                                    assert_eq!(search.names(), ["cedar.jpg"], "{name}");
+                                }
+                            }
+                        }
+
+                        #[test]
+                        fn a_tab_keeps_its_old_rules_while_answers_are_held() {
+                            /// The answer that is held.
+                            #[derive(Clone, Copy, Debug, PartialEq)]
+                            enum Held {
+                                /// To a query from before the catalog was lost.
+                                Query,
+                                /// To a follow from before it was lost.
+                                Follow,
+                                /// To the old rules, searched after it was opened again.
+                                Later,
+                            }
+                            for again in EACH_WAY {
+                                for held in [Held::Query, Held::Follow, Held::Later] {
+                                    let name = format!("collections-held-{again:?}-{held:?}");
+                                    let Some(mut search) = SearchWindow::with_collections(
+                                        &name,
+                                        &[("Best", any(&[1, 3])), ("Gone", any(&[1]))],
+                                    ) else {
+                                        return;
+                                    };
+                                    let images = search.starred_images();
+                                    let gone = search.open_collection("Gone");
+                                    let best = search.open_collection("Best");
+                                    let old = search.search().kind.clone();
+                                    let shown = search.names();
+                                    assert_eq!(shown.len(), 2);
+
+                                    search.hold_answers();
+                                    if held == Held::Follow {
+                                        let mut record = search.record(2);
+                                        record.stars = Some(3);
+                                        search.write_changes(vec![Change::Upsert(record)]);
+                                        search.hold_follow_answer();
+                                    } else if held == Held::Query {
+                                        search.send_refresh();
+                                        search.wait_for_reply();
+                                        assert!(
+                                            search
+                                                .window
+                                                .loupe
+                                                .catalog_query_deferred
+                                                .contains_key(&best)
+                                        );
+                                    }
+                                    search.lose_catalog();
+                                    search.change_collection("Best", "New", any(&[5]));
+                                    search.remove_collection("Gone");
+                                    search.open_again(again);
+                                    // Polled and not drawn: a frame would end the made-up move that holds.
+                                    for _ in 0..3 {
+                                        search.window.loupe.poll_catalog_queries();
+                                    }
+                                    assert_eq!(search.search().kind, old, "{name}");
+                                    assert_eq!(search.names(), shown, "{name}");
+                                    assert!(search.has_tab(gone), "{name}");
+                                    if held == Held::Later {
+                                        if again == Again::StartNew {
+                                            search.write_images(&images);
+                                        }
+                                        let start = Instant::now();
+                                        let Window { ctx, loupe, .. } = &mut search.window;
+                                        while !loupe.catalog_query_deferred.contains_key(&best) {
+                                            assert!(
+                                                start.elapsed() < Duration::from_secs(10),
+                                                "timed out waiting for the old rules' answer to be held; saw the \
+                                                 catalog {:?}, running {:?}",
+                                                loupe.catalog.state(),
+                                                loupe.catalog_query_running,
+                                            );
+                                            loupe.send_catalog_queries(ctx);
+                                            loupe.poll_catalog_queries();
+                                            std::thread::sleep(Duration::from_millis(2));
+                                        }
+                                        // Nothing but the new rules makes it out of date.
+                                        let (answer, _) =
+                                            &search.window.loupe.catalog_query_deferred[&best];
+                                        assert_eq!(
+                                            answer.result.as_ref().unwrap().0.files.len(),
+                                            2,
+                                            "{name}"
+                                        );
+                                        assert_eq!(
+                                            answer.number,
+                                            search.search().request,
+                                            "{name}"
+                                        );
+                                        assert_eq!(search.search().kind, old, "{name}");
+                                        assert_eq!(search.names(), shown, "{name}");
+                                    }
+
+                                    search.end_hold();
+                                    assert!(search.window.loupe.collections_follow_due);
+                                    search.window.loupe.poll_catalog_queries();
+                                    assert_eq!(search.search().id, best);
+                                    assert_eq!(search.title(), "New");
+                                    assert!(search.names().is_empty(), "{name}");
+                                    assert!(!search.has_tab(gone), "{name}");
+                                    assert!(search.window.loupe.catalog_query_deferred.is_empty());
+                                    assert!(search.window.loupe.catalog_follow_deferred.is_empty());
+                                    search.write_images(&images);
+                                    search.window.loupe.refresh_catalog_tab();
+                                    search.wait_for_answer("the new rules' images");
+                                    assert_eq!(search.names(), ["cedar.jpg"], "{name}");
+                                }
+                            }
+                        }
+
+                        #[test]
+                        fn an_open_compare_holds_the_change_and_a_frame_is_asked_for_when_it_closes()
+                         {
+                            let Some(mut search) = SearchWindow::with_collections(
+                                "collections-compare",
+                                &[("Best", any(&[1, 3]))],
+                            ) else {
+                                return;
+                            };
+                            search.open_collection("Best");
+                            let old = search.search().kind.clone();
+                            search.window.loupe.switch_mode(ViewMode::Loupe);
+                            search.window.loupe.open_compare();
+                            assert!(search.window.loupe.compare.is_some());
+                            search.lose_catalog();
+                            search.change_collection("Best", "New", any(&[5]));
+                            search.open_again(Again::Settings);
+                            search.window.loupe.poll_catalog_queries();
+                            assert_eq!(search.search().kind, old);
+                            assert_eq!(search.names().len(), 2);
+
+                            /// One pass that asks only what the end of a frame asks for held answers; whether a
+                            /// frame is now asked for.
+                            fn asks_for_a_frame(ctx: &egui::Context, loupe: &crate::Loupe) -> bool {
+                                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                                    loupe.repaint_for_held_answers(ui.ctx());
+                                });
+                                output.textures_delta.clear();
+                                ctx.has_requested_repaint()
+                            }
+                            // A context of its own: closing the compare wakes the second view core, whose thread
+                            // asks for a frame in the window's.
+                            let ctx = egui::Context::default();
+                            until_named(
+                                "a frame that asks for no other while the compare is open",
+                                || !asks_for_a_frame(&ctx, &search.window.loupe),
+                            );
+                            search.window.loupe.close_compare();
+                            assert!(asks_for_a_frame(&ctx, &search.window.loupe));
+                            search.window.loupe.poll_catalog_queries();
+                            assert_eq!(search.title(), "New");
+                            assert!(search.names().is_empty());
+                            search.wait_for_answer("the new rules' images");
+                            assert_eq!(search.names(), ["cedar.jpg"]);
+                        }
+
+                        #[test]
+                        fn unsaved_metadata_is_kept_until_the_window_is_done_with() {
+                            for again in EACH_WAY {
+                                for removed in [false, true] {
+                                    let name = format!("collections-unsaved-{again:?}-{removed}");
+                                    let Some(search) = SearchWindow::with_writes(&name, false)
+                                    else {
+                                        return;
+                                    };
+                                    let mut search =
+                                        search.fill_collections(&[("Best", any(&[1]))]);
+                                    let images = search.starred_images();
+                                    let id = search.open_collection("Best");
+                                    let old = search.search().kind.clone();
+                                    assert_eq!(search.names(), ["sample-alder.jpg"]);
+                                    search.edit_title("Orchid study", "Field notes");
+
+                                    search.lose_catalog();
+                                    if removed {
+                                        search.remove_collection("Best");
+                                    } else {
+                                        search.change_collection("Best", "New", any(&[5]));
+                                    }
+                                    search.open_again(again);
+                                    for _ in 0..3 {
+                                        search.window.loupe.poll_catalog_queries();
+                                        search.draw_frame(Vec::new());
+                                    }
+                                    let window =
+                                        search.window.loupe.metadata_window.as_ref().unwrap();
+                                    assert_eq!(window.path, search.paths[0], "{name}");
+                                    let WindowBody::Form(state) = &window.body else {
+                                        panic!("the metadata form is gone");
+                                    };
+                                    assert_eq!(
+                                        state.form.text(crate::EditorField::Title),
+                                        "Field notes"
+                                    );
+                                    assert_eq!(search.search().kind, old, "{name}");
+                                    assert_eq!(search.names(), ["sample-alder.jpg"], "{name}");
+
+                                    search.click_label("Cancel");
+                                    search.click_label(&editor_text(&EditorText::Discard));
+                                    assert!(
+                                        search.window.loupe.metadata_window.is_none(),
+                                        "{name}"
+                                    );
+                                    search.window.loupe.poll_catalog_queries();
+                                    assert_eq!(search.has_tab(id), !removed, "{name}");
+                                    if !removed {
+                                        assert_eq!(search.title(), "New");
+                                        assert!(search.names().is_empty(), "{name}");
+                                        search.write_images(&images);
+                                        search.window.loupe.refresh_catalog_tab();
+                                        search.wait_for_answer("the new rules' images");
+                                        assert_eq!(search.names(), ["cedar.jpg"], "{name}");
+                                    }
+                                }
                             }
                         }
                     }

@@ -158,6 +158,7 @@ const EDITOR_HIDDEN_ITEMS: &str = "editor_hidden_items";
 const LIBRARY_MODE: &str = "library_mode";
 /// The keys of the library's sections (T135, U4-Q7).
 const LIBRARY_CATALOG: &str = "library_catalog";
+const LIBRARY_COLLECTIONS: &str = "library_collections";
 const LIBRARY_FOLDERS: &str = "library_folders";
 const LIBRARY_FAVOURITES: &str = "library_favourites";
 const LIBRARY_RECENT: &str = "library_recent";
@@ -352,8 +353,10 @@ pub struct ShellSettings {
     pub editor_licence: ColumnState,
     /// The last library mode chosen by the user (ADR 0030 K-Q130).
     pub library_mode: LibraryMode,
-    /// The library's sections Catalog, Folders, Favourites and Recent (T135, U4-Q7; Catalog: ADR 0030 K6c).
+    /// The library's sections Catalog, Collections, Folders, Favourites and Recent (T135, U4-Q7;
+    /// Catalog: ADR 0030 K6c; Collections: ADR 0030 K-Q179).
     pub library_catalog: ColumnState,
+    pub library_collections: ColumnState,
     pub library_folders: ColumnState,
     pub library_favourites: ColumnState,
     pub library_recent: ColumnState,
@@ -472,6 +475,7 @@ impl Default for ShellSettings {
             library_mode: LibraryMode::Folders,
             // Every section of the library open.
             library_catalog: ColumnState::Open,
+            library_collections: ColumnState::Open,
             library_folders: ColumnState::Open,
             library_favourites: ColumnState::Open,
             library_recent: ColumnState::Open,
@@ -806,10 +810,11 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                 "catalog" => shell.library_mode = LibraryMode::Catalog,
                 _ => problems.push(bad("folders or catalog")),
             },
-            LIBRARY_CATALOG | LIBRARY_FOLDERS | LIBRARY_FAVOURITES | LIBRARY_RECENT
-            | LIBRARY_TASKS => match parse_column(value) {
+            LIBRARY_CATALOG | LIBRARY_COLLECTIONS | LIBRARY_FOLDERS | LIBRARY_FAVOURITES
+            | LIBRARY_RECENT | LIBRARY_TASKS => match parse_column(value) {
                 Some(state) => match key {
                     LIBRARY_CATALOG => shell.library_catalog = state,
+                    LIBRARY_COLLECTIONS => shell.library_collections = state,
                     LIBRARY_FOLDERS => shell.library_folders = state,
                     LIBRARY_FAVOURITES => shell.library_favourites = state,
                     LIBRARY_RECENT => shell.library_recent = state,
@@ -1147,13 +1152,14 @@ fn shell_lines(shell: &ShellSettings) -> String {
         column_value(shell.editor_licence)
     ));
     text.push_str(&format!(
-        "{LIBRARY_MODE} = {}\n{LIBRARY_CATALOG} = {}\n{LIBRARY_FOLDERS} = {}\n{LIBRARY_FAVOURITES} = {}\n{LIBRARY_RECENT} = {}\n\
+        "{LIBRARY_MODE} = {}\n{LIBRARY_CATALOG} = {}\n{LIBRARY_COLLECTIONS} = {}\n{LIBRARY_FOLDERS} = {}\n{LIBRARY_FAVOURITES} = {}\n{LIBRARY_RECENT} = {}\n\
          {LIBRARY_TASKS} = {}\n",
         match shell.library_mode {
             LibraryMode::Folders => "folders",
             LibraryMode::Catalog => "catalog",
         },
         column_value(shell.library_catalog),
+        column_value(shell.library_collections),
         column_value(shell.library_folders),
         column_value(shell.library_favourites),
         column_value(shell.library_recent),
@@ -2006,7 +2012,7 @@ mod tests {
              editor_creator_rights = open\n\
              editor_time_place = open\neditor_assignment = open\n\
              editor_rating_label = open\neditor_licence = open\nlibrary_mode = folders\n\
-             library_catalog = open\nlibrary_folders = open\n\
+             library_catalog = open\nlibrary_collections = open\nlibrary_folders = open\n\
              library_favourites = open\nlibrary_recent = open\nlibrary_tasks = open\n\
              sort = name\n\
              sort_descending = false\npreview_histogram = open\ninspector_histogram = open\n\
@@ -2207,6 +2213,7 @@ mod tests {
             editor_licence: ColumnState::Collapsed,
             library_mode: LibraryMode::Catalog,
             library_catalog: ColumnState::Collapsed,
+            library_collections: ColumnState::Collapsed,
             library_folders: ColumnState::Collapsed,
             library_favourites: ColumnState::Collapsed,
             library_recent: ColumnState::Collapsed,
@@ -2808,6 +2815,36 @@ mod tests {
             assert!(problems[0].contains(key), "{problems:?}");
             assert_eq!(settings.shell, ShellSettings::default(), "{key}");
         }
+    }
+
+    #[test]
+    fn the_collections_section_is_open_by_default_and_its_state_is_saved_and_loaded() {
+        assert_eq!(
+            ShellSettings::default().library_collections,
+            ColumnState::Open
+        );
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        let settings = Settings {
+            shell: ShellSettings {
+                library_collections: ColumnState::Collapsed,
+                ..ShellSettings::default()
+            },
+            ..Settings::default()
+        };
+        save_settings(&path, &settings).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("library_collections = collapsed\n"), "{text}");
+        let (loaded, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(loaded, settings);
+
+        let (_dir, path) =
+            TempDir::with_file("# RawStride\ncreate_iim = true\nlibrary_collections = closed\n");
+        let (settings, problems) = load_settings(&path);
+        assert_one_problem_on_line(&problems, 3);
+        assert!(problems[0].contains("library_collections"), "{problems:?}");
+        assert_eq!(settings.shell, ShellSettings::default());
     }
 
     #[test]

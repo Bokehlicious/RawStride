@@ -555,7 +555,7 @@ pub fn catalog_tab_title_text(kind: &CatalogKind, search: &str) -> String {
             format!("{month} {year}")
         }
         CatalogKind::Undated => "No Capture Date".to_owned(),
-        CatalogKind::Folder { name, .. } => name.clone(),
+        CatalogKind::Folder { name, .. } | CatalogKind::Collection { name, .. } => name.clone(),
         CatalogKind::LastImport => "Last Import".to_owned(),
         CatalogKind::Missing => "Missing".to_owned(),
         CatalogKind::Unreadable => "Could Not Be Read".to_owned(),
@@ -581,6 +581,11 @@ pub fn catalog_search_hint_text() -> &'static str {
 
 pub fn catalog_search_no_hits_text() -> &'static str {
     "No images in the catalog match the search."
+}
+
+/// A collection's tab without a search or a filter whose search has found nothing.
+pub fn collection_no_match_text() -> &'static str {
+    "No image in the catalog matches the collection's rules."
 }
 
 pub fn catalog_searching_text() -> &'static str {
@@ -991,6 +996,10 @@ mod tests {
             "No images in the catalog match the search."
         );
         assert_eq!(catalog_searching_text(), "Searching the catalog…");
+        assert_eq!(
+            collection_no_match_text(),
+            "No image in the catalog matches the collection's rules."
+        );
         assert_eq!(
             catalog_search_not_connected_text(1),
             "1 image not shown: its disk is not connected"

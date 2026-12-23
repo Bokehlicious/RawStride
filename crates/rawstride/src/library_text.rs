@@ -5,18 +5,26 @@
 //! them is [`folder_list_name_text`], a folder in Favourites or Recent with its parents (T164).
 
 use std::io;
+use std::path::Path;
 
 pub use crate::catalog_text::catalog_opening_hover;
 use crate::catalog_text::{catalog_disk_text, month_name_text};
 use crate::catalog_volumes::RootState;
 use crate::shell::KeyChord;
 use crate::shell_text::key_text;
+use crate::smart_collections::CollectionError;
 
 /// A fixed text of the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryText {
     Catalog,
     CatalogRefreshHover,
+    /// The smart collections' section heading (ADR 0030 K-Q179).
+    Collections,
+    /// The empty Collections section.
+    NoCollections,
+    /// The hover text of a collection that cannot be opened.
+    CollectionUnavailable,
     /// The folder tree's section heading.
     Folders,
     /// The favourites' section heading.
@@ -49,6 +57,11 @@ pub fn library_text(text: LibraryText) -> &'static str {
     match text {
         LibraryText::Catalog => "Catalog",
         LibraryText::CatalogRefreshHover => "Read the catalog again",
+        LibraryText::Collections => "Collections",
+        LibraryText::NoCollections => "There are no collections yet.",
+        LibraryText::CollectionUnavailable => {
+            "This collection cannot be opened. A newer version of RawStride may have made it."
+        }
         LibraryText::Folders => "Folders",
         LibraryText::Favourites => "Favorites",
         LibraryText::Recent => "Recent",
@@ -135,6 +148,46 @@ pub(crate) fn catalog_folder_row_text(path: &str, disk: &str, not_found: bool) -
     } else {
         name.to_owned()
     }
+}
+
+/// A collection's row: its name, and that it cannot be opened when its rules are not known
+/// (ADR 0030 §5.10).
+pub fn collection_row_text(name: &str, can_open: bool) -> String {
+    if can_open {
+        name.to_owned()
+    } else {
+        format!("{name} (cannot be opened)")
+    }
+}
+
+/// The Collections section when the file at `path` could not be read (ADR 0030 K-Q208). The
+/// system's own message is not shown, as in `expand_error_text`.
+pub fn collections_error_text(path: Option<&Path>, error: &CollectionError) -> String {
+    let Some(path) = path else {
+        return "The collections cannot be used: the program's data folder was not found."
+            .to_owned();
+    };
+    let path = path.display();
+    let reason = match error {
+        CollectionError::EmptyFile => "it is empty".to_owned(),
+        CollectionError::Json(error) => {
+            let (line, column) = (error.line(), error.column());
+            format!("it is not valid JSON at line {line}, column {column}")
+        }
+        CollectionError::InvalidFile => "it is not a file of collections".to_owned(),
+        CollectionError::InvalidId => "a collection in it has no valid id".to_owned(),
+        CollectionError::DuplicateId => "two collections in it have the same id".to_owned(),
+        CollectionError::InvalidName => "a collection in it has no valid name".to_owned(),
+        CollectionError::Read(error) => match (error.kind(), error.raw_os_error()) {
+            (io::ErrorKind::PermissionDenied, _) => "no access to it".to_owned(),
+            (_, Some(code)) => format!("error {code}"),
+            (_, None) => "it cannot be opened".to_owned(),
+        },
+        _ => "it cannot be used".to_owned(),
+    };
+    format!(
+        "The collections could not be read from {path}: {reason}. Mend the file or move it away, then start RawStride again."
+    )
 }
 
 /// The hover text of the library's Refresh item with the key the key map gives Reload Folder,
@@ -261,6 +314,76 @@ mod tests {
             "Disk"
         );
         assert_eq!(catalog_library_disk_name(None, Some('E'), "key"), "E:");
+    }
+
+    #[test]
+    fn the_collections_section_has_its_own_texts() {
+        for (text, expected) in [
+            (LibraryText::Collections, "Collections"),
+            (LibraryText::NoCollections, "There are no collections yet."),
+            (
+                LibraryText::CollectionUnavailable,
+                "This collection cannot be opened. A newer version of RawStride may have made it.",
+            ),
+        ] {
+            assert_eq!(library_text(text), expected);
+        }
+        assert_eq!(collection_row_text("Osprey", true), "Osprey");
+        assert_eq!(
+            collection_row_text("Osprey", false),
+            "Osprey (cannot be opened)"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_file_of_collections_is_named_with_the_reason_and_what_to_do() {
+        let path = Path::new("smart-collections.json");
+        let json = serde_json::from_str::<serde_json::Value>("{\n?").unwrap_err();
+        for (error, reason) in [
+            (CollectionError::EmptyFile, "it is empty"),
+            (
+                CollectionError::Json(json),
+                "it is not valid JSON at line 2, column 1",
+            ),
+            (
+                CollectionError::InvalidFile,
+                "it is not a file of collections",
+            ),
+            (
+                CollectionError::InvalidId,
+                "a collection in it has no valid id",
+            ),
+            (
+                CollectionError::DuplicateId,
+                "two collections in it have the same id",
+            ),
+            (
+                CollectionError::InvalidName,
+                "a collection in it has no valid name",
+            ),
+            (
+                CollectionError::Read(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Åtkomst nekad.",
+                )),
+                "no access to it",
+            ),
+            (
+                CollectionError::Read(io::Error::from_raw_os_error(1117)),
+                "error 1117",
+            ),
+        ] {
+            assert_eq!(
+                collections_error_text(Some(path), &error),
+                format!(
+                    "The collections could not be read from smart-collections.json: {reason}. Mend the file or move it away, then start RawStride again."
+                )
+            );
+        }
+        assert_eq!(
+            collections_error_text(None, &CollectionError::NoLocalAppData),
+            "The collections cannot be used: the program's data folder was not found."
+        );
     }
 
     #[test]

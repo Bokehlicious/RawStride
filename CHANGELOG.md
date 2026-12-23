@@ -45,6 +45,12 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   after a question that says how many images go. Nothing on the disk changes, and a folder on a
   disk that is not connected is left alone.
 
+#### Catalog
+
+- Collections: a section below Catalog in the library's Catalog mode, with your smart collections. A
+  click opens a tab with the images that match the collection's rules, and the tab follows the catalog.
+  Collections cannot be made in RawStride yet, so the section is empty for now.
+
 #### Interface
 
 - An "×" at the right end of the preview's top line closes the preview with the mouse, as G does;

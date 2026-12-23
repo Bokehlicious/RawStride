@@ -97,7 +97,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
 4. **The section, the tab and the numbers**, in two tasks (the owner, 2026-12-23): each has a result of
    its own to check, and the count in the background is reviewed by itself.
 
-   **4a. The section and the tab** (T672; `rawstride`: the library, the catalog tab). The user notices:
+   **4a. The section and the tab** (T672, done; `rawstride`: the library, the catalog tab). The user notices:
    the section Collections below Catalog, in the mode Catalog only, collapsible and its state kept;
    a row per collection in alphabetical order with its name; a click opens its tab, or shows the one
    already open, also in the other mode's tabs (K-Q125).

@@ -668,3 +668,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T669](T669-smart-collection-rules-and-their-search.md) | The rules of a smart collection (All, Any or None) and the catalog's search, count and value lists by them (ADR 0030 K10a1) |
 | [T670](T670-smart-collection-numbers-measured.md) | The number of a smart collection, the images its tab shows, and its measurement on 500,000 images (ADR 0030 K10a1, K-Q213) |
 | [T671](T671-smart-collections-and-their-file.md) | The list of smart collections and its file beside the settings: names, identities, safe saving, and what a newer version wrote is kept (ADR 0030 K10a1) |
+| [T672](T672-the-collections-section-and-tab.md) | The library's section Collections and a collection's catalog tab, and what happens to open tabs when the collections are read again (ADR 0030 K10a1) |

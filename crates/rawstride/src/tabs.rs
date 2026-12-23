@@ -1175,6 +1175,26 @@ impl Tabs {
         deleted
     }
 
+    /// Closes the catalog tabs that `closes` names, in both sets, as `folder_deleted` closes a
+    /// deleted folder's. Returns whether the shown set's active tab was closed, and the search
+    /// ids of the closed tabs.
+    pub fn close_catalog_tabs(
+        &mut self,
+        closes: impl Fn(&CatalogSearch) -> bool,
+    ) -> (bool, Vec<u64>) {
+        let mut closed = Vec::new();
+        let mut closes = |tab: &Tab| {
+            let Some(search) = tab.catalog.as_ref().filter(|search| closes(search)) else {
+                return false;
+            };
+            closed.push(search.id);
+            true
+        };
+        let active = close_tabs(&mut self.tabs, &mut self.active, &mut closes);
+        close_tabs(&mut self.hidden, &mut self.hidden_active, &mut closes);
+        (active, closed)
+    }
+
     /// Remembers the current image of the active tab.
     pub fn set_current(&mut self, pos: usize) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
