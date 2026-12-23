@@ -37,9 +37,9 @@
   the catalog; writing.
 - **Rules:** `AGENTS.md` §3, §5 and §7; `docs/TESTING.md` §4.8 for tests that follow the worker's thread. No
   existing test is changed and no dependency is added. The work is done on Linux, where `check.ps1` and the
-  whole workspace do not build; the reviewer runs `check.ps1` on GitHub. Formatting, testing
-  and linting the crate on its own (`-p rawstride-metadata`) needs an exception from `AGENTS.md` §5, given for
-  L6's chain only; for L7's it waits for the owner.
+  whole workspace do not build; the reviewer runs `check.ps1` on GitHub. While working,
+  the crate may be formatted, tested and linted on its own (`-p rawstride-metadata`): an exception from
+  `AGENTS.md` §5 for L7's chain (owner, 2026-12-23), since the whole workspace does not build on Linux.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` and `git status` show only files named
   above and this task's file.
 
@@ -47,4 +47,5 @@
 
 | Date | Status | Note |
 |---|---|---|
-| 2026-12-23 | Blocked | Added. Waits for its cold read and for the owner: the crate checked on its own on Linux |
+| 2026-12-23 | Blocked | Added. Waits for its cold read |
+| 2026-12-23 | Blocked | The owner allowed the crate to be checked on its own on Linux, for L7's chain. The cold read was started and broke off without a report (the agent's usage limit); it is done before Open |

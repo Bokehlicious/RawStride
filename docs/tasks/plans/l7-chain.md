@@ -5,7 +5,8 @@ the owner, 2026-12-23). Written by the reviewer, 2026-12-23, the last task's lin
 
 **The two parts approved by the owner, 2026-12-23** (L7-Q2, L7-Q3): L7a writes nothing, L7b writes; one
 hand check when both are done; the code stays on the branch `l7/match-gpx-track` until then. The owner
-works from the phone, so `check.ps1` runs on GitHub on that branch. No task number is given until the
+works from the phone, so `check.ps1` runs on GitHub on that branch; while working on Linux a crate may be
+checked on its own (`-p`), an exception from `AGENTS.md` §5 for this chain (owner, 2026-12-23). No task number is given until the
 task before it is Done (`reviewing.md` §6 point 5).
 
 **Chain review (2026-12-23, a fresh agent; the reviewer checked in the code the findings that a wrong
