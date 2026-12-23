@@ -1656,12 +1656,25 @@ fn exiftool_reads_the_same_values() {
     let utf8 = Encoding::Utf8 {
         byte_order_mark: false,
     };
+    let declared = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{LIGHTROOM}");
+    let samples = SAMPLES.into_iter().chain([
+        ("golden", golden),
+        ("Lightroom with a declaration", declared.as_str()),
+    ]);
     // Every sample is read before the test fails, so that one run shows all the differences.
     let mut differences = Vec::new();
-    for (name, text) in SAMPLES.into_iter().chain([("golden", golden)]) {
+    for (name, text) in samples {
         let module = found_by_module(&SidecarBuild::read(text.as_bytes()).unwrap());
         let other_properties = with_other_property_prefixes(text);
         assert!(other_properties != text && other_properties.contains("<rdf:RDF "));
+        // Observed with ExifTool 13.68: a file that starts directly with its outermost element,
+        // without an XML declaration or an `xpacket` line before it, is read only in UTF-8 and
+        // with the usual prefixes of the frame. Otherwise ExifTool finds none of its values, though
+        // the module finds them all. It matters when RawStride writes the sidecar itself: a
+        // property that only the module finds is one ExifTool can neither read nor check, so the
+        // writing must refuse when the two do not find the same (docs/tasks/plans/h2-chain.md,
+        // task 2).
+        let starts_with_element = !text.starts_with("<?");
         for (kind, bytes, exiftool_finds_them) in [
             ("as it is", utf8.encode(text), true),
             (
@@ -1673,17 +1686,12 @@ fn exiftool_reads_the_same_values() {
                 "UTF-16",
                 Encoding::Utf16Le
                     .encode(&text.replace("encoding=\"UTF-8\"", "encoding=\"UTF-16\"")),
-                true,
+                !starts_with_element,
             ),
-            // With other prefixes for `x` and `rdf` too, ExifTool finds none of the values, though
-            // the file says the same and the module finds them all. It matters when RawStride
-            // writes the sidecar itself: a property that only one of the two finds would be
-            // written a second time or lost, so the writing must refuse when they do not find the
-            // same (docs/tasks/plans/h2-chain.md, task 2).
             (
                 "all prefixes changed",
                 utf8.encode(&with_other_prefixes(text)),
-                false,
+                !starts_with_element,
             ),
         ] {
             assert_eq!(
