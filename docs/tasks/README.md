@@ -91,6 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
+| [T690](T690-faster-collection-numbers.md) | The numbers of smart collections, counted faster | Blocked |
 
 ## Writing a task (owner and reviewer)
 
