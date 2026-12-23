@@ -40,7 +40,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - Chain review: a zone that is there but cannot be understood is told apart from no zone, so another
      zone is never used for it silently (L7-Q14).
    - Chain review: the read can be cancelled; it holds back later writes in the worker.
-2. **The window's calculation** (T678), without drawing. From the files, the images and the choices: which
+2. **The window's calculation** (T678, done), without drawing. From the files, the images and the choices: which
    image gets which position, and every count the window shows (L7-Q4–L7-Q9, L7-Q11).
    - The GPX files are read away from the interface's thread; time and memory for a file near the
      100 MB limit are measured (T675, L6-Q10).
@@ -64,6 +64,8 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - Chain review, split (L7-Q17): **3a** the window with the files, the choices and the counts;
      **3b** its map.
    - 3a shows the line of L7-Q19 only when there are such images, and "no track" before a usable file is chosen.
+   - The owner's GPX files are at most a day long, with a few thousand images (owner, 2026-12-23): no solution of
+     its own for very many images.
    - Chain review: reached from the Edit menu in the contact sheet, the map and the preview, in folder and
      catalog tabs. Greyed with no images shown and while a batch or a save of metadata runs, so no
      capture time is read that is about to change. With only images on disks not connected it says
