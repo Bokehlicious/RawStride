@@ -896,7 +896,7 @@ Ordinary named collections of picked images are not part of K10 (K-Q7).
 | # | Question | Answer |
 |---|---|---|
 | K-Q193 | Groups of rules | Not in K10: one rule already takes several values ("Keywords is one of lion, leopard"). They would only add "or" between different fields inside a collection that otherwise needs every rule. In `backlog.md`, taken up if the owner misses them |
-| K-Q194 | Moving dates | This Year, Last Year and Last … Days for Capture Date. An image without a capture date does not match |
+| K-Q194 | Moving dates | This Year, Last Year and Last … Days for Capture Date. An image without a capture date does not match. Last … Days counts today and ends with it, so Last 7 Days is today and the six days before. This Year is the whole calendar year. An image dated after today, from a camera with a wrong clock, is therefore found by This Year when the year is right, but not by Last … Days (owner, 2026-12-23, writing T691) |
 | K-Q195 | Edits and exports (**with K-Q62**) | Three yes or no rows, **Edited**, **Exported** and **Export Older Than Edit**, in folder and catalog tabs. In the catalog they are as of its last check (K-Q138) |
 
 **The quick collection (K10b):**
