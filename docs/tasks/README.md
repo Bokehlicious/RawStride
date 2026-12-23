@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T692](T692-reading-a-sidecars-build.md) | H2: reading how a sidecar is built | In progress |
+| [T692](T692-reading-a-sidecars-build.md) | H2: reading how a sidecar is built | Ready for review |
 
 ## Writing a task (owner and reviewer)
 
