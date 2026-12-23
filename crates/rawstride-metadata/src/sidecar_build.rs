@@ -1,7 +1,8 @@
 //! How a `.xmp` sidecar is built: where each of its properties stands (ADR 0032 §4 H2, Q-E15, Q-E27).
 //!
 //! From the whole file's bytes, [`SidecarBuild::read`] gives either a description of the file or the
-//! reason why RawStride does not change it itself. It opens no file and changes nothing. The
+//! reason why RawStride does not change it itself. [`SidecarBuild::change`] gives the bytes after
+//! some changes, and [`new_sidecar`] those of a new file. No file is opened. The
 //! description is made for replacing, adding or removing one property while every other byte stays
 //! as it is:
 //!
@@ -15,14 +16,22 @@
 //!
 //! Written from the XMP specification, Part 1 (`docs/references.md`).
 
+mod change;
+#[cfg(test)]
+mod change_tests;
+mod check;
 mod rdf;
 #[cfg(test)]
 mod tests;
 mod xml;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
+
+pub use change::{Action, Change, ChangeError, ChangeRefusal, new_sidecar};
+pub use check::CheckFault;
 
 /// The largest file that is read, in bytes.
 pub const MAX_BYTES: usize = 64_000_000;
@@ -244,6 +253,7 @@ pub struct ElementPlace {
     end_tag: u32,
     end: u32,
     scope: u32,
+    has_xml_attributes: bool,
 }
 
 impl ElementPlace {
@@ -290,6 +300,12 @@ impl ElementPlace {
     /// The prefixes known inside the element, its own declarations included.
     pub fn scope(self) -> Scope {
         Scope(self.scope)
+    }
+
+    /// Whether it has `xml:lang` or another attribute of XML itself, which would reach everything
+    /// in it.
+    pub fn has_xml_attributes(self) -> bool {
+        self.has_xml_attributes
     }
 }
 
@@ -498,6 +514,7 @@ fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Result<String, Refusa
 pub struct SidecarBuild {
     text: String,
     encoding: Encoding,
+    outermost: ElementPlace,
     rdf: ElementPlace,
     descriptions: Vec<ElementPlace>,
     properties: Vec<Property>,
@@ -531,6 +548,7 @@ impl SidecarBuild {
         let addresses = document.addresses;
         Ok(Self {
             encoding,
+            outermost: meaning.outermost,
             rdf: meaning.rdf,
             descriptions: meaning.descriptions,
             properties: meaning.properties,
@@ -553,6 +571,11 @@ impl SidecarBuild {
     /// The text at a place, as it is written.
     pub fn part(&self, place: Place) -> Option<&str> {
         self.text.get(place.range())
+    }
+
+    /// The outermost element: `x:xmpmeta`, or the `rdf:RDF` itself.
+    pub fn outermost(&self) -> ElementPlace {
+        self.outermost
     }
 
     /// The `rdf:RDF`, where an `rdf:Description` can be added when there is none.
@@ -629,6 +652,25 @@ impl SidecarBuild {
                     && self.address_of(scope, prefix) == Some(address))
                 .then_some(prefix)
             })
+    }
+
+    /// The numbers that the addresses in [`NAMESPACES`] have in this file.
+    fn known_addresses(&self) -> HashMap<u32, &'static str> {
+        self.addresses
+            .iter()
+            .zip(0..)
+            .filter_map(|(address, number)| {
+                NAMESPACES
+                    .iter()
+                    .find(|(_, known)| known == address)
+                    .map(|(_, known)| (number, *known))
+            })
+            .collect()
+    }
+
+    /// The declarations of the innermost element that has some.
+    fn declared_in(&self, scope: Scope) -> &[(Place, u32)] {
+        self.declared_around(scope).next().unwrap_or_default()
     }
 
     fn address_number(&self, number: u32) -> &str {

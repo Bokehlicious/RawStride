@@ -8,10 +8,10 @@ use crate::ExifTool;
 use crate::iptc_table::STRUCTS;
 use crate::properties;
 
-const GOLDEN: &[u8] = include_bytes!("../../tests/golden/raw.xmp");
+pub(super) const GOLDEN: &[u8] = include_bytes!("../../tests/golden/raw.xmp");
 
 /// Properties as attributes, several namespaces on one element, no `xpacket`.
-const LIGHTROOM: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 7.0-c000 1.000000, 0000/00/00-00:00:00        ">
+pub(super) const LIGHTROOM: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 7.0-c000 1.000000, 0000/00/00-00:00:00        ">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description rdf:about=""
     xmlns:xmp="http://ns.adobe.com/xap/1.0/"
@@ -71,7 +71,7 @@ const LIGHTROOM: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XM
 "#;
 
 /// An XML declaration, attributes and a list of structures in a namespace of its own.
-const DXO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+pub(super) const DXO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 5.5.0">
    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
       <rdf:Description rdf:about=""
@@ -105,7 +105,8 @@ const DXO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </x:xmpmeta>"#;
 
 /// `xpacket` lines with padding, one `rdf:Description` for each namespace, CRLF line ends.
-const PHOTO_MECHANIC: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\r
+pub(super) const PHOTO_MECHANIC: &str =
+    "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\r
 <x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"XMP Core 6.0.0\">\r
    <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\r
       <rdf:Description rdf:about=\"\"\r
@@ -135,7 +136,7 @@ const PHOTO_MECHANIC: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSz
 <?xpacket end=\"w\"?>";
 
 /// Attributes first, then lists whose items are structures without content.
-const DARKTABLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+pub(super) const DARKTABLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="XMP Core 4.4.0-Exiv2">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description rdf:about=""
@@ -181,7 +182,7 @@ const DARKTABLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </x:xmpmeta>
 "#;
 
-const SAMPLES: [(&str, &str); 4] = [
+pub(super) const SAMPLES: [(&str, &str); 4] = [
     ("Lightroom", LIGHTROOM),
     ("DxO PhotoLab", DXO),
     ("Photo Mechanic", PHOTO_MECHANIC),
@@ -212,20 +213,20 @@ const DECLARED: &str = r#"xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#
  xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
  xmlns:e="http://example.com/ns/1.0/""#;
 
-fn in_rdf(content: &str) -> String {
+pub(super) fn in_rdf(content: &str) -> String {
     format!(
         "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n<rdf:RDF {DECLARED}>{content}</rdf:RDF>\n</x:xmpmeta>"
     )
 }
 
 /// A sidecar with one `rdf:Description`.
-fn with(attributes: &str, properties: &str) -> String {
+pub(super) fn with(attributes: &str, properties: &str) -> String {
     in_rdf(&format!(
         "\n<rdf:Description rdf:about=\"\" {attributes}>{properties}</rdf:Description>\n"
     ))
 }
 
-fn read(text: &str) -> SidecarBuild {
+pub(super) fn read(text: &str) -> SidecarBuild {
     let build = SidecarBuild::read(text.as_bytes())
         .unwrap_or_else(|refusal| panic!("refused ({refusal}):\n{text}"));
     check_places(&build, text.as_bytes());
@@ -237,7 +238,7 @@ fn refusal(text: &str) -> Option<Refusal> {
 }
 
 /// The same sidecar with every prefix but `xml` changed.
-fn with_other_prefixes(text: &str) -> String {
+pub(super) fn with_other_prefixes(text: &str) -> String {
     with_changed(text, &PREFIXES)
 }
 
@@ -269,7 +270,7 @@ fn with_changed(text: &str, prefixes: &[&str]) -> String {
 }
 
 /// Checks that every place holds what it says, and that the places put together are the file.
-fn check_places(build: &SidecarBuild, bytes: &[u8]) {
+pub(super) fn check_places(build: &SidecarBuild, bytes: &[u8]) {
     assert!(
         build.encoding().encode(build.text()) == bytes,
         "not the same bytes"
@@ -472,7 +473,7 @@ fn shown(build: &SidecarBuild, value: &Value) -> String {
 }
 
 /// All properties, one on each line.
-fn all_shown(build: &SidecarBuild) -> Vec<String> {
+pub(super) fn all_shown(build: &SidecarBuild) -> Vec<String> {
     build
         .properties()
         .iter()
@@ -1406,7 +1407,7 @@ fn every_refusal_says_why() {
 
 /// Starts ExifTool and checks that it answers. Panics (fails the test) if it is unavailable
 /// (docs/TESTING.md §4.5).
-fn exiftool() -> ExifTool {
+pub(super) fn exiftool() -> ExifTool {
     let (started, source) = match std::env::var("PW_EXIFTOOL_PL") {
         Ok(pl) => (
             ExifTool::start_with("perl", &[&pl]),
@@ -1427,10 +1428,10 @@ fn exiftool() -> ExifTool {
     }
 }
 
-struct Folder(std::path::PathBuf);
+pub(super) struct Folder(pub(super) std::path::PathBuf);
 
 impl Folder {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let folder = std::env::temp_dir().join(format!(
             "rawstride-metadata-sidecar-build-{name}-{}",
             std::process::id()
@@ -1448,7 +1449,7 @@ impl Drop for Folder {
 }
 
 /// ExifTool's names of the samples' properties that are not in the property table.
-const OTHER_TAGS: [(&str, &str); 10] = [
+pub(super) const OTHER_TAGS: [(&str, &str); 10] = [
     ("exif:DateTimeOriginal", "XMP-exif:DateTimeOriginal"),
     ("exif:ExposureTime", "XMP-exif:ExposureTime"),
     ("exif:GPSAltitude", "XMP-exif:GPSAltitude"),
@@ -1477,7 +1478,7 @@ const GROUPS: [&str; 10] = [
 
 /// A text in the one form the two are compared in: dates with colons, positions and fractions as
 /// decimals. Every other text is left as it is, also one that is not a date or a number.
-fn comparable(id: &str, text: &str) -> String {
+pub(super) fn comparable(id: &str, text: &str) -> String {
     let number = match id {
         "exif:DateTimeOriginal" | "photoshop:DateCreated" | "xmp:CreateDate" => {
             return match text.split_once(['T', ' ']) {
@@ -1584,7 +1585,7 @@ fn made_comparable(id: &str, json: &Json) -> Json {
     }
 }
 
-fn read_with_exiftool(
+pub(super) fn read_with_exiftool(
     tool: &mut ExifTool,
     file: &std::path::Path,
 ) -> Result<Map<String, Json>, String> {

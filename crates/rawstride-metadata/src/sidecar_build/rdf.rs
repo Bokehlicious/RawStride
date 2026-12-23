@@ -11,6 +11,7 @@ use super::{
 };
 
 pub(super) struct Meaning {
+    pub outermost: ElementPlace,
     pub rdf: ElementPlace,
     pub descriptions: Vec<ElementPlace>,
     pub properties: Vec<Property>,
@@ -40,6 +41,7 @@ pub(super) fn read(document: &Document<'_>) -> Result<Meaning, Refusal> {
     }
 
     let mut meaning = Meaning {
+        outermost: element_place(document.elements.first().unwrap_or(rdf)),
         rdf: element_place(rdf),
         descriptions: Vec::new(),
         properties: Vec::new(),
@@ -456,6 +458,7 @@ fn element_place(element: &Element) -> ElementPlace {
         end_tag: element.end_tag,
         end: element.end,
         scope: element.scope,
+        has_xml_attributes: element.has_xml_attributes,
     }
 }
 

@@ -54,6 +54,8 @@ pub(super) struct Element {
     /// The element after this one and everything in it, in [`Document::elements`].
     pub next: u32,
     pub contents: Contents,
+    /// Whether it has an attribute of XML itself, such as `xml:lang`.
+    pub has_xml_attributes: bool,
 }
 
 pub(super) struct Attribute {
@@ -403,6 +405,11 @@ impl<'a> Reading<'a> {
             }
         }
         self.check_repeated_attributes(first_attribute)?;
+        let attributes = self.document.attributes.get(first_attribute..);
+        let has_xml_attributes = attributes
+            .unwrap_or_default()
+            .iter()
+            .any(|attribute| attribute.namespace == XML_ID);
 
         let number = self.document.elements.len();
         self.document.elements.push(Element {
@@ -418,6 +425,7 @@ impl<'a> Reading<'a> {
             end_attribute: at(self.document.attributes.len()),
             next: at(number + 1),
             contents: Contents::default(),
+            has_xml_attributes,
         });
         self.open.push(number);
         Ok(())
@@ -624,7 +632,7 @@ fn name_at(text: &str, from: usize, end: usize) -> Result<(Place, u32), Refusal>
 }
 
 /// A name without a colon.
-fn is_plain_name(name: &str) -> bool {
+pub(super) fn is_plain_name(name: &str) -> bool {
     name.chars().next().is_some_and(is_name_start) && name.chars().all(is_name_character)
 }
 
@@ -643,7 +651,7 @@ fn is_name_character(c: char) -> bool {
 }
 
 /// Whether XML allows the character in a document.
-fn is_allowed(c: char) -> bool {
+pub(super) fn is_allowed(c: char) -> bool {
     match c {
         '\t' | '\n' | '\r' => true,
         '\u{fffe}' | '\u{ffff}' => false,

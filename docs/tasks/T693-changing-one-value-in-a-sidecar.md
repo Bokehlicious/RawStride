@@ -1,4 +1,4 @@
-# T693. H2: changing single values, and a new sidecar — In progress
+# T693. H2: changing single values, and a new sidecar — Ready for review
 
 - **Why:** ADR 0032 H2, Q-E4, Q-E15, Q-E27; task 2a of `plans/h2-chain.md`. T692 finds where each value stands in
   a `.xmp` sidecar; this task changes, adds and removes those that are one text, such as a rating, a label, a rotation or
@@ -88,3 +88,4 @@
 |---|---|---|
 | 2026-12-23 | Open | Written from the chain's list. The owner said yes in advance to the same way of working as T692: an agent of its own writes the code and the reviewer reviews it, the crate is checked on its own on Linux, and `check.ps1` runs on GitHub on this branch. Waits for its cold read |
 | 2026-12-23 | In progress | Cold read (a fresh agent): nothing stops the task and nothing needs the owner. Written in: the check also looks at the changed places themselves, or a comment beside a removed property could go unnoticed; what is refused when every `rdf:Description` has a language; places that touch; looking up prefixes; white space at the ends of a text. Not split: one result |
+| 2026-12-23 | Ready for review | New `sidecar_build/change.rs` (`Change`, `Action`, `ChangeError`, `ChangeRefusal`, `SidecarBuild::change`, `new_sidecar`), `check.rs` (the check of point 7 and `CheckFault`) and `change_tests.rs` (30 tests). `SidecarBuild::outermost` and `ElementPlace::has_xml_attributes` say which elements have `xml:` attributes. In `tests.rs` only visibility changed. On Linux: `cargo test -p rawstride-metadata` 650 passed and 66 failed before, 679 and 67 after; the one more is this task's ExifTool test, and ExifTool is not there. Clippy: the same seven warnings as before, in other files; `rustfmt --check` on the files OK. Work measured on strange files of up to 50 MB with 100,000 to 400,000 changes: it follows the size (one quadratic step was found this way and corrected). **Not run:** `check.ps1` and the ExifTool test, so what it expects for white space at the ends, white space only, tabs and line breaks is a guess, collected in `READINGS`. The total in `docs/test-inventory.md` is the last one plus 30, not a run |
