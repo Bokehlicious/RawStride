@@ -75,20 +75,34 @@ fn check_packets(document: &Document<'_>) -> Result<(), Refusal> {
     for &(content, place) in &document.packets {
         let mut begin = false;
         let mut end = None;
+        let mut names = Vec::new();
         let mut from = content.range().start;
-        // Other text may follow in the first line, so a fault is not one here.
-        while let Ok(Some(attribute)) =
-            xml::next_attribute(document.text, from, content.range().end)
-        {
+        loop {
+            let attribute = match xml::next_attribute(document.text, from, content.range().end) {
+                Ok(Some(attribute)) => attribute,
+                Ok(None) => break,
+                // What follows in this line cannot be known, and may say that the file is
+                // read-only.
+                Err(_) => {
+                    unknown = true;
+                    break;
+                }
+            };
             from = attribute.value.range().end + 1;
-            match document.part(attribute.name) {
-                "begin" => begin = true,
-                "end" => end = end.or(Some(document.part(attribute.value))),
+            let name = document.part(attribute.name);
+            names.push((NONE, name));
+            match (name, document.part(attribute.value)) {
+                ("begin", _) => begin = true,
+                // Also when it is given twice, and whatever else is wrong in the lines.
+                ("end", "r") => return Err(Refusal::ReadOnly),
+                ("end", value) => end = Some(value),
                 _ => {}
             }
         }
+        if has_repeated(names.into_iter()) {
+            unknown = true;
+        }
         match (begin, end) {
-            (_, Some("r")) => return Err(Refusal::ReadOnly),
             (true, None) if place == PacketPlace::Before => begins += 1,
             (false, Some("w")) if place == PacketPlace::After => ends += 1,
             _ => unknown = true,

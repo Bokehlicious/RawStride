@@ -1265,6 +1265,92 @@ fn the_check_finds_a_wrong_place() {
     );
 }
 
+#[test]
+fn the_check_finds_more_with_a_change_than_was_asked_for() {
+    let wrong = Err(CheckFault::Place);
+    // A declaration that nothing uses goes with the attribute.
+    let label = [remove("xmp:Label")];
+    let text = with("xmlns:u=\"urn:u\" xmp:Label=\"a\" xmlns:v=\"urn:v\"", "");
+    let part = " xmp:Label=\"a\"";
+    assert_eq!(checked(&text, &label, &[("", part, "")]), Ok(()));
+    for from in [
+        " xmlns:u=\"urn:u\" xmp:Label=\"a\"",
+        " xmp:Label=\"a\" xmlns:v=\"urn:v\"",
+    ] {
+        assert_eq!(checked(&text, &label, &[("", from, "")]), wrong, "{from}");
+    }
+    assert_eq!(
+        checked(&text, &label, &[("", part, " xmlns:w=\"urn:w\"")]),
+        wrong
+    );
+
+    // The text is right, but its element went to the other side of a comment, or got a new tag.
+    let tool = [set("xmp:CreatorTool", "a")];
+    let new = "<xmp:CreatorTool>a</xmp:CreatorTool>";
+    assert_eq!(
+        checked(SMALL, &tool, &[("\"Red\">", "", new), ("   ", TOOL, "")]),
+        wrong
+    );
+    assert_eq!(
+        checked(SMALL, &tool, &[("<xmp:CreatorTool", ">Exempel 1.0", " >a")]),
+        wrong
+    );
+
+    // A new `rdf:Description` with more on it.
+    let none = in_rdf("\n");
+    let rating = [set("xmp:Rating", "1")];
+    let answer = |attributes: &str| {
+        let to =
+            format!("<rdf:Description{attributes}><xmp:Rating>1</xmp:Rating></rdf:Description>");
+        checked(&none, &rating, &[("ns/1.0/\">", "", &to)])
+    };
+    assert_eq!(answer(" xmlns:u=\"urn:u\" rdf:about=\"\""), Ok(()));
+    for more in ["rdf:type=\"a\"", "a=\"\""] {
+        assert_eq!(
+            answer(&format!(" rdf:about=\"\" {more}")),
+            Err(CheckFault::OtherProperty)
+        );
+    }
+    for (more, expected) in [
+        ("xml:space=\"default\"", Err(CheckFault::Value)),
+        ("xmlns=\"urn:u\"", wrong),
+    ] {
+        assert_eq!(
+            answer(&format!(" rdf:about=\"\" {more}")),
+            expected,
+            "{more}"
+        );
+    }
+
+    // The bytes of a property that cannot be changed are the same, but it is so for another reason.
+    let text = with(
+        "xmlns:q=\"http://example.com/q/\"",
+        "<e:p q:resource=\"a\" rdf:ID=\"b\"/>",
+    );
+    let part = ("xmlns:q=\"", "http://example.com/q/", RDF);
+    let reason = |text: &str| read(text).properties()[0].value.clone();
+    assert_eq!(reason(&text), Err(Unchangeable::Id));
+    assert_eq!(reason(&made(&text, &[part]).0), Err(Unchangeable::Resource));
+    assert_eq!(checked(&text, &[], &[part]), Err(CheckFault::OtherProperty));
+}
+
+#[test]
+fn the_check_takes_a_second_look() {
+    // Right code never gives a result that the second look stops, so the old text is spoiled
+    // after its first reading. Only the second look reads it again.
+    let text = with("", "<xmp:Label>a &amp; b</xmp:Label><e:a>1</e:a>");
+    let mut build = read(&text);
+    let changes = [remove("xmp:Label")];
+    let right = build.change(&changes).unwrap();
+    assert_eq!(right, with("", "<e:a>1</e:a>").as_bytes());
+    build.text = replaced(&text, "&amp;", "&amp.");
+    assert_eq!(build.text.len(), text.len());
+    assert_eq!(
+        build.change(&changes),
+        Err(ChangeError::Check(CheckFault::SecondReading))
+    );
+}
+
 /// The texts compared with ExifTool. Observed with ExifTool 13.68: it reads every one of them exactly
 /// as given from the file written here, in an element and in an attribute. In the file it writes
 /// itself, a text that begins with a space has one space less there ([`written_by_exiftool`]).

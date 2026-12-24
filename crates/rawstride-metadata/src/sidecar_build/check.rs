@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use super::change::{Action, Change, Changed, Key, key_of};
 use super::check_values::{Form, Values};
+use super::second_look::second_look;
 use super::values::NewValue;
 use super::xml::next_attribute;
 use super::{
@@ -34,6 +35,9 @@ pub enum CheckFault {
     /// Something in a property that was set, such as another language or a field that RawStride does
     /// not know, is not as it was.
     Detail,
+    /// All of that is right as it was read the first time, but not in the second reading
+    /// (`second_look`).
+    SecondReading,
 }
 
 impl fmt::Display for CheckFault {
@@ -46,6 +50,7 @@ impl fmt::Display for CheckFault {
             Self::OtherProperty => f.write_str("another property was changed"),
             Self::Value => f.write_str("a value is not the one that was to be saved"),
             Self::Detail => f.write_str("a detail that was to stay was changed"),
+            Self::SecondReading => f.write_str("a second reading of it found something else"),
         }
     }
 }
@@ -87,7 +92,8 @@ pub(super) fn check(
     let same = Same::new(old, new);
     check_values(&same, &asked, &forms, &before, &after)?;
     check_others(&same, &asked, &before, &after)?;
-    check_changed(old, new, &asked, &forms, &before, &after, changed)
+    check_changed(old, new, &asked, &forms, &before, &after, changed)?;
+    second_look(old.text(), bytes, changes)
 }
 
 /// Every part of the old text between the changed places stands in the new one, in order.

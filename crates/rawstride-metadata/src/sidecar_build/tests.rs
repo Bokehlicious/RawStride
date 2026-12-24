@@ -1254,6 +1254,188 @@ fn a_file_that_is_not_understood_is_refused() {
 }
 
 #[test]
+fn names_and_values_are_read_as_xml_says() {
+    // An attribute without a prefix does not take the default namespace.
+    let default = "xmlns=\"http://ns.adobe.com/xap/1.0/\" Rating=\"3\"";
+    let build = read(&with(default, ""));
+    assert_eq!(all_shown(&build), [":Rating NoNamespace"]);
+    let address = namespace_address("xmp").unwrap();
+    assert!(build.property(address, "Rating").is_none());
+    let build = read(&with("", &format!("<e:p {default}/>")));
+    assert_eq!(all_shown(&build), ["e:p NoNamespace"]);
+
+    // Every line end and tab in an attribute is a space of its own.
+    for (value, expected) in [
+        ("a\n\nb", "a  b"),
+        ("a\r\n\r\nb", "a  b"),
+        ("a\r\rb", "a  b"),
+        ("a\n\rb", "a  b"),
+        ("a\t\r\n b", "a   b"),
+    ] {
+        assert_eq!(
+            only_value(&format!("e:p='{value}'"), ""),
+            format!("e:p \"{expected}\""),
+            "{value:?}"
+        );
+    }
+
+    // References in a namespace's address and in a language are resolved.
+    let build = read(&with(
+        "xmlns:f='http://example.com/ns&#x2F;1&#46;0/' xmlns:g='http://example.com/?a&amp;b'",
+        "<f:p>a</f:p><g:p>b</g:p>",
+    ));
+    assert_eq!(all_shown(&build).first().unwrap(), r#"e:p "a""#);
+    assert!(build.property("http://example.com/?a&b", "p").is_some());
+    let alt = |second: &str| {
+        only_value(
+            "",
+            &format!(
+                "<e:p><rdf:Alt><rdf:li xml:lang=\"s&#118;\">a</rdf:li>\
+                 <rdf:li xml:lang=\"{second}\">b</rdf:li></rdf:Alt></e:p>"
+            ),
+        )
+    };
+    assert_eq!(alt("en"), r#"e:p Alt[sv "a", en "b"]"#);
+    assert_eq!(alt("sv"), "e:p RepeatedLanguage");
+    assert_eq!(alt("&#x53;V"), "e:p RepeatedLanguage");
+
+    // `xml` may be declared for its own address, and a middle dot stands inside a name.
+    let build = read(&with(
+        "xmlns:xml='http://www.w3.org/XML/1998/namespace'",
+        "<e:p\u{b7}q>a</e:p\u{b7}q>",
+    ));
+    assert_eq!(all_shown(&build), ["e:p\u{b7}q \"a\""]);
+    let syntax = Some(Refusal::NotWellFormed(XmlFault::Syntax));
+    for property in [
+        "<e:\u{b7}p/>",
+        // The Greek question mark, which looks like a semicolon.
+        "<e:p\u{37e}/>",
+        "<e:p e:q=`a`/>",
+        "<e:p e:q='a`/>",
+    ] {
+        assert_eq!(refusal(&with("", property)), syntax, "{property}");
+    }
+}
+
+#[test]
+fn white_space_that_is_not_xmls_is_text() {
+    for space in ['\u{a0}', '\u{85}', '\u{2003}', '\u{2028}', '\u{3000}'] {
+        let good = with("", "<e:p>a</e:p>");
+        assert_eq!(
+            refusal(&format!("{good}{space}")),
+            Some(Refusal::NotWellFormed(XmlFault::TextOutsideRoot))
+        );
+        assert_eq!(
+            refusal(&in_rdf(&space.to_string())),
+            Some(Refusal::OtherInRdf)
+        );
+        assert_eq!(
+            refusal(&with("", &space.to_string())),
+            Some(Refusal::UnknownFrame)
+        );
+        for property in [
+            format!("<e:p>{space}<rdf:Bag/></e:p>"),
+            format!("<e:p><rdf:Bag><rdf:li>a</rdf:li>{space}</rdf:Bag></e:p>"),
+            format!("<e:p rdf:parseType='Resource'>{space}<e:f/></e:p>"),
+        ] {
+            assert_eq!(only_value("", &property), "e:p MixedText", "{property}");
+        }
+        assert_eq!(
+            only_value("", &format!("<e:p>{space}</e:p>")),
+            format!("e:p {:?}", space.to_string())
+        );
+    }
+}
+
+#[test]
+fn the_xpacket_lines_are_read_strictly() {
+    let good = with("", "<e:p>a</e:p>");
+    let id = "id='W5M0MpCehiHzreSzNTczkc9d'";
+    let begin = format!("<?xpacket begin='' {id}?>");
+    let end = "<?xpacket end='w'?>";
+    let unknown = Some(Refusal::UnknownFrame);
+    let read_only = Some(Refusal::ReadOnly);
+    let around =
+        |begin: &str, end: &str| refusal(&format!("<?xpacket {begin}?>{good}<?xpacket {end}?>"));
+    let first = format!("begin='' {id}");
+    assert_eq!(around(&first, "end='w'"), None);
+    assert_eq!(
+        around(&format!("{first} bytes='9' other=\"a\" "), "end = 'w' "),
+        None
+    );
+
+    // Both in one line.
+    for (line, expected) in [
+        ("begin='' end='r'", read_only),
+        ("begin='' end='w'", unknown),
+    ] {
+        assert_eq!(refusal(&format!("<?xpacket {line}?>{good}")), expected);
+        assert_eq!(around(line, "end='w'"), expected);
+        assert_eq!(around(&first, line), expected);
+    }
+    // In another place than around the outermost element.
+    assert_eq!(refusal(&format!("{begin}{end}{good}")), unknown);
+    assert_eq!(refusal(&format!("{end}{good}")), unknown);
+    let inside = with("", &format!("{begin}<e:p>a</e:p>"));
+    assert_eq!(refusal(&format!("{inside}{end}")), unknown);
+    let inside = with("", "<?xpacket end='r'?>");
+    assert_eq!(refusal(&inside), read_only);
+    assert_eq!(refusal(&good.replace("</x:", "<![CDATA[]]></x:")), unknown);
+
+    // What cannot be read as attributes, wherever it stands in either line.
+    for fault in [
+        "a",
+        "a=",
+        "a=b",
+        "a='",
+        "a=\"b'",
+        "a='<'",
+        "='b'",
+        "1='b'",
+        "a:b:c='d'",
+        "a='b'c='d'",
+        "\u{a0}",
+    ] {
+        for line in [
+            format!("{fault} {first}"),
+            format!("begin='' {fault} {id}"),
+            format!("{first} {fault}"),
+        ] {
+            assert_eq!(around(&line, "end='w'"), unknown, "{line}");
+            // The other line is still read.
+            assert_eq!(around(&line, "end='r'"), read_only, "{line}");
+        }
+        for (line, expected) in [
+            (format!("{fault} end='w'"), unknown),
+            (format!("end='w' {fault}"), unknown),
+            (format!("end='r' {fault}"), read_only),
+        ] {
+            assert_eq!(around(&first, &line), expected, "{line}");
+        }
+    }
+    // An attribute twice, the same or not, among few and many.
+    let many: String = (0..20).map(|n| format!(" a{n}='b'")).collect();
+    for more in ["", many.as_str()] {
+        assert_eq!(around(&format!("{first}{more}"), "end='w'"), None);
+        for twice in ["begin=''", id, "a='b' a='c'"] {
+            let line = format!("{first}{more} {twice}");
+            assert_eq!(around(&line, "end='w'"), unknown, "{line}");
+            assert_eq!(around(&line, "end='r'"), read_only, "{line}");
+        }
+        for (line, expected) in [
+            ("end='w' end='w'", unknown),
+            ("end='x' end='w'", unknown),
+            ("end='w' end='r'", read_only),
+            ("end='r' end='w'", read_only),
+            ("a='b' a='c' end='r'", read_only),
+        ] {
+            let line = format!("{line}{more}");
+            assert_eq!(around(&first, &line), expected, "{line}");
+        }
+    }
+}
+
+#[test]
 fn the_limits_hold_exactly() {
     let frame = PHOTO_MECHANIC.replace("<?xpacket end", "{}<?xpacket end");
     let padded = |length: usize| {

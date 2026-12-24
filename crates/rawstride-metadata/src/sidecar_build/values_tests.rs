@@ -19,42 +19,42 @@ use crate::reconcile::{FileKind, IimDigest};
 use crate::value::{LangAlt, Metadata, StructValue, Value as Edited};
 use crate::write_plan::{ExifPresent, FileState, WriteSettings, XmpPresent, plan};
 
-fn text(text: &str) -> NewValue {
+pub(super) fn text(text: &str) -> NewValue {
     NewValue::Text(text.to_owned())
 }
 
-fn list(texts: &[&str]) -> NewValue {
+pub(super) fn list(texts: &[&str]) -> NewValue {
     NewValue::List(texts.iter().map(|text| (*text).to_owned()).collect())
 }
 
-fn languages(texts: &[(&str, &str)]) -> NewValue {
+pub(super) fn languages(texts: &[(&str, &str)]) -> NewValue {
     let owned = |(language, text): &(&str, &str)| ((*language).to_owned(), (*text).to_owned());
     NewValue::Languages(texts.iter().map(owned).collect())
 }
 
-fn field(name: &str, value: NewValue) -> NewField {
+pub(super) fn field(name: &str, value: NewValue) -> NewField {
     NewField {
         name: name.to_owned(),
         value: FieldValue::Set(value),
     }
 }
 
-fn kept(name: &str) -> NewField {
+pub(super) fn kept(name: &str) -> NewField {
     NewField {
         name: name.to_owned(),
         value: FieldValue::Kept,
     }
 }
 
-fn entry(from: Option<usize>, fields: Vec<NewField>) -> NewEntry {
+pub(super) fn entry(from: Option<usize>, fields: Vec<NewField>) -> NewEntry {
     NewEntry { from, fields }
 }
 
-fn city(name: &str) -> NewField {
+pub(super) fn city(name: &str) -> NewField {
     field("Iptc4xmpExt:City", text(name))
 }
 
-fn give<'a>(property: &'a str, value: &'a NewValue) -> Change<'a> {
+pub(super) fn give<'a>(property: &'a str, value: &'a NewValue) -> Change<'a> {
     Change {
         property,
         action: Action::SetValue(value),
@@ -75,15 +75,15 @@ fn refused(text: &str, property: &str, value: &NewValue) -> ChangeRefusal {
     reason(read(text).change(&[give(property, value)]), property)
 }
 
-const KEYWORDS: &str = "dc:subject";
-const TITLE: &str = "dc:title";
-const CONTACT: &str = "Iptc4xmpCore:CreatorContactInfo";
-const SHOWN: &str = "Iptc4xmpExt:LocationShown";
+pub(super) const KEYWORDS: &str = "dc:subject";
+pub(super) const TITLE: &str = "dc:title";
+pub(super) const CONTACT: &str = "Iptc4xmpCore:CreatorContactInfo";
+pub(super) const SHOWN: &str = "Iptc4xmpExt:LocationShown";
 const PERSONS: &str = "Iptc4xmpExt:PersonInImageWDetails";
-const ARTWORK: &str = "Iptc4xmpExt:ArtworkOrObject";
+pub(super) const ARTWORK: &str = "Iptc4xmpExt:ArtworkOrObject";
 
 /// Declares the two IPTC prefixes and `exif` on the `rdf:Description`.
-const IPTC: &str = "xmlns:Iptc4xmpCore=\"http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/\" \
+pub(super) const IPTC: &str = "xmlns:Iptc4xmpCore=\"http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/\" \
                     xmlns:Iptc4xmpExt=\"http://iptc.org/std/Iptc4xmpExt/2008-02-29/\" \
                     xmlns:exif=\"http://ns.adobe.com/exif/1.0/\"";
 
@@ -477,7 +477,7 @@ fn fields_as_new(
 }
 
 /// A value in which every text is there once more, with something after it.
-fn longer(value: &NewValue) -> NewValue {
+pub(super) fn longer(value: &NewValue) -> NewValue {
     let fields = |fields: &[NewField]| {
         fields
             .iter()
@@ -531,7 +531,7 @@ fn without_old(new: NewEntry) -> NewEntry {
 }
 
 /// Each property of the file that is not one text and that the table has, with its value.
-fn values_of(build: &SidecarBuild) -> Vec<(String, NewValue)> {
+pub(super) fn values_of(build: &SidecarBuild) -> Vec<(String, NewValue)> {
     build
         .properties()
         .iter()
@@ -554,7 +554,7 @@ fn value_in(build: &SidecarBuild, id: &str) -> Option<NewValue> {
 }
 
 /// The same value as it reads when it stands in a file: the entries come from themselves.
-fn as_read(value: &NewValue) -> NewValue {
+pub(super) fn as_read(value: &NewValue) -> NewValue {
     let fields = |fields: &[NewField]| {
         fields
             .iter()

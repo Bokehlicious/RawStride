@@ -23,6 +23,9 @@ mod check;
 mod check_values;
 mod nested;
 mod rdf;
+mod second_look;
+#[cfg(test)]
+mod second_look_tests;
 #[cfg(test)]
 mod tests;
 mod values;
