@@ -591,6 +591,11 @@ follow (`reviewing.md` §9). Sorted by what the user does.
   tab when the writing ends, or a question about a delete waits, and the button stays grey. Close
   the window and mark the images yourself. *Details:* the catalog has a new list for the tab that is
   held back until then, and it would clear the marks. (ADR 0028 L7-Q55, owner, 2026-12-24.)
+- **An import can close Match GPX Track.** *You notice:* you open the window while an import goes on,
+  and it vanishes, with the files and choices in it. Nothing has been written; open it again.
+  *Details:* the import makes a tab active when its first image, or the first of its next folder,
+  is placed, and the window closes when its tab is no longer the active one, as Adjust Capture
+  Time… does. Rare. (The review of the whole of ADR 0028 L7; owner, 2026-12-24.)
 
 ## Filter on text and metadata (ADR 0022)
 

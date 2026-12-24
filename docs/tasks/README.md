@@ -91,11 +91,14 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| – | None open: L7 awaits the owner's hand check, with a look at the library and the inspector (T697, T698) | – |
+| [T699](T699-each-run-keeps-its-summary.md) | L7: each run of Match GPX Track keeps its summary | Open |
+| [T700](T700-a-mended-gpx-file-is-read-again.md) | L7: a mended GPX file is read again | Open |
+| [T701](T701-one-write-at-a-time-in-every-spelling.md) | One write at a time to a file, however its folder is spelled | Open |
+| – | L7 awaits the owner's hand check, with a look at the library and the inspector (T697, T698) | – |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T699 next; T690–T696 are on other branches).
+- **Number:** the next free number after the highest in this folder and `done/` (T702 next; T690–T696 are on other branches).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

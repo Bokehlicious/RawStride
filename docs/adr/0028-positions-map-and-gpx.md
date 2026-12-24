@@ -781,12 +781,17 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q53 | The summary in two tasks | Yes: first the window with the numbers, then Mark Written Images. Still one hand check |
 | L7-Q54 | Remove Position for several images after F5, or after the folder was opened again, while the positions were written: grey, since the positions are not known until the map has been open | Accepted as a known limit |
 | L7-Q55 | Mark Written Images while a catalog tab's new list is held back by a compare or by a delete's confirmation that waits: greyed, since that list would clear the marks | Accepted as a known limit |
+| L7-Q56 | Several runs whose summaries have not been seen | Each tab keeps its own until it is closed; none takes the place of another. If their tabs are gone they come one after the other |
+| L7-Q57 | The status line when the run ends in another tab (L7-Q49) | "The writing of positions has ended. The summary is shown in the tab it was started from.", true also after Stop or a failure |
+| L7-Q58 | The line for images left out because of the metadata window | "… its position was being changed in the metadata window.", true also when that save fails |
+| L7-Q59 | A refused GPX file added again | It is read again, in its place in the list |
 
 L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's, L7-Q23–L7-Q26 from T680's, L7-Q27–L7-Q29 from T681's, L7-Q30 from the owner's question about the map (owner,
 2026-12-23), L7-Q31–L7-Q35 from T682's cold read, L7-Q36 from T683's review and L7-Q37–L7-Q39
 from T684's cold read (owner, 2026-12-24). L7-Q40–L7-Q45 come from T686's cold read and
 L7-Q46–L7-Q48 from T687's and L7-Q49–L7-Q53 from T688's and L7-Q54–L7-Q55
-from T689's (owner, 2026-12-24).
+from T689's (owner, 2026-12-24). L7-Q56–L7-Q59 come from two independent reviews of the whole of
+L7 (owner, 2026-12-24; T699, T700).
 
 L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
 for images on both sides of a clock change is not needed with L7-Q5 as changed.
