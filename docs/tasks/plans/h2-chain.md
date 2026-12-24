@@ -72,7 +72,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      ExifTool), and its listing of everything else is unchanged.
 
    - The split: **2a** (T693, done 2026-12-24) single values and a new sidecar; **2b** (T694, done 2026-12-24) lists, languages and
-     structures.
+     structures; **2c** (T695) a second reading in the check, after an independent review.
    - Chain review, 2b: a structure's fields that RawStride does not know are kept (Q-E31). Today they
      are left out by the reading (`build_struct`, `read.rs`) and lost when the structure is written, for example
      when a position is set on an image that has Location Created.
@@ -120,7 +120,8 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    - Chain review, 4b: today's check (`verify_copy`) never compares the values of what the plan changes; it only
      sees to it that nothing else changed. A wrong or missing value would pass. So 2's check runs at every
      write, and ExifTool's reading of the changed values in the copy must equal the plan's.
-   - From T692, 4b: reading a made-up file of 63 MB took up to 2.7 s and 1.3 GB (the agent's measurement on Linux).
+   - From T692, 4b: reading a made-up file of 63 MB took up to 2.7 s and 1.3 GB (the agent's measurement on Linux),
+     and changing one 2.4 GB (the independent review, 2026-12-24). Memory that runs out ends the program.
      Decide whether the write needs a lower limit than 64 MB; a larger sidecar goes to ExifTool as today.
    - From T693, 4b: ExifTool reads white space at the ends, tabs and line breaks from our files exactly as written. Its own
      write, given as an argument, loses one space at the start of a text, and an empty list elsewhere in the file
@@ -151,6 +152,8 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    From T694: so are, when that property is changed, an empty `<dc:subject/>`, a `dc:title` that is plain text, a list of
    places with an empty `<rdf:li/>` (`OtherForm`), and a structure written as attributes that is to get a list or a
    text in languages (`AttributeField`). ExifTool writes those.
+   From the review of T692: also count files with one `rdf:about` that is empty and one that is not (`DifferentAbout`), and files
+   with the address `http://purl.org/dc/1.1/`, which is not known as `dc`, so a second property would be added beside the old one.
 
    Then an independent code review (the safe write is changed), with the owner's yes, and the owner's hand
    check on copies: a rating, a label, a rotation, a title and keywords, a corrected capture time and a
