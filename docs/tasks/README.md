@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T696](T696-file-name-filter.md) | A filter on File Name alone hides images | Ready for review |
 
 ## Writing a task (owner and reviewer)
 
