@@ -131,6 +131,9 @@ pub enum WriteError {
         original: OriginalState,
         reason: String,
     },
+    /// The image no longer has the capture time its position was matched by, so nothing was
+    /// written (ADR 0028 L7-Q37).
+    CaptureTimeChanged,
 }
 
 impl From<Error> for WriteError {
@@ -165,6 +168,7 @@ impl From<EditError> for WriteError {
                     }
                 }
             }
+            EditError::CaptureTimeChanged => WriteError::CaptureTimeChanged,
             other @ (EditError::Unsupported(_)
             | EditError::Value(_)
             | EditError::Plan(_)
@@ -183,6 +187,7 @@ impl fmt::Display for WriteError {
             WriteError::NoJournal => f.write_str(NO_JOURNAL),
             WriteError::ExifToolTooOld => f.write_str(EXIFTOOL_TOO_OLD),
             WriteError::Other(m) => write!(f, "{m}"),
+            WriteError::CaptureTimeChanged => EditError::CaptureTimeChanged.fmt(f),
             WriteError::NotSafe {
                 stage,
                 original,
@@ -570,6 +575,16 @@ mod edit_error_tests {
             let text = error.to_string();
             assert_eq!(WriteError::from(error), WriteError::Other(text));
         }
+    }
+
+    #[test]
+    fn a_changed_capture_time_keeps_its_kind() {
+        let error = WriteError::from(EditError::CaptureTimeChanged);
+        assert_eq!(error, WriteError::CaptureTimeChanged);
+        assert_eq!(
+            error.to_string(),
+            "its capture time has changed since it was matched"
+        );
     }
 
     #[test]

@@ -12,9 +12,12 @@
 use std::path::{Path, PathBuf};
 
 use rawstride_metadata::date::IptcDate;
+use rawstride_metadata::edit::{Edit, EditError, EditOptions, PositionEdit};
 use rawstride_metadata::iim::{CodedCharset, Fallback};
+use rawstride_metadata::journal::Journal;
 use rawstride_metadata::read::{FileNotice, MetadataRead};
 use rawstride_metadata::reconcile::{FileKind, IimDigest};
+use rawstride_metadata::safe_write::{NoImageCheck, WriteReport};
 use rawstride_metadata::value::{ConflictRule, LangAlt, Origin, StructValue, Value};
 use rawstride_metadata::write_plan::{ExifPresent, XmpPresent};
 use rawstride_metadata::{
@@ -508,6 +511,49 @@ fn capture_time_sidecar(value: &str) -> String {
     )
 }
 
+/// The error, if any, of a matched position's write to `image`, whose capture time is
+/// `capture_time`. It must leave `image` and its sidecar as they were.
+fn matched_position_error(
+    et: &mut ExifTool,
+    image: &Path,
+    capture_time: ImageTime,
+    keep_existing: bool,
+) -> Option<EditError> {
+    let bytes = |image: &Path| {
+        (
+            std::fs::read(image).ok(),
+            std::fs::read(image.with_extension("xmp")).ok(),
+        )
+    };
+    let journal_dir = temp_dir("matched-journal");
+    let journal = Journal::open(&journal_dir).unwrap();
+    let before = bytes(image);
+    let result = et.write_edits_safely(
+        image,
+        &[Edit::MatchedPosition {
+            position: PositionEdit {
+                latitude: "10.5".to_string(),
+                longitude: "20.5".to_string(),
+                altitude: None,
+            },
+            capture_time,
+            keep_existing,
+        }],
+        &EditOptions::default(),
+        &NoImageCheck,
+        &journal,
+    );
+    assert_eq!(bytes(image), before, "{}", image.display());
+    let _ = std::fs::remove_dir_all(&journal_dir);
+    match result {
+        Ok(done) => {
+            assert_eq!(done.report, WriteReport::Unchanged, "{}", image.display());
+            None
+        }
+        Err(error) => Some(error),
+    }
+}
+
 /// The capture time with fraction and zone, and the position, of JPEGs and of RAW files with a
 /// sidecar (ADR 0028 L7, T677). The malformed XMP zone is written as text, not with ExifTool.
 #[test]
@@ -643,6 +689,19 @@ fn damaged_files_give_no_times_and_positions() {
     }
     let first = reads[0].1.as_ref().unwrap().capture_time.unwrap();
     assert_eq!((first.hour, first.zone), (15, ImageZone::Minutes(0)));
+    // The write of a matched position refuses the same files, and says why (T684).
+    for ((image, read), keep_existing) in reads
+        .iter()
+        .filter(|(_, read)| read.is_err())
+        .flat_map(|read| [(read, true), (read, false)])
+    {
+        let error = matched_position_error(&mut et, image, first, keep_existing);
+        assert!(
+            matches!(error, Some(EditError::Read(_))),
+            "{}: {error:?}, {read:?}",
+            image.display()
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -816,6 +875,21 @@ fn damaged_directories_give_no_times_and_positions() {
                 assert_eq!(origin, PositionOrigin::Camera);
             }
             _ => panic!("{name}: {read:?}"),
+        }
+    }
+
+    // The write of a matched position refuses the same files. The others have a position, which
+    // it leaves alone when asked (T684).
+    let matched = reads[0].1.as_ref().unwrap().capture_time.unwrap();
+    for (name, _, damage) in &files {
+        let error = matched_position_error(&mut et, &dir.join(name), matched, true);
+        match (error, damage) {
+            (Some(EditError::Read(error)), Some(damage)) => {
+                let error = error.to_string();
+                assert!(error.contains(damage), "{name}: {error}");
+            }
+            (None, None) => {}
+            (error, _) => panic!("{name}: {error:?}"),
         }
     }
 

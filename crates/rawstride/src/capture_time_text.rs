@@ -277,6 +277,9 @@ pub fn capture_error_text(name: &str, error: &WriteError) -> String {
             format!("{name}: not changed, the metadata tool could not write the file")
         }
         WriteError::NoJournal => format!("{name}: not changed, the write log could not be opened"),
+        WriteError::CaptureTimeChanged => {
+            format!("{name}: not changed, its capture time has changed since it was matched")
+        }
         WriteError::ExifToolTooOld => {
             format!(
                 "{name}: not changed, the metadata tool is too old or its version could not be read"

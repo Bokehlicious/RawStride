@@ -1517,7 +1517,9 @@ impl BatchEdits {
                 }
                 // `Entries` is never sent for a structure list (`ALL_LISTS`); the list fields are
                 // counted through `list_changes`.
-                Edit::Entries { .. } | Edit::Position { .. } => false,
+                Edit::Entries { .. } | Edit::Position { .. } | Edit::MatchedPosition { .. } => {
+                    false
+                }
             })
         };
         for list in EditorForm::ALL_LISTS {
@@ -4207,6 +4209,8 @@ pub enum WriteReason {
     QueueFull,
     /// The metadata worker has stopped.
     WorkerStopped,
+    /// The image no longer has the capture time its position was matched by (ADR 0028 L7-Q37).
+    CaptureTimeChanged,
 }
 
 /// The text of a write reason, each a whole sentence part from one template.
@@ -4230,6 +4234,9 @@ pub fn write_reason_text(reason: &WriteReason) -> String {
             .to_string(),
         WriteReason::QueueFull => "the metadata queue is full".to_string(),
         WriteReason::WorkerStopped => "metadata writing has stopped".to_string(),
+        WriteReason::CaptureTimeChanged => {
+            "its capture time has changed since it was matched".to_string()
+        }
     }
 }
 
@@ -6063,6 +6070,10 @@ mod tests {
             ),
             (WriteReason::QueueFull, "the metadata queue is full"),
             (WriteReason::WorkerStopped, "metadata writing has stopped"),
+            (
+                WriteReason::CaptureTimeChanged,
+                "its capture time has changed since it was matched",
+            ),
         ];
         for (reason, expected) in reasons {
             assert_eq!(write_reason_text(&reason), expected, "{reason:?}");

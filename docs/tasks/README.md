@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T684](T684-the-write-of-a-matched-position.md) | L7: the write of a matched position to one image | Open |
+| [T684](T684-the-write-of-a-matched-position.md) | L7: the write of a matched position to one image | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

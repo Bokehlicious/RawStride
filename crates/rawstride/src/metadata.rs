@@ -2982,6 +2982,7 @@ fn write_error_text(error: WriteError) -> String {
         // The metadata worker refuses rating writes while ExifTool is too old or its version
         // could not be read (ADR 0007 §11, D9, T101).
         WriteError::ExifToolTooOld => WriteReason::ExifToolTooOld,
+        WriteError::CaptureTimeChanged => WriteReason::CaptureTimeChanged,
         WriteError::Other(text) => return text,
         WriteError::NotSafe { original, .. } => match original {
             OriginalState::Intact => WriteReason::NotSafeIntact,
@@ -5038,6 +5039,14 @@ pub(crate) mod tests {
             }),
             "the file was written but the final check failed; the earlier version is kept as a \
              backup"
+        );
+    }
+
+    #[test]
+    fn a_changed_capture_time_gives_the_reason() {
+        assert_eq!(
+            write_error_text(WriteError::CaptureTimeChanged),
+            "its capture time has changed since it was matched"
         );
     }
 
