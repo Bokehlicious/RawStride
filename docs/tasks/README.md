@@ -91,9 +91,9 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T699](T699-each-run-keeps-its-summary.md) | L7: each run of Match GPX Track keeps its summary | Open |
-| [T700](T700-a-mended-gpx-file-is-read-again.md) | L7: a mended GPX file is read again | Open |
-| [T701](T701-one-write-at-a-time-in-every-spelling.md) | One write at a time to a file, however its folder is spelled | Open |
+| [T699](T699-each-run-keeps-its-summary.md) | L7: each run of Match GPX Track keeps its summary | Ready for review |
+| [T700](T700-a-mended-gpx-file-is-read-again.md) | L7: a mended GPX file is read again | Ready for review |
+| [T701](T701-one-write-at-a-time-in-every-spelling.md) | One write at a time to a file, however its folder is spelled | Ready for review |
 | – | L7 awaits the owner's hand check, with a look at the library and the inspector (T697, T698) | – |
 
 ## Writing a task (owner and reviewer)

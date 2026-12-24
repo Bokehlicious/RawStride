@@ -339,7 +339,7 @@ use capture_summary::{
     CaptureEnd, CaptureSummary, apply_to_marked_enabled, capture_end, summary_waits_for_delete,
 };
 use focus_point::{CropAnswer, FocusAnswer, FocusShape, crop_shade, crop_shape, focus_shape};
-use match_gpx_summary::{MatchedSummary, MatchedTab};
+use match_gpx_summary::{MatchedSummaries, MatchedSummary, MatchedTab};
 
 /// Width of the narrow star-condition list ("≥", "=", "≤", ADR 0014 §5.2, amendment 1).
 const CONDITION_COMBO_WIDTH: f32 = 40.0;
@@ -3818,9 +3818,9 @@ struct Loupe {
     capture_summary_buttons: Vec<egui::Id>,
     /// The tab the run that writes matched positions was started in, until the run has ended.
     matched_tab: Option<MatchedTab>,
-    /// The summary of the last such run (ADR 0028 L7, T688), until its window is closed; it can
-    /// wait for its tab and for other windows (`matched_summary_shown`).
-    matched_summary: Option<MatchedSummary>,
+    /// The summaries of such runs (ADR 0028 L7, T688, T699), each until its window is closed; they
+    /// can wait for their tabs, for other windows and for each other (`shown_matched_summary`).
+    matched_summaries: MatchedSummaries,
     capture_sort_due: bool,
     /// The tab paths of the filter read in flight (ADR 0022 S2), kept as the tab spells them so
     /// they are released even if the working directory changes.
@@ -18307,6 +18307,17 @@ impl Loupe {
         self.follow_tab_folders();
     }
 
+    /// A run of Match GPX Track and its summary know their tab and images by path (T688, T689,
+    /// T699): those of the run that goes on, and of every summary not closed yet, follow the
+    /// folder `old` that became `new`.
+    fn matched_folder_moved(&mut self, old: &Path, new: &Path) {
+        self.metadata.matched_folder_moved(old, new);
+        if let Some(tab) = &mut self.matched_tab {
+            tab.folder_moved(old, new);
+        }
+        self.matched_summaries.folder_moved(old, new);
+    }
+
     #[cfg(windows)]
     fn folder_succeeded(
         &mut self,
@@ -18352,10 +18363,7 @@ impl Loupe {
         // The remaining steps follow, after an undo too (T639 point 2); a change, not its undo,
         // becomes a step of its own (point 1).
         self.moves.undo.folder_moved(old, new);
-        // The summary of Match GPX Track knows its tab and images by path (T688, T689).
-        if let Some(summary) = &mut self.matched_summary {
-            summary.folder_moved(old, new);
-        }
+        self.matched_folder_moved(old, new);
         if undo.is_none() {
             self.moves.undo.push_folder(rawstride::FolderStep {
                 old: old.to_owned(),
@@ -21121,8 +21129,8 @@ impl Loupe {
 
     /// The same for the run that writes the positions matched to a track (ADR 0028 L7): its
     /// progress is polled and its end is taken, after this frame's answers have moved their pins.
-    /// Its summary (T688) takes the place of one not closed yet; when it waits for its tab, the
-    /// status line says so (L7-Q49).
+    /// Its summary (T688) joins those not closed yet (L7-Q56); when it waits for its tab, the
+    /// status line says so (L7-Q49, L7-Q57).
     fn finish_matched_run(&mut self, ctx: &egui::Context) {
         if self.metadata.matched_run_progress().is_some() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
@@ -21139,7 +21147,7 @@ impl Loupe {
         if summary.waits_for_tab(&self.tabs) {
             self.message = Some(match_gpx_summary_text(MatchGpxSummaryText::InItsTab).to_owned());
         }
-        self.matched_summary = Some(summary);
+        self.matched_summaries.add(summary);
         ctx.request_repaint();
     }
 
@@ -22536,53 +22544,82 @@ impl Loupe {
             && !matches!(self.open, OpenStep::Confirming(_))
     }
 
-    /// Whether the summary of Match GPX Track is shown this frame (ADR 0028 L7-Q49, T688): the
-    /// run's tab is the active one or is gone, and no other dialog is open. Of this window and the
-    /// capture-time summary, and of it and a delete's confirmation, the one drawn first stays;
-    /// with neither summary drawn the capture time's comes first. Only while this is true do the
-    /// others wait for this window, so no two wait for each other.
+    /// Whether a summary of Match GPX Track is shown this frame (`shown_matched_summary`).
     fn matched_summary_shown(&self) -> bool {
-        self.matched_summary.as_ref().is_some_and(|summary| {
-            (summary.ok_button.is_some() || self.capture_summary.is_none())
-                && !summary_waits_for_delete(
-                    true,
-                    matches!(self.delete, DeleteStep::Confirming(_)),
-                    self.delete_button.is_some(),
-                )
-                && self.folder_choice.is_none()
-                && !self.folder_run.as_ref().is_some_and(FolderRun::window)
-                && !self.folder_delete_window()
-                && self.metadata_window.is_none()
-                && self.template_window.is_none()
-                && self.filter_window.is_none()
-                && self.collection_window.is_none()
-                && self.capture_window.is_none()
-                && self.match_gpx.is_none()
-                && self.settings_window.is_none()
-                && !(self.import_dialog.is_some() && !self.import_hidden)
-                && !matches!(self.open, OpenStep::Confirming(_))
-                && self.position_question.is_none()
-                && self.remove_question.is_none()
-                && self.remove_missing_question.is_none()
-                && self.remove_folder_question.is_none()
-                && self.remove_collection_question.is_none()
-                && self.move_volume_question.is_none()
-                && !summary.waits_for_tab(&self.tabs)
-        })
+        self.shown_matched_summary().is_some()
     }
 
-    /// The two summaries. Which one is shown is decided before either is drawn: closed in this
-    /// frame, the first would otherwise let the other be drawn in the same one.
+    /// The summary of Match GPX Track shown this frame (ADR 0028 L7-Q49, T688), at most one: its
+    /// run's tab is the active one or is gone, and no other dialog is open. Of several the one
+    /// drawn first stays, or else the oldest is shown (L7-Q56, T699). Of this window and the
+    /// capture-time summary, and of it and a delete's confirmation, the one drawn first stays;
+    /// with neither summary drawn the capture time's comes first. Only while there is one do the
+    /// others wait for this window, so no two wait for each other. In the frame another one was
+    /// closed in it holds the program already and is drawn in the next (`draw_summaries`).
+    fn shown_matched_summary(&self) -> Option<usize> {
+        let index = self.matched_summaries.to_show(&self.tabs)?;
+        let drawn = self.matched_summaries.get(index)?.ok_button.is_some();
+        let shown = (drawn || self.capture_summary.is_none())
+            && !summary_waits_for_delete(
+                true,
+                matches!(self.delete, DeleteStep::Confirming(_)),
+                self.delete_button.is_some(),
+            )
+            && self.folder_choice.is_none()
+            && !self.folder_run.as_ref().is_some_and(FolderRun::window)
+            && !self.folder_delete_window()
+            && self.metadata_window.is_none()
+            && self.template_window.is_none()
+            && self.filter_window.is_none()
+            && self.collection_window.is_none()
+            && self.capture_window.is_none()
+            && self.match_gpx.is_none()
+            && self.settings_window.is_none()
+            && !(self.import_dialog.is_some() && !self.import_hidden)
+            && !matches!(self.open, OpenStep::Confirming(_))
+            && self.position_question.is_none()
+            && self.remove_question.is_none()
+            && self.remove_missing_question.is_none()
+            && self.remove_folder_question.is_none()
+            && self.remove_collection_question.is_none()
+            && self.move_volume_question.is_none();
+        shown.then_some(index)
+    }
+
+    /// The capture-time summary and those of Match GPX Track. Which one is shown is decided before
+    /// any is drawn: closed in this frame, the first would otherwise let the other be drawn in the
+    /// same one. Nor is one of Match GPX Track drawn when the key loop has closed one before it in
+    /// this frame: the key would reach it unseen (T699).
     fn draw_summaries(&mut self, ctx: &egui::Context) {
-        let matched = self.matched_summary_shown();
-        self.draw_capture_summary(ctx);
-        if matched {
-            self.draw_matched_summary(ctx);
-        } else if let Some(summary) = &mut self.matched_summary {
-            summary.ok_button = None;
-            summary.mark_button = None;
-            summary.forget_tab();
+        let mut matched = self.shown_matched_summary();
+        if matched.is_some() && self.matched_summaries.closed_in(ctx.cumulative_frame_nr()) {
+            matched = None;
+            ctx.request_repaint();
         }
+        self.draw_capture_summary(ctx);
+        self.matched_summaries.hide_all_but(matched);
+        if let Some(index) = matched {
+            self.draw_matched_summary(ctx, index);
+        }
+    }
+
+    /// A summary was closed in this frame, one of Match GPX Track or the capture time's.
+    fn note_summary_closed(&mut self, ctx: &egui::Context) {
+        let time = ctx.input(|input| input.time);
+        self.matched_summaries
+            .closed(ctx.cumulative_frame_nr(), time);
+    }
+
+    /// Whether a click in this frame can be the second one of a double click, whose first one
+    /// closed another window (T699). It never closes a summary of Match GPX Track or marks.
+    fn is_second_click(&self, ctx: &egui::Context) -> bool {
+        ctx.input(|input| {
+            let (pointer, button) = (&input.pointer, egui::PointerButton::Primary);
+            pointer.any_click()
+                && (pointer.button_double_clicked(button)
+                    || pointer.button_triple_clicked(button)
+                    || self.matched_summaries.click_was_for_the_closed(input.time))
+        })
     }
 
     /// Whether the list of `tab`, the active one, is what it will be when nothing more happens
@@ -22649,15 +22686,29 @@ impl Loupe {
         });
     }
 
-    /// The summary of Match GPX Track (ADR 0028 L7, T688), an `egui::Modal` as the capture-time
-    /// summary: its lines, scrolling when long, Mark Written Images when an image was written
-    /// (T689), and OK, focused when the window first appears. OK, Escape or a click outside closes
-    /// it, and so does Mark Written Images. A key pressed in its first frame does not: egui gives
-    /// Escape only to a modal that was on top in the frame before.
-    fn draw_matched_summary(&mut self, ctx: &egui::Context) {
-        let Some(mut summary) = self.matched_summary.take() else {
+    /// The summary of Match GPX Track at `index` (ADR 0028 L7, T688), an `egui::Modal` as the
+    /// capture-time summary: its lines, scrolling when long, Mark Written Images when an image was
+    /// written (T689), and OK, focused when the window first appears. OK, Escape or a click outside
+    /// closes it, and so does Mark Written Images; nothing does before it has been seen, nor a key
+    /// held down from before or a double click's second click (T699).
+    fn draw_matched_summary(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(mut summary) = self.matched_summaries.take(index) else {
             return;
         };
+        // egui presses the focused button also with a key that is held down.
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Enter | egui::Key::Space | egui::Key::Escape,
+                        pressed: true,
+                        repeat: true,
+                        ..
+                    }
+                )
+            });
+        });
         self.follow_summary_tab(ctx, &mut summary);
         let first = summary.ok_button.is_none();
         let any_written = summary.any_written();
@@ -22668,7 +22719,8 @@ impl Loupe {
             .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
         let lines = summary.lines();
         let screen = ctx.content_rect();
-        let modal = egui::Modal::new(egui::Id::unique("match-gpx-summary")).show(ctx, |ui| {
+        let id = egui::Id::unique(("match-gpx-summary", summary.number()));
+        let modal = egui::Modal::new(id).show(ctx, |ui| {
             ui.set_max_width((screen.width() * 0.9).min(540.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.heading(match_gpx_summary_text(MatchGpxSummaryText::Title));
@@ -22688,7 +22740,8 @@ impl Loupe {
                         ui.button(match_gpx_summary_text(MatchGpxSummaryText::Ok))
                     })
                     .inner;
-                if first || mark_had_focus && !can_mark {
+                // An Escape from before it was seen has taken the focus away.
+                if !summary.seen || mark_had_focus && !can_mark {
                     ok.request_focus();
                 }
                 (mark, ok)
@@ -22700,15 +22753,17 @@ impl Loupe {
         summary.mark_button = mark.as_ref().map(|mark| mark.id);
         let closed = ok.clicked() || modal.should_close();
         let marked = !closed && mark.as_ref().is_some_and(egui::Response::clicked);
+        if !(closed || marked) || !summary.seen || self.is_second_click(ctx) {
+            summary.seen = !first;
+            self.matched_summaries.put_back(index, summary);
+            return;
+        }
         if marked {
             self.mark_written_images(summary.to_mark());
         }
-        if closed || marked {
-            // A window that waited for this one, and the marks.
-            ctx.request_repaint();
-        } else {
-            self.matched_summary = Some(summary);
-        }
+        self.note_summary_closed(ctx);
+        // A window that waited for this one, and the marks.
+        ctx.request_repaint();
     }
 
     /// The summary of a capture-time batch (C5-Q9, C5-Q10, T389), an `egui::Modal` as the
@@ -22786,10 +22841,12 @@ impl Loupe {
             {
                 self.capture_left_out = None;
                 self.capture_summary = None;
+                self.note_summary_closed(ctx);
             }
             ctx.request_repaint();
         } else if ok || modal.should_close() {
             self.capture_summary = None;
+            self.note_summary_closed(ctx);
         }
     }
 
@@ -24215,22 +24272,33 @@ impl Loupe {
                     .any(|id| ctx.memory(|memory| memory.has_focus(*id)));
                 if key == egui::Key::Escape || (key == egui::Key::Enter && !button_focused) {
                     self.capture_summary = None;
+                    self.note_summary_closed(&ctx);
                 }
                 continue;
             }
             // The summary of Match GPX Track takes every key in the same way (T688), once it has
-            // been drawn: a key from before that belongs to what the user saw.
-            if self.matched_summary_shown()
-                && let Some(summary) = &self.matched_summary
-                && let Some(ok) = summary.ok_button
+            // been drawn: a key from before that belongs to what the user saw. When that was a
+            // summary just closed, the key does nothing, and neither does one held down or one
+            // from before the summary was seen (T699).
+            if let Some(index) = self.shown_matched_summary()
+                && let Some(summary) = self.matched_summaries.get(index)
             {
-                let button_focused = std::iter::once(ok)
-                    .chain(summary.mark_button)
-                    .any(|id| ctx.memory(|memory| memory.has_focus(id)));
-                if key == egui::Key::Escape || (key == egui::Key::Enter && !button_focused) {
-                    self.matched_summary = None;
+                if let Some(ok) = summary.ok_button {
+                    let button_focused = std::iter::once(ok)
+                        .chain(summary.mark_button)
+                        .any(|id| ctx.memory(|memory| memory.has_focus(id)));
+                    let closes =
+                        key == egui::Key::Escape || (key == egui::Key::Enter && !button_focused);
+                    if closes && summary.seen && !repeat {
+                        self.matched_summaries.take(index);
+                        self.note_summary_closed(&ctx);
+                    }
+                    continue;
                 }
-                continue;
+                let frame = ctx.cumulative_frame_nr();
+                if self.matched_summaries.key_was_for_the_closed(frame) {
+                    continue;
+                }
             }
             // The template window is modal (T293 point 4): every key goes to it, so neither an
             // import dialog behind it nor the program gets one. Escape closes an open "▼" list
@@ -30812,7 +30880,7 @@ fn prepare_loupe(
             capture_summary_focus: false,
             capture_summary_buttons: Vec::new(),
             matched_tab: None,
-            matched_summary: None,
+            matched_summaries: MatchedSummaries::default(),
             capture_sort_due: false,
             filter_read_paths: Vec::new(),
             exif_arrived: false,
@@ -52517,8 +52585,7 @@ mod tests {
                 const SUMMARY: &str = "Positions Written";
                 const CAPTURE: &str = "Capture Times Changed";
                 const DELETE: &str = "Delete to Recycle Bin";
-                const IN_ITS_TAB: &str =
-                    "Positions written. The summary is shown in the tab they were written from.";
+                const IN_ITS_TAB: &str = "The writing of positions has ended. The summary is shown in the tab it was started from.";
 
                 /// A folder dropped on the program.
                 #[derive(Debug)]
@@ -52588,7 +52655,18 @@ mod tests {
                 }
 
                 fn kept(window: &MapWindow) -> bool {
-                    window.loupe.matched_summary.is_some()
+                    waiting(window) > 0
+                }
+
+                /// The summaries not closed yet, the one that is seen among them.
+                fn waiting(window: &MapWindow) -> usize {
+                    let summaries = &window.loupe.matched_summaries;
+                    (0..).take_while(|&at| summaries.get(at).is_some()).count()
+                }
+
+                fn shown_summary(window: &MapWindow) -> &MatchedSummary {
+                    let index = window.loupe.shown_matched_summary().unwrap();
+                    window.loupe.matched_summaries.get(index).unwrap()
                 }
 
                 /// The summary is kept, not drawn, and holds nothing.
@@ -52610,7 +52688,11 @@ mod tests {
 
                 /// Opens a second folder's tab and makes it the active one.
                 fn open_other_tab(window: &mut MapWindow) -> PathBuf {
-                    let other = window.dir.join("other");
+                    open_tab_of(window, "other")
+                }
+
+                fn open_tab_of(window: &mut MapWindow, folder: &str) -> PathBuf {
+                    let other = window.dir.join(folder);
                     std::fs::create_dir_all(&other).unwrap();
                     let image = other.join("other.jpg");
                     std::fs::copy(&window.paths[0], &image).unwrap();
@@ -52696,7 +52778,7 @@ mod tests {
                     });
                     assert_eq!(red, [false, false, true, true, true, false, false, false]);
                     assert_eq!(window.loupe.message, None, "its tab is the active one");
-                    let ok = window.loupe.matched_summary.as_ref().unwrap().ok_button;
+                    let ok = window.loupe.matched_summaries.get(0).unwrap().ok_button;
                     assert!(ok.is_some() && focused(&window) == ok);
                     assert_seen_and_closed(&mut window, "at the end");
                 }
@@ -53235,7 +53317,7 @@ mod tests {
                     if was_matched {
                         assert!(loupe.capture_summary_buttons.is_empty());
                     } else {
-                        assert!(loupe.matched_summary.as_ref().unwrap().ok_button.is_none());
+                        assert!(loupe.matched_summaries.get(0).unwrap().ok_button.is_none());
                     }
                 }
 
@@ -53465,24 +53547,377 @@ mod tests {
                 }
 
                 #[test]
-                fn a_second_runs_summary_takes_the_place_of_the_first() {
-                    let mut window = MapWindow::new("gpx-sum-second");
-                    let files = window.photos(2);
-                    let mut worker = run_here(&mut window, &files);
-                    open_other_tab(&mut window);
-                    answer_all(&mut window, &mut worker);
-                    assert_waits(&mut window, "another tab");
+                fn each_tab_keeps_the_summary_of_its_own_run() {
+                    for second_first in [false, true] {
+                        let mut window = MapWindow::new(&format!("gpx-sum-each-{second_first}"));
+                        let files = window.photos(3);
+                        let mut worker = run_here(&mut window, &files[1..]);
+                        open_other_tab(&mut window);
+                        answer_all(&mut window, &mut worker);
+                        assert_waits(&mut window, "the second tab");
+                        let other = window.tab().files.to_vec();
+                        let mut worker = run_here(&mut window, &other);
+                        open_tab_of(&mut window, "third");
+                        window.loupe.message = None;
+                        answer_all(&mut window, &mut worker);
+                        assert_waits(&mut window, "the third tab");
+                        assert_eq!(window.loupe.message.as_deref(), Some(IN_ITS_TAB));
+                        assert_eq!(waiting(&window), 2);
 
+                        let mut tabs = [
+                            (files[1..].to_vec(), "2 images got a position.", vec![1, 2]),
+                            (other, "1 image got a position.", vec![0]),
+                        ];
+                        if second_first {
+                            tabs.reverse();
+                        }
+                        for (index, (images, line, marks)) in tabs.into_iter().enumerate() {
+                            let own = images[0].parent();
+                            let tabs = window.loupe.tabs.tabs();
+                            let at = tabs.iter().position(|tab| tab.folder.as_deref() == own);
+                            activate(&mut window, at.unwrap());
+                            assert_eq!(seen(&mut window), [SUMMARY], "{line}");
+                            let texts = shapes_text(&window.frame(vec![]));
+                            let mut got = texts.iter().filter(|text| text.contains("got a"));
+                            assert_eq!(got.next().map(String::as_str), Some(line));
+                            assert_eq!(got.next(), None, "{line}");
+                            press_mark(&mut window);
+                            assert_eq!(marked(&window), marks, "{line}");
+                            assert_eq!(seen(&mut window), [""; 0], "{line}");
+                            assert_eq!(waiting(&window), 1 - index);
+                        }
+                    }
+                }
+
+                /// The summary of a run of the active tab, or of one that is gone, that wrote
+                /// `images`. It is not drawn yet.
+                fn add_summary(window: &mut MapWindow, images: &[PathBuf], tab_gone: bool) {
+                    let tab = if tab_gone {
+                        Some(MatchedTab {
+                            folder: Some(window.dir.join("gone")),
+                            catalog_id: None,
+                        })
+                    } else {
+                        window.loupe.tabs.active().map(MatchedTab::of)
+                    };
+                    let outcomes = images.iter().map(|path| (path.clone(), written()));
+                    let summary = MatchedSummary::new(outcomes.collect(), tab);
+                    window.loupe.matched_summaries.add(summary);
+                }
+
+                fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
+                    egui::Event::Key {
+                        key,
+                        pressed,
+                        repeat: false,
+                        physical_key: None,
+                        modifiers: egui::Modifiers::NONE,
+                    }
+                }
+
+                fn without_focus(window: &MapWindow) {
+                    window.ctx.memory_mut(|memory| memory.stop_text_input());
+                    assert_eq!(focused(window), None);
+                }
+
+                #[test]
+                fn summaries_whose_tabs_are_gone_come_one_after_the_other() {
+                    let mut window = MapWindow::new("gpx-sum-three");
+                    let files = window.photos(3);
+                    for (key, focus) in [
+                        (egui::Key::Enter, true),
+                        (egui::Key::Enter, false),
+                        (egui::Key::Escape, true),
+                    ] {
+                        for count in 1..=3 {
+                            add_summary(&mut window, &files[..count], true);
+                        }
+                        let mut ids = Vec::new();
+                        for left in (0..3).rev() {
+                            assert_eq!(seen(&mut window), [SUMMARY], "{key:?} {left}");
+                            let line = match 3 - left {
+                                1 => "1 image got a position.".to_owned(),
+                                count => format!("{count} images got a position."),
+                            };
+                            assert!(shows(&window.frame(vec![]), &line), "{key:?} {left}");
+                            let summary = shown_summary(&window);
+                            let buttons = [summary.ok_button, summary.mark_button];
+                            assert_eq!(focused(&window), buttons[0], "{key:?} {left}");
+                            for id in buttons.map(Option::unwrap) {
+                                assert!(!ids.contains(&id), "{key:?} {left}: ids of its own");
+                                ids.push(id);
+                            }
+                            if !focus {
+                                without_focus(&window);
+                            }
+                            window.key(key, false);
+                            assert_eq!(waiting(&window), left, "{key:?} {focus}");
+                            if left == 0 {
+                                break;
+                            }
+                            assert!(shown_summary(&window).ok_button.is_none(), "not drawn yet");
+                            // The next one's first frame, and the second one, which is the first
+                            // that is seen.
+                            for _ in 0..2 {
+                                window.key(key, false);
+                                assert!(shown_summary(&window).ok_button.is_some());
+                                assert_eq!(waiting(&window), left, "{key:?} {focus}");
+                            }
+                            assert_eq!(window.tab().mode, ViewMode::Grid, "not for the program");
+                            assert!(window.loupe.dialog_open());
+                        }
+                        assert!(!window.loupe.dialog_open());
+                    }
+                }
+
+                #[test]
+                fn a_key_held_down_closes_only_one_summary() {
+                    let mut window = MapWindow::new("gpx-sum-held");
+                    let files = window.photos(3);
+                    for (key, on) in [
+                        (egui::Key::Enter, Some("OK")),
+                        (egui::Key::Enter, Some(MARK)),
+                        (egui::Key::Enter, None),
+                        (egui::Key::Space, Some("OK")),
+                        (egui::Key::Space, Some(MARK)),
+                        (egui::Key::Escape, Some("OK")),
+                    ] {
+                        let case = format!("{key:?} on {on:?}");
+                        mark_only(&mut window, &[]);
+                        for images in [&files[..1], &files[1..]] {
+                            add_summary(&mut window, images, false);
+                        }
+                        assert_eq!(seen(&mut window), [SUMMARY], "{case}");
+                        match on {
+                            Some(button) => _ = focus_stop(&mut window, button),
+                            None => without_focus(&window),
+                        }
+                        let marks = if on == Some(MARK) { vec![0] } else { vec![] };
+                        for _ in 0..30 {
+                            // egui itself tells the repeated ones from the first.
+                            window.frame(vec![key_event(key, true)]);
+                            assert_eq!(waiting(&window), 1, "{case}");
+                            assert_eq!(marked(&window), marks, "{case}");
+                        }
+                        assert_eq!(seen(&mut window), [SUMMARY], "{case}");
+                        assert!(shows(&window.frame(vec![]), "2 images got a position."));
+                        assert_eq!(window.tab().mode, ViewMode::Grid, "{case}");
+                        // Held down also on the button that marks.
+                        if key != egui::Key::Escape {
+                            focus_stop(&mut window, MARK);
+                            window.frame(vec![key_event(key, true)]);
+                            assert_eq!((waiting(&window), marked(&window)), (1, marks), "{case}");
+                        }
+                        window.frame(vec![key_event(key, false)]);
+                        window.frame(vec![key_event(key, true)]);
+                        window.frame(vec![key_event(key, false)]);
+                        assert_eq!(waiting(&window), 0, "{case}");
+                    }
+                }
+
+                /// A click without the second that `MapWindow::click` lets go by before it.
+                fn quick_click(window: &mut MapWindow, pos: egui::Pos2) {
+                    window.frame(vec![egui::Event::PointerMoved(pos), press(pos, true)]);
+                    window.frame(vec![press(pos, false)]);
+                }
+
+                #[test]
+                fn a_double_click_closes_only_one_summary() {
+                    let mut window = MapWindow::new("gpx-sum-double");
+                    let files = window.photos(3);
+                    // The time between the two clicks: Windows takes up to 0.9 seconds.
+                    for pause in [0.0, 0.2, 0.5, 0.85] {
+                        for on in ["OK", MARK, "outside"] {
+                            let case = format!("{on} {pause}");
+                            mark_only(&mut window, &[]);
+                            for image in &files {
+                                add_summary(&mut window, std::slice::from_ref(image), false);
+                            }
+                            assert_eq!(seen(&mut window), [SUMMARY], "{case}");
+                            let place = match on {
+                                "outside" => egui::pos2(500.0, 690.0),
+                                text => text_place(&mut window, text),
+                            };
+                            window.time += 2.0;
+                            quick_click(&mut window, place);
+                            assert_eq!(waiting(&window), 2, "{case}");
+                            let marks = if on == MARK { vec![0] } else { vec![] };
+                            assert_eq!(marked(&window), marks, "{case}");
+                            let titles = seen(&mut window);
+                            assert_eq!(titles, [SUMMARY], "{case}");
+                            window.time += pause;
+                            quick_click(&mut window, place);
+                            assert_eq!(waiting(&window), 2, "{case}");
+                            assert_eq!(marked(&window), marks, "{case}");
+                            // A click of its own closes the next one, and marks.
+                            window.time += 2.0;
+                            quick_click(&mut window, place);
+                            assert_eq!(waiting(&window), 1, "{case}");
+                            let marks = if on == MARK { vec![1] } else { vec![] };
+                            assert_eq!(marked(&window), marks, "{case}");
+                            assert_eq!(seen(&mut window), [SUMMARY], "{case}");
+                            window.key(egui::Key::Escape, false);
+                            assert!(!kept(&window), "{case}");
+                        }
+                    }
+                }
+
+                /// The first click closed another window, whose button had the same place.
+                #[test]
+                fn a_double_click_on_the_capture_times_summary_does_not_close_this_one() {
+                    let mut window = MapWindow::new("gpx-sum-double-capture");
+                    let files = window.photos(1);
+                    for pause in [0.0, 0.5] {
+                        capture_summary(&mut window);
+                        add_summary(&mut window, &files, false);
+                        assert_eq!(seen(&mut window), [CAPTURE]);
+                        let outside = egui::pos2(500.0, 690.0);
+                        window.time += 2.0;
+                        quick_click(&mut window, outside);
+                        assert!(window.loupe.capture_summary.is_none());
+                        assert_eq!(seen(&mut window), [SUMMARY]);
+                        window.time += pause;
+                        quick_click(&mut window, outside);
+                        assert_eq!(seen(&mut window), [SUMMARY], "{pause}");
+                        window.click(outside);
+                        assert!(!kept(&window));
+                    }
+                }
+
+                #[test]
+                fn the_summary_that_is_drawn_stays_when_another_could_be_shown() {
+                    let mut window = MapWindow::new("gpx-sum-stays");
+                    let files = window.photos(3);
+                    let home = window.loupe.tabs.active_index();
+                    open_other_tab(&mut window);
                     let other = window.tab().files.to_vec();
-                    let mut worker = run_here(&mut window, &other);
-                    assert_waits(&mut window, "the second run goes on");
-                    answer_all(&mut window, &mut worker);
+                    add_summary(&mut window, &other, false);
+                    activate(&mut window, home);
+                    let mut worker = run_here(&mut window, &files);
+                    add_summary(&mut window, &files[..2], false);
                     assert_eq!(seen(&mut window), [SUMMARY]);
-                    let shapes = window.frame(vec![]);
-                    assert!(shows(&shapes, "1 image got a position."));
-                    assert_seen_and_closed(&mut window, "the second");
-                    activate(&mut window, 0);
-                    assert_eq!(seen(&mut window), [""; 0], "the first is gone");
+                    let line = "2 images got a position.";
+                    assert!(shows(&window.frame(vec![]), line));
+                    let button = focus_stop(&mut window, MARK);
+
+                    // A run ends.
+                    answer_all(&mut window, &mut worker);
+                    window.frame(vec![]);
+                    // The tab of an older one goes, so that one could be shown too.
+                    let tabs = window.loupe.tabs.tabs();
+                    let gone = tabs
+                        .iter()
+                        .position(|tab| tab.folder != Some(window.dir.clone()));
+                    activate(&mut window, gone.unwrap());
+                    window.loupe.tab_action(crate::TabAction::Close);
+                    assert_eq!(window.tab().folder.as_ref(), Some(&window.dir));
+                    assert_eq!(waiting(&window), 3);
+                    for _ in 0..3 {
+                        assert!(shows(&window.frame(vec![]), line));
+                        assert_eq!(focused(&window), Some(button));
+                    }
+                    for line in [line, "1 image got a position.", "3 images got a position."] {
+                        assert_eq!(seen(&mut window), [SUMMARY]);
+                        assert!(shows(&window.frame(vec![]), line), "{line}");
+                        window.click_text("OK");
+                    }
+                    assert!(!kept(&window));
+                }
+
+                #[test]
+                fn a_summary_gives_way_when_its_tab_is_left_and_another_takes_its_turn() {
+                    let mut window = MapWindow::new("gpx-sum-gives-way");
+                    let files = window.photos(2);
+                    let home = window.loupe.tabs.active_index();
+                    open_other_tab(&mut window);
+                    let other = window.tab().files.to_vec();
+                    let away = window.loupe.tabs.active_index();
+                    add_summary(&mut window, &other, false);
+                    activate(&mut window, home);
+                    add_summary(&mut window, &files, false);
+                    for _ in 0..2 {
+                        for (tab, line) in [
+                            (home, "2 images got a position."),
+                            (away, "1 image got a position."),
+                        ] {
+                            // As an import that opens its tab.
+                            activate(&mut window, tab);
+                            assert_eq!(seen(&mut window), [SUMMARY]);
+                            assert!(shows(&window.frame(vec![]), line), "{line}");
+                            // Of the other one nothing is kept.
+                            let summaries = &window.loupe.matched_summaries;
+                            let drawn = |at| {
+                                let summary: &MatchedSummary = summaries.get(at).unwrap();
+                                summary.ok_button.is_some() || !summary.to_mark().is_empty()
+                            };
+                            assert_eq!([drawn(0), drawn(1)], [tab == away, tab == home]);
+                        }
+                    }
+                }
+
+                #[test]
+                fn the_capture_times_summary_comes_before_the_next_one() {
+                    let mut window = MapWindow::new("gpx-sum-two-capture");
+                    let files = window.photos(2);
+                    for (drawn_first, expected) in [
+                        (true, [SUMMARY, CAPTURE, SUMMARY]),
+                        (false, [CAPTURE, SUMMARY, SUMMARY]),
+                    ] {
+                        for escape in [false, true] {
+                            for count in 1..=2 {
+                                add_summary(&mut window, &files[..count], false);
+                            }
+                            if drawn_first {
+                                assert_eq!(seen(&mut window), [SUMMARY]);
+                            }
+                            capture_summary(&mut window);
+                            for title in expected {
+                                assert_eq!(seen(&mut window), [title], "{drawn_first} {escape}");
+                                if escape {
+                                    window.key(egui::Key::Escape, false);
+                                } else {
+                                    window.click_text("OK");
+                                }
+                            }
+                            assert!(!window.loupe.dialog_open());
+                        }
+                    }
+                }
+
+                #[test]
+                fn a_deletes_confirmation_is_never_seen_together_with_one_of_two_summaries() {
+                    let mut window = MapWindow::new("gpx-sum-two-delete");
+                    let files = window.photos(2);
+                    for (drawn_first, expected) in [
+                        (true, [SUMMARY, SUMMARY, DELETE]),
+                        (false, [DELETE, SUMMARY, SUMMARY]),
+                    ] {
+                        for escape in [false, true] {
+                            if !drawn_first {
+                                confirm_delete(&mut window, &files[0]);
+                                assert_eq!(seen(&mut window), [DELETE]);
+                            }
+                            for count in 1..=2 {
+                                add_summary(&mut window, &files[..count], false);
+                            }
+                            if drawn_first {
+                                assert_eq!(seen(&mut window), [SUMMARY]);
+                                confirm_delete(&mut window, &files[0]);
+                            }
+                            for title in expected {
+                                assert_eq!(seen(&mut window), [title], "{drawn_first} {escape}");
+                                if escape {
+                                    window.key(egui::Key::Escape, false);
+                                } else if title == DELETE {
+                                    window.click_text("Cancel");
+                                } else {
+                                    window.click_text("OK");
+                                }
+                            }
+                            assert!(!window.loupe.dialog_open() && !deleting(&window));
+                        }
+                    }
+                    assert!(files[0].is_file());
                 }
 
                 #[test]
@@ -53501,11 +53936,12 @@ mod tests {
                         ),
                     ];
                     let tab = window.loupe.tabs.active().map(MatchedTab::of);
-                    window.loupe.matched_summary = Some(MatchedSummary::new(outcomes, tab));
+                    let summary = MatchedSummary::new(outcomes, tab);
+                    window.loupe.matched_summaries.add(summary);
                     assert_eq!(seen(&mut window), [SUMMARY]);
                     let shapes = window.frame(vec![]);
                     for text in [
-                        "1 image was left out: its position was changed in the metadata window.",
+                        "1 image was left out: its position was being changed in the metadata window.",
                         "1 image was not reached, and is unchanged.",
                         "1 image failed:",
                         "frame-2.jpg: the position may or may not have been written.",
@@ -53546,7 +53982,8 @@ mod tests {
                 /// seen.
                 fn summary_here(window: &mut MapWindow, outcomes: Vec<(PathBuf, MatchedOutcome)>) {
                     let tab = window.loupe.tabs.active().map(MatchedTab::of);
-                    window.loupe.matched_summary = Some(MatchedSummary::new(outcomes, tab));
+                    let summary = MatchedSummary::new(outcomes, tab);
+                    window.loupe.matched_summaries.add(summary);
                     assert_eq!(seen(window), [SUMMARY]);
                 }
 
@@ -53560,7 +53997,7 @@ mod tests {
                     window.frame(vec![]);
                     let shapes = window.frame(vec![]);
                     assert!(shows(&shapes, MARK), "{:?}", shapes_text(&shapes));
-                    let summary = window.loupe.matched_summary.as_ref().unwrap();
+                    let summary = shown_summary(window);
                     let button = window.ctx.read_response(summary.mark_button.unwrap());
                     button.unwrap().enabled()
                 }
@@ -53575,8 +54012,9 @@ mod tests {
 
                 fn press_mark(window: &mut MapWindow) {
                     assert!(can_mark(window));
+                    let before = waiting(window);
                     window.click_text(MARK);
-                    assert!(!kept(window));
+                    assert_eq!(waiting(window), before - 1);
                 }
 
                 /// Nothing can be marked and nothing is said of images not seen; a click on the
@@ -53747,6 +54185,120 @@ mod tests {
                         press_mark(&mut window);
                         assert_eq!(marked_names(&window), names(left), "{what}");
                         assert_eq!(current_name(&window), names(left)[0], "{what}");
+                    }
+                }
+
+                /// A tab of the folder "Before" with two images, a run on them and on one in
+                /// another folder, and an older summary of the same tab. The first two have got
+                /// their positions, so the folder can be renamed.
+                fn run_on_two_folders(window: &mut MapWindow) -> (FakeSubmit, PathBuf) {
+                    let old = window.dir.join("Before");
+                    let files = copies(window, &["Before/a.jpg", "Before/b.jpg"]);
+                    let tabs = &mut window.loupe.tabs;
+                    tabs.open_in_active(old.clone(), files.clone(), 0).unwrap();
+                    window.loupe.load_activated_tab();
+                    add_summary(window, &files[1..], false);
+                    let elsewhere = window.paths[0].clone();
+                    let images = [files[0].clone(), elsewhere, files[1].clone()];
+                    let mut worker = run_here(window, &images);
+                    open_other_tab(window);
+                    answer_write(window, &mut worker, 0, position_written());
+                    answer_write(window, &mut worker, 2, position_written());
+                    assert_eq!(progress(window), Some((2, 3, false)));
+                    (worker, old)
+                }
+
+                /// The run of `run_on_two_folders` ends, and both summaries are found in the tab
+                /// of `folder` and mark its images.
+                fn assert_followed(
+                    window: &mut MapWindow,
+                    mut worker: FakeSubmit,
+                    folder: &Path,
+                    rename_again: impl FnOnce(&mut MapWindow),
+                ) {
+                    answer_write(window, &mut worker, 1, position_written());
+                    assert_eq!(progress(window), None);
+                    rename_again(window);
+                    window.frame(vec![]);
+                    assert_waits(window, "another tab");
+                    assert_eq!(waiting(window), 2);
+                    let tabs = window.loupe.tabs.tabs();
+                    let home = tabs
+                        .iter()
+                        .position(|tab| tab.folder.as_deref() == Some(folder));
+                    activate(window, home.unwrap());
+                    assert_eq!(seen(window), [SUMMARY]);
+                    assert_eq!(unseen_lines(window), [""; 0]);
+                    press_mark(window);
+                    assert_eq!(marked_names(window), ["b.jpg"], "the older one");
+                    assert_eq!(seen(window), [SUMMARY]);
+                    assert_eq!(unseen_lines(window), [not_shown(1)], "the one elsewhere");
+                    press_mark(window);
+                    assert_eq!(marked_names(window), ["a.jpg", "b.jpg"]);
+                }
+
+                /// The folder's tab, as `folder_succeeded` leaves it.
+                fn rename_folder_and_tab(window: &mut MapWindow, old: &Path, new: &Path) {
+                    std::fs::rename(old, new).unwrap();
+                    let list = |folder: &Path| {
+                        Some(["a.jpg", "b.jpg"].map(|name| folder.join(name)).to_vec())
+                    };
+                    window.loupe.tabs.follow_folder_move(old, new, &list);
+                    window.loupe.matched_folder_moved(old, new);
+                }
+
+                #[test]
+                fn a_run_that_goes_on_and_the_summaries_follow_a_renamed_folder() {
+                    for undone in [false, true] {
+                        let mut window = MapWindow::new(&format!("gpx-mark-follow-{undone}"));
+                        let (worker, old) = run_on_two_folders(&mut window);
+                        let new = window.dir.join("After");
+                        rename_folder_and_tab(&mut window, &old, &new);
+                        assert_eq!(progress(&window), Some((2, 3, false)));
+                        if undone {
+                            rename_folder_and_tab(&mut window, &new, &old);
+                        }
+                        let folder = if undone { old } else { new };
+                        assert_followed(&mut window, worker, &folder, |_| ());
+                    }
+                }
+
+                /// The last answer has come, but the program has not taken the run's end yet.
+                #[test]
+                fn a_run_that_has_just_ended_follows_a_renamed_folder() {
+                    let mut window = MapWindow::new("gpx-mark-follow-ended");
+                    let (worker, old) = run_on_two_folders(&mut window);
+                    let new = window.dir.join("After");
+                    assert_followed(&mut window, worker, &new, |window| {
+                        rename_folder_and_tab(window, &old, &new);
+                    });
+                }
+
+                /// The same through the program's own way after the worker's answer.
+                #[cfg(windows)]
+                #[test]
+                fn a_folder_renamed_while_the_run_goes_on_and_its_undo_are_followed() {
+                    for undone in [false, true] {
+                        let mut window = MapWindow::new(&format!("gpx-mark-program-{undone}"));
+                        let (worker, old) = run_on_two_folders(&mut window);
+                        let new = window.dir.join("After");
+                        std::fs::rename(&old, &new).unwrap();
+                        let ctx = window.ctx.clone();
+                        let loupe = &mut window.loupe;
+                        let action = rawstride_metadata::FolderAction::Rename("After".into());
+                        loupe.folder_succeeded(&ctx, &old, &new, &action, None);
+                        if undone {
+                            std::fs::rename(&new, &old).unwrap();
+                            let step = rawstride::FolderStep {
+                                old: old.clone(),
+                                new: new.clone(),
+                                kind: rawstride::FolderStepKind::Rename,
+                            };
+                            let back = rawstride_metadata::FolderAction::Rename("Before".into());
+                            loupe.folder_succeeded(&ctx, &new, &old, &back, Some(&step));
+                        }
+                        let folder = if undone { old } else { new };
+                        assert_followed(&mut window, worker, &folder, |_| ());
                     }
                 }
 
@@ -53940,6 +54492,28 @@ mod tests {
                     assert!(summary_delay(&mut window) > crate::WINDOW_POLL_INTERVAL);
                 }
 
+                /// Closed by a key, with no input after it.
+                #[test]
+                fn a_frame_is_asked_for_when_the_next_summary_waits_for_it() {
+                    for next in [false, true] {
+                        let mut window = MapWindow::new(&format!("gpx-sum-repaint-{next}"));
+                        let files = window.photos(1);
+                        for _ in 0..1 + usize::from(next) {
+                            add_summary(&mut window, &files, true);
+                        }
+                        assert!(summary_delay(&mut window) > crate::WINDOW_POLL_INTERVAL);
+                        let MapWindow { ctx, loupe, .. } = &mut window;
+                        let mut output = ctx.run_ui(Default::default(), |ui| {
+                            loupe.matched_summaries.take(0);
+                            loupe.note_summary_closed(ui.ctx());
+                            loupe.draw_summaries(ui.ctx());
+                        });
+                        output.textures_delta.clear();
+                        let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                        assert_eq!(delay.is_zero(), next);
+                    }
+                }
+
                 #[test]
                 fn in_a_catalog_tab_the_button_waits_for_the_searchs_answer() {
                     let mut window = MapWindow::new("gpx-mark-catalog");
@@ -54021,7 +54595,7 @@ mod tests {
                         // Greyed, the button gives the focus to OK.
                         window.frame(vec![]);
                         window.frame(vec![]);
-                        let ok = window.loupe.matched_summary.as_ref().unwrap().ok_button;
+                        let ok = window.loupe.matched_summaries.get(0).unwrap().ok_button;
                         assert!(ok.is_some() && focused(&window) == ok && ok != Some(button));
                         assert_greyed(&mut window, "the tab is gone");
                         assert_seen_and_closed(&mut window, "the tab is gone");
@@ -54171,7 +54745,7 @@ mod tests {
                     let mut window = MapWindow::new("gpx-mark-keys");
                     let files = window.photos(3);
                     let buttons = |window: &MapWindow| {
-                        let summary = window.loupe.matched_summary.as_ref().unwrap();
+                        let summary = window.loupe.matched_summaries.get(0).unwrap();
                         (summary.ok_button, summary.mark_button)
                     };
                     for (way, marks) in [
@@ -54238,11 +54812,11 @@ mod tests {
                     focus_stop(&mut window, MARK);
                     window.loupe.settings_window = Some(window.loupe.settings.clone());
                     assert_eq!(seen(&mut window), [""; 0]);
-                    let summary = window.loupe.matched_summary.as_ref().unwrap();
+                    let summary = window.loupe.matched_summaries.get(0).unwrap();
                     assert_eq!((summary.ok_button, summary.mark_button), (None, None));
                     window.loupe.settings_window = None;
                     assert_eq!(seen(&mut window), [SUMMARY]);
-                    let ok = window.loupe.matched_summary.as_ref().unwrap().ok_button;
+                    let ok = window.loupe.matched_summaries.get(0).unwrap().ok_button;
                     assert_eq!(focused(&window), ok);
                     press_mark(&mut window);
                     assert_eq!(marked(&window), [0, 1]);

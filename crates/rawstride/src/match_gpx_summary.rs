@@ -17,6 +17,10 @@ use crate::resolve_path;
 /// How many failed images are named. Tasks' error list keeps as many lines.
 const NAMED_FAILURES: usize = 200;
 
+/// After a summary was closed, a click so many seconds later can still be the second one of a
+/// double click. Windows lets the user set at most 0.9 seconds between the two.
+const DOUBLE_CLICK: f64 = 1.0;
+
 /// The tab a run was started in, known also when it has another place or is in the library mode
 /// not shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +48,15 @@ impl MatchedTab {
             .zip(tab.folder.as_deref())
             .is_some_and(|(own, open)| same_folder_lexically(own, open))
     }
+
+    /// The folder `old` became `new`: the tab, known by its folder, follows.
+    pub fn folder_moved(&mut self, old: &Path, new: &Path) {
+        if let Some(folder) = &mut self.folder
+            && let Some(followed) = followed_path(folder, old, new)
+        {
+            *folder = followed;
+        }
+    }
 }
 
 /// The written images as the tab shows them, found for one state of the tab.
@@ -67,7 +80,102 @@ struct StripState {
     drawn: bool,
 }
 
+/// The summaries the user has not closed (L7-Q56), the oldest first. At most one is drawn, and
+/// only that one has its `ok_button`. None is closed unseen, since its button cannot be had back.
+#[derive(Default)]
+pub(crate) struct MatchedSummaries {
+    list: Vec<MatchedSummary>,
+    last_number: u64,
+    /// The frame and the time a summary was closed last, this one's or the capture time's.
+    closed: Option<(u64, f64)>,
+}
+
+impl MatchedSummaries {
+    pub fn add(&mut self, summary: MatchedSummary) {
+        self.last_number += 1;
+        self.list.push(MatchedSummary {
+            number: self.last_number,
+            ..summary
+        });
+    }
+
+    pub fn get(&self, index: usize) -> Option<&MatchedSummary> {
+        self.list.get(index)
+    }
+
+    /// The one to show, when no other window is in its way: the one that is drawn, or else the
+    /// oldest, of those that do not wait for their tab (L7-Q49).
+    pub fn to_show(&self, tabs: &Tabs) -> Option<usize> {
+        let mut can_be_shown = self
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, summary)| !summary.waits_for_tab(tabs));
+        let first = can_be_shown.next()?;
+        let drawn = |(_, summary): &(usize, &MatchedSummary)| summary.ok_button.is_some();
+        let shown = if drawn(&first) {
+            first
+        } else {
+            can_be_shown.find(drawn).unwrap_or(first)
+        };
+        Some(shown.0)
+    }
+
+    /// Only the one at `drawn` is drawn in this frame.
+    pub fn hide_all_but(&mut self, drawn: Option<usize>) {
+        for (index, summary) in self.list.iter_mut().enumerate() {
+            if Some(index) != drawn {
+                summary.ok_button = None;
+                summary.mark_button = None;
+                summary.seen = false;
+                summary.forget_tab();
+            }
+        }
+    }
+
+    /// Takes one out to draw it; `put_back` follows unless it was closed.
+    pub fn take(&mut self, index: usize) -> Option<MatchedSummary> {
+        (index < self.list.len()).then(|| self.list.remove(index))
+    }
+
+    /// Puts back the one `take` took from `index`.
+    pub fn put_back(&mut self, index: usize, summary: MatchedSummary) {
+        self.list.insert(index.min(self.list.len()), summary);
+    }
+
+    /// A summary was closed in the frame with this number, at this time in seconds.
+    pub fn closed(&mut self, frame: u64, time: f64) {
+        self.closed = Some((frame, time));
+    }
+
+    pub fn closed_in(&self, frame: u64) -> bool {
+        self.closed.is_some_and(|(closed, _)| closed == frame)
+    }
+
+    /// Whether a key in this frame, in which no summary has been drawn yet, may have been meant for
+    /// the one closed in it or in the frame before.
+    pub fn key_was_for_the_closed(&self, frame: u64) -> bool {
+        self.closed_in(frame)
+            || frame
+                .checked_sub(1)
+                .is_some_and(|last| self.closed_in(last))
+    }
+
+    pub fn click_was_for_the_closed(&self, time: f64) -> bool {
+        self.closed
+            .is_some_and(|(_, closed)| time - closed < DOUBLE_CLICK)
+    }
+
+    pub fn folder_moved(&mut self, old: &Path, new: &Path) {
+        for summary in &mut self.list {
+            summary.folder_moved(old, new);
+        }
+    }
+}
+
 pub(crate) struct MatchedSummary {
+    /// Tells its window and what is in it from the others'; given by `MatchedSummaries::add`.
+    number: u64,
     /// Every image of the run, in its order.
     outcomes: Vec<(PathBuf, MatchedOutcome)>,
     pub tab: Option<MatchedTab>,
@@ -75,6 +183,9 @@ pub(crate) struct MatchedSummary {
     pub ok_button: Option<egui::Id>,
     /// The button Mark Written Images, there when an image was written.
     pub mark_button: Option<egui::Id>,
+    /// The user has seen it, so it can be closed: egui draws a new window's first frame invisible,
+    /// to find its size.
+    pub seen: bool,
     /// Kept while the tab is unchanged; `None` while its list is not known, or the tab is gone.
     in_tab: Option<WrittenInTab>,
 }
@@ -82,12 +193,18 @@ pub(crate) struct MatchedSummary {
 impl MatchedSummary {
     pub fn new(outcomes: Vec<(PathBuf, MatchedOutcome)>, tab: Option<MatchedTab>) -> Self {
         Self {
+            number: 0,
             outcomes,
             tab,
             ok_button: None,
             mark_button: None,
+            seen: false,
             in_tab: None,
         }
+    }
+
+    pub fn number(&self) -> u64 {
+        self.number
     }
 
     pub fn any_written(&self) -> bool {
@@ -150,9 +267,10 @@ impl MatchedSummary {
 
     /// The folder `old` became `new`: the tab, known by its folder, and the run's images follow.
     pub fn folder_moved(&mut self, old: &Path, new: &Path) {
-        let folder = self.tab.as_mut().and_then(|tab| tab.folder.as_mut());
-        let paths = self.outcomes.iter_mut().map(|(path, _)| path);
-        for path in paths.chain(folder) {
+        if let Some(tab) = &mut self.tab {
+            tab.folder_moved(old, new);
+        }
+        for (path, _) in &mut self.outcomes {
             if let Some(followed) = followed_path(path, old, new) {
                 *path = followed;
             }
@@ -314,8 +432,8 @@ mod tests {
             ),
             (
                 || MatchedOutcome::ChangedInWindow,
-                "1 image was left out: its position was changed in the metadata window.",
-                "2 images were left out: their position was changed in the metadata window.",
+                "1 image was left out: its position was being changed in the metadata window.",
+                "2 images were left out: their position was being changed in the metadata window.",
             ),
             (
                 || MatchedOutcome::NotReached,
@@ -373,7 +491,7 @@ mod tests {
             [
                 "2 images got a position.",
                 "3 images kept the position they had.",
-                "4 images were left out: their position was changed in the metadata window.",
+                "4 images were left out: their position was being changed in the metadata window.",
                 "5 images were not reached, and are unchanged.",
                 "6 images failed:",
             ]

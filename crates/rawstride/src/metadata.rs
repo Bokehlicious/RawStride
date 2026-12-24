@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use rawstride::{
     CaptureTime, EditorText, OrientationStore, OrientationWriter, Preserved, RatingKey,
     RatingRefused, RatingStore, RatingWriter, UNSUPPORTED_TEXT, WriteReason, capture_error_text,
-    capture_report_text, editor_text, match_gpx_not_known_text, match_gpx_not_reached_text,
-    notice_text, path_resolution_error_text, same_path_key, status_text, write_reason_text,
+    capture_report_text, editor_text, followed_path, match_gpx_not_known_text,
+    match_gpx_not_reached_text, notice_text, path_resolution_error_text, same_path_key,
+    status_text, write_reason_text,
 };
 use rawstride_metadata::FilterValues;
 use rawstride_metadata::edit::{Edit, EditReport};
@@ -593,7 +594,8 @@ struct MatchedRow {
 struct MatchedRun {
     /// In the order given, whatever order the answers come in.
     rows: Vec<MatchedRow>,
-    /// The row of each path, by `same_path_key`.
+    /// The row of each path, by `same_path_key`: the path it was given with, also when an image
+    /// that has its outcome has followed its folder since (`matched_folder_moved`).
     by_key: HashMap<Vec<String>, usize>,
     /// The first row whose turn has not come; no row from here on has been sent.
     next_to_send: usize,
@@ -2208,6 +2210,23 @@ impl MetadataCache {
             total: run.rows.len(),
             stopping: run.stopping,
         })
+    }
+
+    /// The folder `old` became `new`: the images of the matched run that have their outcome follow
+    /// it, so that its summary finds them. One without an outcome keeps the path it was or will
+    /// be sent with.
+    pub fn matched_folder_moved(&mut self, old: &Path, new: &Path) {
+        let rows = self.matched_run.iter_mut().flat_map(|run| &mut run.rows);
+        let answered = rows
+            .filter(|row| row.outcome.is_some())
+            .map(|row| &mut row.path);
+        let done = self.matched_run_done.iter_mut();
+        let done = done.flat_map(|done| done.outcomes.iter_mut().map(|(path, _)| path));
+        for path in answered.chain(done) {
+            if let Some(followed) = followed_path(path, old, new) {
+                *path = followed;
+            }
+        }
     }
 
     /// The matched run once every image has its outcome, taken once.
@@ -10612,6 +10631,75 @@ pub(crate) mod tests {
             };
             assert_eq!(outcome, expected, "{index}");
         }
+    }
+
+    #[test]
+    fn only_the_answered_images_of_a_matched_run_follow_their_folder() {
+        let (before, after) = (
+            image_path("rawstride-before"),
+            image_path("rawstride-after"),
+        );
+        let elsewhere = image_path("rawstride-before 2");
+        let paths = [
+            before.join("0.jpg"),
+            elsewhere.join("1.jpg"),
+            before.join("sub").join("2.jpg"),
+            before.join("3.jpg"),
+            elsewhere.join("4.jpg"),
+        ];
+        let images = paths.iter().cloned().enumerate();
+        let images = images.map(|(index, path)| (path, matched_edit(index)));
+        let mut worker = FakeSubmit::new([]);
+        // The last one waits for its turn.
+        worker.edits_capacity = Some(4);
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_matched_run(images.collect(), &mut worker));
+        for index in [2, 0] {
+            queue_edits_answer(&mut worker, index, position_written(Vec::new()));
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        let answered = |cache: &MetadataCache| cache.matched_run_progress().unwrap().answered;
+        assert_eq!(answered(&cache), 2);
+
+        cache.matched_folder_moved(&before, &after);
+        assert_eq!(answered(&cache), 2);
+        assert_eq!(
+            for_each_pending(&cache),
+            [1, 3, 4].map(|i| paths[i].clone())
+        );
+        assert!(cache.is_pending(&paths[3]) && !cache.is_pending(&after.join("3.jpg")));
+        assert!(!cache.is_pending(&paths[0]) && !cache.is_pending(&after.join("0.jpg")));
+
+        // The answers that come later reach their images, and so does the metadata window's save.
+        cache.position_changed_in_window(&paths[4]);
+        let failure = || WriteError::NotWritten("no".to_owned());
+        queue_edits_answer(&mut worker, 3, Err(failure()));
+        queue_edits_answer(&mut worker, 1, position_written(Vec::new()));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!cache.batch_running());
+
+        // Ended and not taken yet: every image has its outcome.
+        let third = image_path("rawstride-third");
+        cache.matched_folder_moved(&after, &third);
+        let followed = [
+            third.join("0.jpg"),
+            paths[1].clone(),
+            third.join("sub").join("2.jpg"),
+            paths[3].clone(),
+            paths[4].clone(),
+        ];
+        assert_eq!(
+            taken_outcomes(&mut cache, &followed),
+            [
+                written_outcome(),
+                written_outcome(),
+                written_outcome(),
+                failed_outcome(failure(), FileAfterFailure::Unchanged),
+                MatchedOutcome::ChangedInWindow,
+            ]
+        );
+        // Nothing to follow.
+        cache.matched_folder_moved(&third, &before);
     }
 
     #[test]

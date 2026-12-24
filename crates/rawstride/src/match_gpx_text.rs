@@ -389,7 +389,7 @@ pub fn match_gpx_summary_text(text: MatchGpxSummaryText) -> &'static str {
         MatchGpxSummaryText::Ok => "OK",
         MatchGpxSummaryText::MarkWritten => "Mark Written Images",
         MatchGpxSummaryText::InItsTab => {
-            "Positions written. The summary is shown in the tab they were written from."
+            "The writing of positions has ended. The summary is shown in the tab it was started from."
         }
     }
 }
@@ -436,10 +436,11 @@ pub fn match_gpx_summary_line(line: MatchGpxSummaryLine, count: usize) -> Option
         Line::KeptPosition if one => "1 image kept the position it had.".to_owned(),
         Line::KeptPosition => format!("{count} images kept the position they had."),
         Line::ChangedInWindow if one => {
-            "1 image was left out: its position was changed in the metadata window.".to_owned()
+            "1 image was left out: its position was being changed in the metadata window."
+                .to_owned()
         }
         Line::ChangedInWindow => format!(
-            "{count} images were left out: their position was changed in the metadata window."
+            "{count} images were left out: their position was being changed in the metadata window."
         ),
         Line::NotReached if one => "1 image was not reached, and is unchanged.".to_owned(),
         Line::NotReached => format!("{count} images were not reached, and are unchanged."),
