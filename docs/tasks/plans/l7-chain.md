@@ -1,6 +1,6 @@
 # ADR 0028 L7: the chain
 
-The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q30 §4.17;
+The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q35 §4.17;
 the owner, 2026-12-23). Written by the reviewer, 2026-12-23, the last task's lines first.
 
 **The two parts approved by the owner, 2026-12-23** (L7-Q2, L7-Q3): L7a writes nothing, L7b writes; one
@@ -78,6 +78,17 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      track is thinned out for the drawing only.
    - 3b (T682; L7-Q30): a preview in the window; it zooms to the track, and shows only the track and the matched images. No
      heading.
+   - **3b in two (L7-Q35).** **3b-1** (T682): the map with the track, its view, wheel, focus and tiles. **3b-2**: the images
+     on it, from T682's first draft and its cold read:
+     - Exactly the images of `MatchResult::to_write`, at the positions that would be written, from the same result as the
+       counts and the button, in the same frame; none of the tab's other pins, none of those left out.
+     - Grouped in the frame itself and not by `MapClusters`, whose old pins stay until its thread answers; again only
+       when the images to be written or their places have changed. Pins with numbers as the Map view's, over the line.
+     - L7-Q19's images yellow, a pin with a number too if any of its images is one; `ImageToWrite` gets
+       `in_clock_change`. The line of the counts ends "(yellow)" (L7-Q31), so `match_gpx_text.rs` is in the task.
+     - While "Calculating…" the track stands without images. A change of the images never moves the view.
+     - Clicks on pins do nothing.
+     - Tests: the pins and their places when the zone, the list, a box and the gap change.
    - **3a in two (L7-Q22).** **3a-1** (T679, done): the command, the window, the images and their read, every list of open
      dialogs, closing. **3a-2** (T680): what follows, from T679's first draft and its cold read:
      - *GPX files:* "Add…" opens Windows' file dialog for one or several `.gpx` files; the function that takes the
