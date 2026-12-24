@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T687](T687-the-write-button-and-its-row-in-tasks.md) | L7: the write button of Match GPX Track, and its row in Tasks | Blocked |
+| [T687](T687-the-write-button-and-its-row-in-tasks.md) | L7: the write button of Match GPX Track, and its row in Tasks | Open |
 
 ## Writing a task (owner and reviewer)
 

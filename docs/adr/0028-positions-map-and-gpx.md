@@ -771,10 +771,14 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q43 | Unsaved edits in the metadata window for an image that gets its position meanwhile | Accepted as a known limit: a later save of Location Created can put the old position back there. The position that RawStride uses first stays right |
 | L7-Q44 | The text when the program is closed during the write | "40 images were not reached when positions were written, and are unchanged."; for an image where it is not known: "TN1.ARW: the position may or may not have been written." |
 | L7-Q45 | The write button in two tasks | Yes: first the RAW pairs and the texts at exit, then the button, the row in Tasks and the pins. Still one hand check |
+| L7-Q46 | What is shown after Stop | No numbers, since the images not reached would count: "Stopping…" in Tasks and "Writing positions: stopping…" in the status line |
+| L7-Q47 | Where it is said that the write could not start | In the window, above its buttons, since it can cover the status line; the window stays with its GPX files |
+| L7-Q48 | Positions and IPTC values, which are not read for any tab while the positions are written, so that another folder's images are not on the map until then | Accepted as a known limit, as for Set Position for Marked |
 
 L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's, L7-Q23–L7-Q26 from T680's, L7-Q27–L7-Q29 from T681's, L7-Q30 from the owner's question about the map (owner,
 2026-12-23), L7-Q31–L7-Q35 from T682's cold read, L7-Q36 from T683's review and L7-Q37–L7-Q39
-from T684's cold read (owner, 2026-12-24). L7-Q40–L7-Q45 come from T686's cold read (owner, 2026-12-24).
+from T684's cold read (owner, 2026-12-24). L7-Q40–L7-Q45 come from T686's cold read and
+L7-Q46–L7-Q48 from T687's (owner, 2026-12-24).
 
 L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
 for images on both sides of a clock change is not needed with L7-Q5 as changed.
