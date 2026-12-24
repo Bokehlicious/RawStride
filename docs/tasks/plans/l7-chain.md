@@ -191,7 +191,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      contact sheet and the map, and only when the current one is among them. Greyed when the tab is gone.
    - Images hidden by a filter are not marked; the text says how many (L7-Q13).
    - Chain review: the summary waits for other open dialogs.
-   - **5 in two (L7-Q53).** **5a** (T688, done): the window with the numbers, and when it is shown. **5b** (T689), from T688's first draft and its cold read:
+   - **5 in two (L7-Q53).** **5a** (T688, done): the window with the numbers, and when it is shown. **5b** (T689, done), from T688's first draft and its cold read:
      - *The button* marks exactly the images whose outcome is `Written` and that are in the tab's `visible` when it is clicked; the marks there were go. One image alone is marked too: `Tab::click_group` clears the
        marking for one. The first in display order becomes current, the list scrolls to it, the preview closes, and the window closes. `cancel_pending_current_after_move` as for other clicks.
      - *Greyed* when the tab is gone, nothing was written, none of the written images is shown, or the tab's list is not known yet: a folder tab with a star or label filter shows nothing until its ratings are read

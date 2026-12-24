@@ -594,6 +594,11 @@ follow (`reviewing.md` §9). Sorted by what the user does.
 
 ## Filter on text and metadata (ADR 0022)
 
+- **A filter on File Name alone can hide images that match.** *You notice:* in a folder tab, with
+  File Name as the only row in the filter, images are missing that have the name you asked for.
+  *Details:* an image that nothing has been read from yet counts as unknown and is not shown, and
+  this filter asks for no read, since a name needs none (`Tab::refilter`, `Filter::needs`). Seen in
+  a test window by T689's agent and in the code, not tried in the program; older than L7.
 - *An ExifTool that hangs* (T337, 2026-11-26): `execute` has no read timeout, so an ExifTool that
   hangs on one file blocks the metadata worker, the filter's reads as every other request. A
   task only if it is seen in use.
