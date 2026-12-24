@@ -64,6 +64,13 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   images whose place is seen on the map, and follows when you drag, zoom or resize it. Ticking it
   unticks "Show only images without a position". Marked images and the current image stay so when
   they leave the area.
+- Edit ▸ Match GPX Track… gives images positions from GPX files, by the time each was taken: the
+  marked images or all shown. The window shows the tracks and the images on a map, and counts those
+  that get a position and those that do not, with the reason. You choose the time zone of images
+  without one, the longest gap in the track, whether images that have a position are left as they
+  are, and whether the altitude goes along. Write {n} Images writes the positions while you go on
+  working; Tasks and the status line show how far it is, and Stop in Tasks ends it. An image that
+  could not be written is listed in Tasks.
 
 ### Changed
 

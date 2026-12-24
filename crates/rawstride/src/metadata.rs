@@ -547,6 +547,30 @@ pub(crate) struct MatchedRunDone {
     pub outcomes: Vec<(PathBuf, MatchedOutcome)>,
 }
 
+impl MatchedRunDone {
+    /// The lines for Tasks' error list. The failures come after the notices: the list shows the
+    /// last line first, and when it is full it drops the first ones.
+    pub fn error_lines(&self) -> Vec<String> {
+        let (mut lines, mut failures) = (Vec::new(), Vec::new());
+        for (path, outcome) in &self.outcomes {
+            match outcome {
+                MatchedOutcome::Written { notices } => {
+                    let notices = notices.iter();
+                    lines.extend(notices.map(|notice| file_notice_text(path, notice)));
+                }
+                MatchedOutcome::Failed { error, file } => {
+                    failures.push(matched_failure_text(path, error, *file));
+                }
+                MatchedOutcome::LeftAsItWas
+                | MatchedOutcome::ChangedInWindow
+                | MatchedOutcome::NotReached => {}
+            }
+        }
+        lines.append(&mut failures);
+        lines
+    }
+}
+
 /// How far the run that writes matched positions has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MatchedProgress {
@@ -2130,7 +2154,6 @@ impl MetadataCache {
     /// else, and the editor's single write can run alongside. False, and nothing sent, for no
     /// images, for a path given twice, while the last run has not been taken, and while the
     /// editor's write or any batch runs.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_matched_run(
         &mut self,
         images: Vec<(PathBuf, Edit)>,
@@ -2179,7 +2202,6 @@ impl MetadataCache {
     }
 
     /// `None` while no matched run runs.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn matched_run_progress(&self) -> Option<MatchedProgress> {
         self.matched_run.as_ref().map(|run| MatchedProgress {
             answered: run.answered,
@@ -2565,40 +2587,10 @@ impl MetadataCache {
                 if batch.window_image.as_deref() == Some(path) {
                     batch.notices = report.notices;
                 } else {
-                    for notice in &report.notices {
-                        match notice {
-                            WriteNotice::ConflictKept { property } => {
-                                batch.kept.push(editor_text(&EditorText::ConflictKept {
-                                    file: file_name(path),
-                                    property: property.clone(),
-                                }));
-                            }
-                            WriteNotice::QualifiersKept { property } => {
-                                batch.kept.push(editor_text(&EditorText::QualifiersKept {
-                                    file: file_name(path),
-                                    property: property.clone(),
-                                }));
-                            }
-                            WriteNotice::Truncated { property } => {
-                                batch.kept.push(editor_text(&EditorText::TruncatedInIim {
-                                    file: file_name(path),
-                                    property: property.clone(),
-                                }));
-                            }
-                            WriteNotice::IimConvertedToUtf8 => {
-                                batch
-                                    .kept
-                                    .push(editor_text(&EditorText::IimRewrittenAsUtf8 {
-                                        file: file_name(path),
-                                    }));
-                            }
-                            WriteNotice::DigestNotWritten => {
-                                batch.kept.push(editor_text(&EditorText::NoDigestWritten {
-                                    file: file_name(path),
-                                }));
-                            }
-                        }
-                    }
+                    let notices = report.notices.iter();
+                    batch
+                        .kept
+                        .extend(notices.map(|notice| file_notice_text(path, notice)));
                 }
             }
             Err(error) => batch
@@ -3211,9 +3203,9 @@ impl UnsavedRatings {
             None => self
                 .pending
                 .push(match_gpx_not_known_text(&file_name(path))),
-            Some(MatchedOutcome::Failed { error, .. }) => self
-                .failed
-                .push(save_failed_text(path, write_error_text(error.clone()))),
+            Some(MatchedOutcome::Failed { error, file }) => {
+                self.failed.push(matched_failure_text(path, error, *file));
+            }
             Some(MatchedOutcome::NotReached) => self.not_reached += 1,
             Some(
                 MatchedOutcome::Written { .. }
@@ -3381,6 +3373,37 @@ fn save_failed_text(path: &Path, reason: String) -> String {
     })
 }
 
+/// A failed write of a matched position. One whose outcome nobody knows may have been written:
+/// "Could not save" is said of it only with the text of a lost write, which says so itself.
+fn matched_failure_text(path: &Path, error: &WriteError, file: FileAfterFailure) -> String {
+    if file == FileAfterFailure::NotKnown && !matches!(error, WriteError::Lost(_)) {
+        match_gpx_not_known_text(&file_name(path))
+    } else {
+        save_failed_text(path, write_error_text(error.clone()))
+    }
+}
+
+/// A notice of the write of `path`, naming the file, for a list of several images.
+fn file_notice_text(path: &Path, notice: &WriteNotice) -> String {
+    let file = file_name(path);
+    editor_text(&match notice {
+        WriteNotice::ConflictKept { property } => EditorText::ConflictKept {
+            file,
+            property: property.clone(),
+        },
+        WriteNotice::QualifiersKept { property } => EditorText::QualifiersKept {
+            file,
+            property: property.clone(),
+        },
+        WriteNotice::Truncated { property } => EditorText::TruncatedInIim {
+            file,
+            property: property.clone(),
+        },
+        WriteNotice::IimConvertedToUtf8 => EditorText::IimRewrittenAsUtf8 { file },
+        WriteNotice::DigestNotWritten => EditorText::NoDigestWritten { file },
+    })
+}
+
 pub(crate) fn submit_error(error: SubmitError) -> String {
     match error {
         SubmitError::QueueFull => write_reason_text(&WriteReason::QueueFull),
@@ -3454,7 +3477,7 @@ pub(crate) mod tests {
         pub(crate) events: VecDeque<WorkerEvent>,
         next_write_id: RequestId,
         /// When set, every accepted write is answered with this result on the next `try_recv`.
-        write_result: Option<Result<(), String>>,
+        pub(crate) write_result: Option<Result<(), String>>,
         /// The images of every `read_metadata` call, with the id each was given.
         metadata_reads: Vec<(RequestId, PathBuf)>,
         focus_reads: Vec<PathBuf>,
@@ -3482,7 +3505,7 @@ pub(crate) mod tests {
         /// this limit of accepted writes (T392).
         shared_capacity: Option<usize>,
         /// When true, editor, template and capture-time writes answer `Stopped`.
-        edits_stopped: bool,
+        pub(crate) edits_stopped: bool,
         /// The image, target, image extensions and suffixes of every `move_image` call, with the
         /// id each was given (T173).
         move_images: Vec<MoveImageCall>,
@@ -11061,6 +11084,63 @@ pub(crate) mod tests {
             };
             assert_eq!(outcome, expected, "{index}");
         }
+    }
+
+    #[test]
+    fn a_matched_runs_lines_for_tasks_are_its_notices_and_then_its_failures() {
+        let property = || "photoshop:City".to_owned();
+        let failed = |error, file| failed_outcome(error, file);
+        let unknown = FileAfterFailure::NotKnown;
+        let outcomes = [
+            failed(WriteError::ReadOnly, FileAfterFailure::Unchanged),
+            // Nobody knows whether these were written: only the lost one's own text says so.
+            failed(WriteError::Other("the worker stopped".into()), unknown),
+            failed(WriteError::Lost("a panic".into()), unknown),
+            MatchedOutcome::Written {
+                notices: vec![
+                    WriteNotice::ConflictKept {
+                        property: property(),
+                    },
+                    WriteNotice::DigestNotWritten,
+                ],
+            },
+            written_outcome(),
+            MatchedOutcome::LeftAsItWas,
+            MatchedOutcome::ChangedInWindow,
+            MatchedOutcome::NotReached,
+        ];
+        let done = MatchedRunDone {
+            outcomes: matched_images(outcomes.len())
+                .into_iter()
+                .map(|(path, _)| path)
+                .zip(outcomes)
+                .collect(),
+        };
+        let file = |index: usize| format!("rawstride-matched-{index}.jpg");
+        let failures = [
+            "Could not save metadata for rawstride-matched-0.jpg: the file is read-only",
+            "rawstride-matched-1.jpg: the position may or may not have been written.",
+            "Could not save metadata for rawstride-matched-2.jpg: the write stopped \
+             unexpectedly; the file may have been changed",
+        ];
+        let notices = [
+            editor_text(&EditorText::ConflictKept {
+                file: file(3),
+                property: property(),
+            }),
+            editor_text(&EditorText::NoDigestWritten { file: file(3) }),
+        ];
+        let expected = [notices.to_vec(), failures.map(str::to_owned).to_vec()].concat();
+        assert_eq!(done.error_lines(), expected);
+
+        // The box at exit says the same of each failure.
+        let mut unsaved = UnsavedRatings::default();
+        for (path, outcome) in &done.outcomes {
+            unsaved.add_matched(path, Some(outcome));
+        }
+        assert_eq!(unsaved.failed, failures);
+        assert!(unsaved.pending.is_empty());
+        assert_eq!(unsaved.not_reached, 1);
     }
 
     #[test]

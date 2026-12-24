@@ -21,7 +21,8 @@ use inspector::{ExifInspector, ExifReader, ExifShown, exif_rows, exif_state_text
 use inspector_text::{InspectorText, exif_label, file_time_text, inspector_text};
 use metadata::{
     BatchSummary, CaptureAnswer, CaptureBatchDone, DeleteAnswer, EditorEvent, InspectorState,
-    MetadataCache, MetadataSubmit, MoveAnswer, StatusLine, WriteAnswer, WrittenValue,
+    MatchedProgress, MetadataCache, MetadataSubmit, MoveAnswer, StatusLine, WriteAnswer,
+    WrittenValue,
 };
 use rawstride::clipping::{ClipChoice, MarkColour, MarkColours, OverlayCache, overlay_uv};
 use rawstride::collection_window::{CollectionDraft, DraftRule, RuleDraft, RuleField};
@@ -233,7 +234,10 @@ use rawstride::{
 };
 use rawstride::{LabValues, apply_shapes};
 use rawstride::{MapSource, MapTiles, TileStatus, TileUse, map_empty_error_text, map_tile_folder};
-use rawstride::{MatchGpxWindowText, match_gpx, match_gpx_not_opened_text, match_gpx_window_text};
+use rawstride::{
+    MatchGpxWindowText, match_gpx, match_gpx_not_opened_text, match_gpx_stopping_status_text,
+    match_gpx_stopping_text, match_gpx_window_text, match_gpx_writing_text,
+};
 use rawstride::{
     OpenPlan, OpenRequest, OpenStep, StartError, explorer_failed_text, explorer_missing_text,
     image_gone_text, nothing_to_open_text, open_button_text, open_cancel_text,
@@ -3129,6 +3133,35 @@ fn start_batch_with_pins(
     }
 }
 
+/// Starts the run that writes the positions matched to a track (ADR 0028 L7) on `worker`, and keeps
+/// in `pins` what each image's pin becomes when its write succeeds: the numbers of its edit. False,
+/// and `pins` as they were, when it cannot start.
+fn start_matched_run_on(
+    metadata: &mut MetadataCache,
+    pins: &mut HashMap<PathBuf, PinAfterWrite>,
+    worker: &mut impl MetadataSubmit,
+    images: Vec<(PathBuf, Edit)>,
+) -> bool {
+    let written = images
+        .iter()
+        .filter_map(|(path, edit)| {
+            let Edit::MatchedPosition { position, .. } = edit else {
+                return None;
+            };
+            let pin = PinAfterWrite::At {
+                latitude: position.latitude.parse().ok()?,
+                longitude: position.longitude.parse().ok()?,
+            };
+            Some((path.clone(), pin))
+        })
+        .collect();
+    let started = metadata.start_matched_run(images, worker);
+    if started {
+        *pins = written;
+    }
+    started
+}
+
 /// Set Position for Marked's batch (ADR 0028 L5-Q9, T593): each target's `Edit::Position` with
 /// `keep_other`, and what its pin becomes when the write succeeds: the written point for an image
 /// written with `keep_other: false` or known without another position; `Keep` for one written
@@ -3942,6 +3975,9 @@ struct Loupe {
     /// What each image of the running position batch shows when its write succeeds, by absolute
     /// path (L5-Q9, T593); cleared when the batch is refused or ends.
     pins_after_write: HashMap<PathBuf, PinAfterWrite>,
+    /// The same for the run that writes the positions matched to a track (ADR 0028 L7), cleared when
+    /// the run has ended. A map of its own: the start of a position batch replaces the other one.
+    matched_pins: HashMap<PathBuf, PinAfterWrite>,
     /// Where "Open in {name}" is (ADR 0019 §2.3–§2.6, T202): nothing, the question above 100
     /// images, or a request waiting for the images' writes; one request at a time.
     open: OpenStep,
@@ -13741,6 +13777,9 @@ impl Loupe {
             if let Some(capturing) = self.capture_batch_status() {
                 parts.push(capturing);
             }
+            if let Some(positions) = self.matched_run_status() {
+                parts.push(positions);
+            }
             if let Some(sorting) = self.sort_status() {
                 parts.push(sorting);
             }
@@ -14312,11 +14351,14 @@ impl Loupe {
         // "Apply to {n} Marked" with two or more marked, enabled when `apply_allowed` (the
         // window's image is marked, no field errors, something to write to the other images), no
         // write runs and no question is asked (U12c-Q2). Greyed, with a tooltip, while a
-        // capture-time batch holds the batch slot (T389 point 5).
+        // capture-time batch (T389 point 5) or the run that writes matched positions (ADR 0028
+        // L7) goes on.
         let marked_count = window.marked.len();
         let capture_progress = self.metadata.capture_batch_progress();
+        let positions_written = self.metadata.matched_run_progress().is_some();
         let can_apply = apply_to_marked_enabled(
-            !locked
+            !positions_written
+                && !locked
                 && !asking
                 && !template_waiting
                 && match &window.body {
@@ -14330,7 +14372,7 @@ impl Loupe {
         // "Apply to {n} Marked" is greyed out for other reasons too (a write runs, nothing would
         // be written); the tooltip for that names nothing. When a field has an error it names
         // the fields and structure lists to correct first (issue #2).
-        let apply_tooltip = if capture_progress.is_some() {
+        let apply_tooltip = if capture_progress.is_some() || positions_written {
             Some(capture_summary_text(CaptureSummaryText::WaitForWrites).to_string())
         } else {
             match &window.body {
@@ -17588,13 +17630,22 @@ impl Loupe {
     }
 
     fn refuse_writes<'a>(&mut self, paths: impl IntoIterator<Item = &'a PathBuf>) -> bool {
-        if let Some(old) = self.changing_folder()
-            && paths.into_iter().any(|path| at_or_under(path, old))
-        {
-            self.message = Some(self.change_refuses_text(FolderText::Writing));
-            return true;
+        let refused = self.writes_refused_text(paths);
+        let is_refused = refused.is_some();
+        if is_refused {
+            self.message = refused;
         }
-        false
+        is_refused
+    }
+
+    /// Why none of `paths` can be written now, `None` when they can.
+    fn writes_refused_text<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Option<String> {
+        let old = self.changing_folder()?;
+        let refused = paths.into_iter().any(|path| at_or_under(path, old));
+        refused.then(|| self.change_refuses_text(FolderText::Writing))
     }
 
     #[cfg(windows)]
@@ -20983,11 +21034,12 @@ impl Loupe {
         }
     }
 
-    /// The pin of an image of the position batch moves when its own write succeeds (ADR 0028
-    /// L5-Q9, L3-Q13, T593), called for each answer after `forget_iptc`: the filter reads wait
-    /// while the batch runs, and `forget_iptc` keeps the old position until the new read. Only
-    /// this batch's own answers count, not a rating's or a turn's answer for the same file; a
-    /// failed write keeps its old pin.
+    /// The pin of an image of the position batch or the matched run moves when its own write
+    /// succeeds (ADR 0028 L5-Q9, L3-Q13, T593), called for each answer after `forget_iptc`: the
+    /// filter reads wait while the batch or the run goes on, and `forget_iptc` keeps the old
+    /// position until the new read. Only their own answers count, not a rating's or a turn's answer
+    /// for the same file; a failed write keeps its old pin, and so does a matched image left as it
+    /// was. The two never go on together.
     fn pin_after_written(&mut self, cwd: Option<&Path>, written: &WriteAnswer) {
         if !written.succeeded || written.value != Some(WrittenValue::Position) {
             return;
@@ -20995,6 +21047,7 @@ impl Loupe {
         let Some(position) = self
             .pins_after_write
             .get(&written.path)
+            .or_else(|| self.matched_pins.get(&written.path))
             .and_then(|pin| pin.position())
         else {
             return;
@@ -21019,6 +21072,34 @@ impl Loupe {
             self.tasks.add_error(line, now);
         }
         ctx.request_repaint();
+    }
+
+    /// The same for the run that writes the positions matched to a track (ADR 0028 L7): its
+    /// progress is polled and its end is taken, after this frame's answers have moved their pins.
+    fn finish_matched_run(&mut self, ctx: &egui::Context) {
+        if self.metadata.matched_run_progress().is_some() {
+            ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
+        }
+        let Some(done) = self.metadata.take_matched_run_done() else {
+            return;
+        };
+        self.matched_pins.clear();
+        let now = ClockTime::now();
+        for line in done.error_lines() {
+            self.tasks.add_error(&line, now);
+        }
+        ctx.request_repaint();
+    }
+
+    /// The status line's part while the positions matched to a track are written (ADR 0028 L7-Q42,
+    /// L7-Q46); `None` otherwise.
+    fn matched_run_status(&self) -> Option<String> {
+        let progress = self.metadata.matched_run_progress()?;
+        Some(if progress.stopping {
+            match_gpx_stopping_status_text().to_owned()
+        } else {
+            match_gpx_writing_text(progress.answered, progress.total)
+        })
     }
 
     /// How many of `images`, resolved paths, the filmstrip under the map does not hold because a
@@ -21754,13 +21835,50 @@ impl Loupe {
     }
 
     fn draw_match_gpx(&mut self, ctx: &egui::Context) {
-        let max_zoom = self.map_max_zoom();
-        let Some(dialog) = &mut self.match_gpx else {
-            return;
-        };
-        if !dialog.tab_matches(&self.tabs) {
+        match self.match_gpx_request(ctx) {
+            Some(match_gpx_window::Request::Close) => self.close_match_gpx(ctx),
+            Some(match_gpx_window::Request::ChooseFiles) => {
+                let chosen = (self.pick_gpx_files)();
+                if let Some(dialog) = &mut self.match_gpx {
+                    dialog.window.dialog_closed(ctx);
+                }
+                self.add_gpx_files(chosen.unwrap_or_default());
+            }
+            Some(match_gpx_window::Request::Write(images)) => self.write_matched(ctx, images),
+            None => {}
+        }
+    }
+
+    /// Starts the run that writes `images` and closes the window, or shows in it why the run could
+    /// not start (ADR 0028 L7-Q47).
+    fn write_matched(&mut self, ctx: &egui::Context, images: Vec<(PathBuf, Edit)>) {
+        let mut refused = self.writes_refused_text(images.iter().map(|(path, _)| path));
+        if refused.is_none()
+            && !start_matched_run_on(
+                &mut self.metadata,
+                &mut self.matched_pins,
+                &mut self.metadata_worker,
+                images,
+            )
+        {
+            refused = Some(write_running_text().to_owned());
+        }
+        let Some(reason) = refused else {
             self.close_match_gpx(ctx);
             return;
+        };
+        if let Some(dialog) = &mut self.match_gpx {
+            dialog.window.refuse(reason);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Draws the Match GPX Track window; what the user asked for in it is still to be done.
+    fn match_gpx_request(&mut self, ctx: &egui::Context) -> Option<match_gpx_window::Request> {
+        let max_zoom = self.map_max_zoom();
+        let dialog = self.match_gpx.as_mut()?;
+        if !dialog.tab_matches(&self.tabs) {
+            return Some(match_gpx_window::Request::Close);
         }
         let (results, ended) = self.metadata.take_times_read();
         dialog.window.take_in(results, ended);
@@ -21776,15 +21894,7 @@ impl Loupe {
             max_zoom,
             theme: self.settings.shell.theme,
         };
-        match dialog.window.draw(ctx, look) {
-            Some(match_gpx_window::Request::Close) => self.close_match_gpx(ctx),
-            Some(match_gpx_window::Request::ChooseFiles) => {
-                let chosen = (self.pick_gpx_files)();
-                dialog.window.dialog_closed(ctx);
-                self.add_gpx_files(chosen.unwrap_or_default());
-            }
-            None => {}
-        }
+        dialog.window.draw(ctx, look)
     }
 
     /// The GPX files chosen for the Match GPX Track window. One that is there already counts once.
@@ -23216,6 +23326,7 @@ impl Loupe {
                     self.import_worker.cancel();
                 }
             }
+            TaskAction::StopPositions => self.metadata.stop_matched_run(),
             TaskAction::DismissImport => self.tasks.dismiss_import(),
             TaskAction::PauseCatalog => self.catalog_index.pause(),
             TaskAction::ResumeCatalog => self.catalog_index.resume(),
@@ -23265,6 +23376,7 @@ impl Loupe {
                 let library = &self.library;
                 let tasks = &self.tasks;
                 let catalog_progress = self.catalog_index.progress();
+                let positions = self.metadata.matched_run_progress();
                 let refresh_hover =
                     refresh_hover_text(self.key_map.first_key(KeyAction::ReloadFolder));
                 let shown = egui::Panel::left("left-column")
@@ -23291,7 +23403,7 @@ impl Loupe {
                             ui,
                             tasks,
                             &shell,
-                            &pending,
+                            (&pending, positions),
                             catalog_progress.as_ref(),
                             &mut task_actions,
                             &mut self.library_has_focus,
@@ -23517,7 +23629,8 @@ impl Loupe {
     }
 
     /// What the metadata worker has answered since the last frame, and the file operations that
-    /// follow it. Run by every frame, and while the window is hidden for a folder's delete (T649).
+    /// follow it. Run by every frame, and while the window is hidden for a folder's delete (T649)
+    /// and for the run that writes matched positions (ADR 0028 L7-Q41).
     fn follow_metadata(&mut self, ctx: &egui::Context) {
         let failures = self.metadata.poll(&mut self.metadata_worker);
         // The embedded orientations read for turns that waited for them (T237).
@@ -23567,8 +23680,10 @@ impl Loupe {
                 ctx.request_repaint();
             }
         }
-        // Set Position for Marked's batch: its progress and its end (ADR 0028 L5-Q9, T593).
+        // Set Position for Marked's batch (ADR 0028 L5-Q9, T593) and the run that writes matched
+        // positions (L7): their progress and their end.
         self.finish_position_batch(ctx);
+        self.finish_matched_run(ctx);
         // Every failure also goes to the Tasks area's error list (U5-Q5).
         if !failures.is_empty() {
             let now = ClockTime::now();
@@ -24532,6 +24647,9 @@ impl Loupe {
         }
         if let Some(capturing) = self.capture_batch_status() {
             parts.push(capturing);
+        }
+        if let Some(positions) = self.matched_run_status() {
+            parts.push(positions);
         }
         if let Some(sorting) = self.sort_status() {
             parts.push(sorting);
@@ -30194,7 +30312,10 @@ enum TaskAction {
     ToggleSection,
     /// A click on the import's row.
     ShowImport,
+    /// Stops the import.
     Stop,
+    /// Stops the run that writes the positions matched to a track (ADR 0028 L7).
+    StopPositions,
     /// "×" on a finished import's row.
     DismissImport,
     PauseCatalog,
@@ -30208,12 +30329,13 @@ const TASKS_ERRORS_MIN_HEIGHT: f32 = 80.0;
 const TASKS_PROGRESS_HEIGHT: f32 = 6.0;
 
 /// The Tasks area (ADR 0017 §2.1, U5, T140), a collapsible section under the library as `shell`
-/// says: the catalog and import rows, the pending writes and the error list.
+/// says: the catalog and import rows, that of the positions matched to a track, the pending writes
+/// and the error list.
 fn draw_tasks(
     ui: &mut egui::Ui,
     tasks: &Tasks,
     shell: &ShellSettings,
-    pending: &[PendingWrite],
+    (pending, positions): (&[PendingWrite], Option<MatchedProgress>),
     catalog: Option<&IndexProgress>,
     actions: &mut Vec<TaskAction>,
     has_focus: &mut bool,
@@ -30233,7 +30355,7 @@ fn draw_tasks(
     if shell.library_tasks == ColumnState::Collapsed {
         return;
     }
-    if tasks.is_empty() && pending.is_empty() && catalog.is_none() {
+    if tasks.is_empty() && pending.is_empty() && positions.is_none() && catalog.is_none() {
         column_note(ui, tasks_text(TasksText::NoTasks));
         return;
     }
@@ -30258,6 +30380,9 @@ fn draw_tasks(
     }
     if let Some(row) = tasks.import() {
         draw_import_row(ui, row, actions);
+    }
+    if let Some(progress) = positions {
+        draw_positions_row(ui, progress, actions);
     }
     for write in pending {
         column_note(ui, &pending_write_text(*write));
@@ -30338,6 +30463,24 @@ fn draw_import_row(ui: &mut egui::Ui, row: &ImportRow, actions: &mut Vec<TaskAct
     if show {
         actions.push(TaskAction::ShowImport);
     }
+}
+
+/// The row of the run that writes the positions matched to a track (ADR 0028 L7-Q42): the progress
+/// with its bar and "Stop". After Stop only "Stopping…" (L7-Q46).
+fn draw_positions_row(ui: &mut egui::Ui, progress: MatchedProgress, actions: &mut Vec<TaskAction>) {
+    if progress.stopping {
+        ui.label(match_gpx_stopping_text());
+        return;
+    }
+    // A run has at least one image.
+    let part = progress.answered as f32 / progress.total as f32;
+    ui.add(egui::ProgressBar::new(part).desired_height(TASKS_PROGRESS_HEIGHT));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(match_gpx_writing_text(progress.answered, progress.total));
+        if ui.small_button(tasks_text(TasksText::Stop)).clicked() {
+            actions.push(TaskAction::StopPositions);
+        }
+    });
 }
 
 fn tree_row_layout(depth: usize, indent: f32, triangle_width: f32) -> (f32, f32) {
@@ -31747,12 +31890,15 @@ mod part_timing {
 
 impl eframe::App for Loupe {
     /// Runs before every `ui`, and alone while the window is minimized or covered, where eframe
-    /// closes the program unless `CancelClose` is sent here (T649 point 4).
+    /// closes the program unless `CancelClose` is sent here (T649 point 4). The run that writes the
+    /// positions matched to a track goes on here too (ADR 0028 L7-Q41).
     #[cfg(windows)]
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.hold_close_for_delete(ctx);
         let hidden = ctx.input(|input| input.viewport().visible() == Some(false));
-        if hidden && self.folder_delete.is_some() {
+        if hidden
+            && (self.folder_delete.is_some() || self.metadata.matched_run_progress().is_some())
+        {
             self.poll_folder_watcher();
             self.poll_catalog();
             self.follow_metadata(ctx);
@@ -32756,6 +32902,7 @@ fn prepare_loupe(
             position_question: None,
             remove_question: None,
             pins_after_write: HashMap::new(),
+            matched_pins: HashMap::new(),
             open: OpenStep::Idle,
             open_skipped: 0,
             open_focus_cancel: false,
@@ -40042,7 +40189,7 @@ mod tests {
             }
 
             /// What eframe runs for a minimized window: `App::logic` alone.
-            fn minimized(
+            pub(super) fn minimized(
                 ctx: &egui::Context,
                 loupe: &mut Loupe,
                 closes: bool,
@@ -50752,7 +50899,7 @@ mod tests {
                 }
 
                 #[test]
-                fn the_write_button_is_faded_and_neither_a_key_nor_a_click_reaches_it() {
+                fn without_a_number_the_write_button_is_faded_and_no_key_or_click_reaches_it() {
                     for (count, button) in [
                         (0, "Write Images"),
                         (1, "Write 1 Image"),
@@ -50771,22 +50918,27 @@ mod tests {
                         assert!(place.x < cancel.x, "{place:?} {cancel:?}");
                         // Beside it: the letters, not the buttons, differ in height.
                         assert!((place.y - cancel.y).abs() < 3.0, "{place:?} {cancel:?}");
-                        assert_ne!(text_look(&shapes, button), text_look(&shapes, "Cancel"));
+                        let same = text_look(&shapes, button) == text_look(&shapes, "Cancel");
+                        assert_eq!(same, count > 0, "{button}");
 
                         for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
-                            let mut stops = Vec::new();
-                            for _ in 0..24 {
+                            let (mut stops, mut on_button) = (Vec::new(), false);
+                            for _ in 0..26 {
                                 window.key_with_modifiers(egui::Key::Tab, false, modifiers);
                                 window.frame(vec![]);
                                 let id = focused(&window).expect("the focus is somewhere");
                                 let rect = window.ctx.read_response(id).unwrap().rect;
-                                assert!(!rect.contains(place), "{button}");
+                                on_button |= rect.contains(place);
                                 stops.push(id);
                             }
                             // Add…, Remove, two lists, the zone, the gap, two boxes, the map's
-                            // three buttons and Cancel.
+                            // three buttons and Cancel; and the write button with a number.
                             let different: HashSet<_> = stops.iter().collect();
-                            assert_eq!(different.len(), 12, "{button}");
+                            assert_eq!(different.len(), 12 + count.min(1), "{button}");
+                            assert_eq!(on_button, count > 0, "{button}");
+                        }
+                        if count > 0 {
+                            continue;
                         }
                         let before = texts(&mut window);
                         window.click(place);
@@ -52066,7 +52218,8 @@ mod tests {
                     let map = gpx_map_rect(&settled(&mut window)).unwrap();
                     assert_eq!(focused(&window), Some(gap));
 
-                    // Remove, Add…, the gap, two boxes, three buttons, the link and Cancel.
+                    // Remove, Add…, the gap, two boxes, three buttons, the link, the write button
+                    // and Cancel.
                     let mut stops = Vec::new();
                     for _ in 0..20 {
                         window.key(egui::Key::Tab, false);
@@ -52077,7 +52230,7 @@ mod tests {
                             stops.push(id);
                         }
                     }
-                    assert_eq!(stops.len(), 10);
+                    assert_eq!(stops.len(), 11);
                     let on_map: Vec<_> = stops
                         .into_iter()
                         .filter(|&id| map.contains_rect(window.ctx.read_response(id).unwrap().rect))
@@ -53300,6 +53453,1044 @@ mod tests {
                         assert!(crate::catalog_rejected(&metadata, &rejected, flag));
                     }
                 }
+
+                // ---------- the writing (T687) ----------
+
+                use crate::match_gpx_window::Request;
+                use rawstride_metadata::WriteError;
+                use rawstride_metadata::edit::{Edit, EditReport};
+                use rawstride_metadata::safe_write::WriteReport;
+
+                const RUNNING: &str = "Metadata is being written. Try again when it is done.";
+
+                /// The window on images taken half a minute after `minutes` past 08:00 UTC, all
+                /// read, with `ROAD`: each gets a position.
+                fn open_on_road(name: &str, minutes: &[u8]) -> (MapWindow, Reads, Vec<PathBuf>) {
+                    let held: Vec<_> = minutes.iter().map(|&m| taken(8, m, UTC)).collect();
+                    let (mut window, mut reads) = open_holding(name, &[], &held);
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    settled(&mut window);
+                    let files = window.tab().files.to_vec();
+                    (window, reads, files)
+                }
+
+                /// The place of the write button, whatever its number is.
+                fn write_place(window: &mut MapWindow) -> egui::Pos2 {
+                    let button = counts(&settled(window)).1;
+                    assert!(button.starts_with("Write "), "{button}");
+                    text_place(window, &button)
+                }
+
+                /// What the window asks for in a frame with `events`. Nothing is done about it.
+                fn asked_with(window: &mut MapWindow, events: Vec<egui::Event>) -> Option<Request> {
+                    window.time += 1.0;
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(window.width, window.height),
+                        )),
+                        time: Some(window.time),
+                        events,
+                        ..Default::default()
+                    };
+                    let MapWindow { ctx, loupe, .. } = window;
+                    let mut asked = None;
+                    let mut output = ctx.run_ui(input, |ui| {
+                        asked = asked.take().or(loupe.match_gpx_request(ui.ctx()));
+                    });
+                    output.textures_delta.clear();
+                    asked
+                }
+
+                fn images_asked(asked: Option<Request>) -> Vec<(PathBuf, Edit)> {
+                    match asked {
+                        Some(Request::Write(images)) => images,
+                        Some(Request::Close) => panic!("the window asks to be closed"),
+                        Some(Request::ChooseFiles) => panic!("the window asks for files"),
+                        None => panic!("the window asks for nothing"),
+                    }
+                }
+
+                /// What a click on the write button asks for.
+                fn asked_to_write(window: &mut MapWindow) -> Vec<(PathBuf, Edit)> {
+                    let place = write_place(window);
+                    images_asked(asked_with(window, click_events(place)))
+                }
+
+                /// As the click on the write button, on a worker that answers only when told.
+                fn write_on(window: &mut MapWindow, worker: &mut FakeSubmit) {
+                    let images = asked_to_write(window);
+                    let paths: Vec<_> = images.iter().map(|(path, _)| path.clone()).collect();
+                    let loupe = &mut window.loupe;
+                    let pins = &mut loupe.matched_pins;
+                    assert!(crate::start_matched_run_on(
+                        &mut loupe.metadata,
+                        pins,
+                        worker,
+                        images
+                    ));
+                    assert_eq!(pins.len(), paths.len());
+                    let ctx = window.ctx.clone();
+                    window.loupe.close_match_gpx(&ctx);
+                    let sent: Vec<_> = worker.edits_writes.iter().map(|sent| &sent.1).collect();
+                    assert_eq!(sent, paths.iter().collect::<Vec<_>>());
+                }
+
+                fn position_written() -> Result<EditReport, WriteError> {
+                    Ok(EditReport {
+                        report: WriteReport::Written {
+                            target: PathBuf::from("frame.xmp"),
+                        },
+                        notices: Vec::new(),
+                    })
+                }
+
+                /// The image kept the position it had.
+                fn left_as_it_was() -> Result<EditReport, WriteError> {
+                    Ok(EditReport {
+                        report: WriteReport::Unchanged,
+                        notices: Vec::new(),
+                    })
+                }
+
+                /// The answer to the `index`th write, taken in but not yet followed by a frame.
+                fn answer_write(
+                    window: &mut MapWindow,
+                    worker: &mut FakeSubmit,
+                    index: usize,
+                    result: Result<EditReport, WriteError>,
+                ) {
+                    let (id, path, _) = worker.edits_writes[index].clone();
+                    let event = WorkerEvent::EditsWritten { id, path, result };
+                    worker.events.push_back(event);
+                    assert!(window.loupe.metadata.poll(worker).is_empty());
+                }
+
+                fn error_texts(window: &MapWindow) -> Vec<String> {
+                    let errors = window.loupe.tasks.errors();
+                    errors.map(|error| error.text.clone()).collect()
+                }
+
+                fn progress(window: &MapWindow) -> Option<(usize, usize, bool)> {
+                    let progress = window.loupe.metadata.matched_run_progress();
+                    progress.map(|run| (run.answered, run.total, run.stopping))
+                }
+
+                fn shows(shapes: &[egui::epaint::ClippedShape], text: &str) -> bool {
+                    shapes_text(shapes).iter().any(|shown| shown == text)
+                }
+
+                fn shapes_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+                    let texts = shapes.iter().filter_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                        _ => None,
+                    });
+                    texts.collect()
+                }
+
+                /// The positions of `images`' edits, as numbers, and the rest of each edit.
+                fn edits_of(images: &[(PathBuf, Edit)]) -> Vec<(LatLon, Option<String>, bool)> {
+                    let edits = images.iter().map(|(_, edit)| {
+                        let Edit::MatchedPosition {
+                            position,
+                            keep_existing,
+                            ..
+                        } = edit
+                        else {
+                            panic!("another edit: {edit:?}")
+                        };
+                        let place = LatLon {
+                            lat: position.latitude.parse().unwrap(),
+                            lon: position.longitude.parse().unwrap(),
+                        };
+                        (place, position.altitude.clone(), *keep_existing)
+                    });
+                    edits.collect()
+                }
+
+                /// What a click asks for, compared with the counts, the button's number and the
+                /// images on the map in the window as it stands.
+                fn assert_writes(window: &mut MapWindow, expected: &[&PathBuf], keep: bool) {
+                    let shapes = settled(window);
+                    let (lines, button) = counts(&shapes);
+                    let count = expected.len();
+                    let (line, number) = match count {
+                        1 => (ONE.to_owned(), "Write 1 Image".to_owned()),
+                        _ => (
+                            format!("{count} images get a position."),
+                            format!("Write {count} Images"),
+                        ),
+                    };
+                    assert_eq!((&lines[0], &button), (&line, &number));
+                    assert_eq!(images_on(&image_pins(&shapes)), count);
+                    let places = window.loupe.match_gpx.as_mut().unwrap().window.places();
+
+                    let images = asked_to_write(window);
+                    let paths: Vec<_> = images.iter().map(|(path, _)| path).collect();
+                    assert_eq!(paths, expected);
+                    assert_eq!(places.len(), images.len());
+                    for ((at, _, kept), (place, _)) in edits_of(&images).iter().zip(&places) {
+                        // An edit has six decimals.
+                        let off = (at.lat - place.lat).hypot(at.lon - place.lon);
+                        assert!(off < 2e-6, "{at:?} {place:?}");
+                        assert_eq!(*kept, keep);
+                    }
+                }
+
+                #[test]
+                fn what_is_written_is_what_the_counts_the_button_and_the_map_show() {
+                    let mut placed = taken(8, 3, UTC);
+                    placed.position = CAMERA;
+                    let mut timeless = taken(8, 0, UTC);
+                    timeless.capture_time = None;
+                    let held = [
+                        taken(8, 2, UTC),
+                        placed,
+                        taken(20, 0, UTC),
+                        taken(8, 0, UTC),
+                        timeless,
+                        taken(8, 1, NO_ZONE),
+                    ];
+                    let (mut window, mut reads) = open_holding("gpx-writes", &[0, 1], &held);
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    let files = window.tab().files.to_vec();
+                    assert_writes(&mut window, &[&files[0]], true);
+                    window.click_text(KEEP);
+                    assert_writes(&mut window, &[&files[0], &files[1]], false);
+                    window.click_text(KEEP);
+
+                    window.click_text("All 6 shown");
+                    assert_writes(&mut window, &[&files[0], &files[3]], true);
+                    let zone = zone_place(&mut window);
+                    window.click(zone);
+                    window.frame(typed("+00:00"));
+                    assert_writes(&mut window, &[&files[0], &files[3], &files[5]], true);
+                    let at = |minute| {
+                        let (lat, lon) = spot(minute);
+                        (lat * 1e4).round() as i64 + (lon * 1e4).round() as i64 * 10_000_000
+                    };
+                    let images = asked_to_write(&mut window);
+                    let places = edits_of(&images).into_iter().map(|(place, _, _)| {
+                        (place.lat * 1e4).round() as i64
+                            + (place.lon * 1e4).round() as i64 * 10_000_000
+                    });
+                    assert_eq!(places.collect::<Vec<_>>(), [at(2), at(0), at(1)]);
+                    // The time each was matched by goes along.
+                    let times = images.iter().map(|(_, edit)| match edit {
+                        Edit::MatchedPosition { capture_time, .. } => Some(*capture_time),
+                        _ => None,
+                    });
+                    let read = [0, 3, 5].map(|index: usize| held[index].capture_time);
+                    assert_eq!(times.collect::<Vec<_>>(), read);
+                    // Asking alone writes nothing and leaves the window.
+                    assert!(is_open(&window));
+                    assert_eq!(progress(&window), None);
+                }
+
+                #[test]
+                fn the_altitude_goes_along_only_with_its_box_ticked() {
+                    let held = [taken(8, 0, UTC)];
+                    let (mut window, mut reads) = open_holding("gpx-write-altitude", &[], &held);
+                    use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                    let altitude = |window: &mut MapWindow| {
+                        let [(_, altitude, _)] = &edits_of(&asked_to_write(window))[..] else {
+                            panic!("one image")
+                        };
+                        let number = altitude.as_deref().map(str::parse::<f64>);
+                        number.map(Result::unwrap)
+                    };
+                    assert_eq!(altitude(&mut window), Some(12.0));
+                    window.click_text(ALTITUDE);
+                    assert_eq!(altitude(&mut window), None);
+                }
+
+                #[test]
+                fn a_click_on_the_greyed_button_asks_for_nothing() {
+                    let refused = |window: &mut MapWindow, why: &str| {
+                        assert_eq!(counts(&settled(window)).1, "Write Images", "{why}");
+                        let place = write_place(window);
+                        let asked = asked_with(window, click_events(place));
+                        assert!(asked.is_none(), "{why}");
+                        window.click(place);
+                        assert!(is_open(window), "{why}");
+                        assert_eq!(progress(window), None, "{why}");
+                    };
+                    let mut window = MapWindow::new("gpx-write-greyed");
+                    let files = window.photos(3);
+                    let mut reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[0, 1]);
+                    refused(&mut window, "nothing is read and no file is there");
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    let read = taken(8, 0, UTC);
+                    answer_holding(&mut window, &mut worker, &[(&files[0], read)]);
+                    assert_eq!(counts(&settled(&mut window)).0, [ONE]);
+                    refused(&mut window, "one of the marked is not read");
+                    answer_holding(&mut window, &mut worker, &[(&files[1], read)]);
+                    assert_eq!(asked_to_write(&mut window).len(), 2);
+                    window.click_text("All 3 shown");
+                    refused(&mut window, "the third image is not read");
+                    let late = taken(20, 0, UTC);
+                    answer_holding(&mut window, &mut worker, &[(&files[2], late)]);
+                    finish(&mut window, &mut worker);
+                    assert_eq!(asked_to_write(&mut window).len(), 2);
+                    add(&mut window, &["day2.gpx"]);
+                    assert_eq!(counts(&settled(&mut window)).0[0], CALCULATING);
+                    refused(&mut window, "a file is being read");
+                    reads.answer("day2.gpx", Err(GpxError::Damaged));
+                    wait_for_tracks(&mut window, &reads);
+                    assert_eq!(asked_to_write(&mut window).len(), 2);
+                    remove(&mut window, "day2.gpx");
+                    settled(&mut window);
+                    remove(&mut window, "day.gpx");
+                    refused(&mut window, "no file is left");
+                    add(&mut window, &["day3.gpx"]);
+                    reads.answer("day3.gpx", Ok(minutes_of_day_1()));
+                    wait_for_tracks(&mut window, &reads);
+                    window.click_text("The 2 marked");
+                    assert_eq!(asked_to_write(&mut window).len(), 2);
+
+                    let held = [taken(20, 0, UTC)];
+                    let (mut window, mut reads) = open_holding("gpx-write-none", &[], &held);
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    refused(&mut window, "no image gets a position");
+                }
+
+                #[test]
+                fn a_click_from_the_dialogs_time_does_not_write_and_the_next_one_does() {
+                    let (mut window, _reads, _) = open_on_road("gpx-write-dialog", &[0, 1]);
+                    let place = write_place(&mut window);
+                    window.click_text("Add…");
+                    assert!(asked_with(&mut window, click_events(place)).is_none());
+                    assert!(is_open(&window));
+                    window.frame(vec![]);
+                    let place = write_place(&mut window);
+                    let asked = asked_with(&mut window, click_events(place));
+                    assert_eq!(images_asked(asked).len(), 2);
+                }
+
+                #[test]
+                fn escape_or_cancel_in_the_frame_of_the_click_wins_over_it() {
+                    let key = |key, pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    let (mut window, _reads, _) = open_on_road("gpx-write-escape", &[0, 1]);
+                    let write = focus_stop(&mut window, "Write 2 Images");
+                    let place = write_place(&mut window);
+                    let cancel = text_place(&mut window, "Cancel");
+                    let nowhere = egui::Event::PointerMoved(egui::pos2(5.0, 5.0));
+                    let (escape, enter) = (egui::Key::Escape, egui::Key::Enter);
+                    for (pressed, pointer, writes) in [
+                        // Each way to press the button, first alone.
+                        (None, click_events(place), true),
+                        (Some(escape), click_events(place), false),
+                        (Some(enter), vec![nowhere], true),
+                        (Some(enter), click_events(cancel), false),
+                    ] {
+                        window.ctx.memory_mut(|memory| memory.request_focus(write));
+                        let mut events: Vec<_> =
+                            pressed.map(|k| key(k, true)).into_iter().collect();
+                        events.extend(pointer);
+                        let asked = asked_with(&mut window, events);
+                        if writes {
+                            assert_eq!(images_asked(asked).len(), 2);
+                        } else {
+                            assert!(matches!(asked, Some(Request::Close)), "{pressed:?}");
+                        }
+                        let released = pressed.map(|k| key(k, false));
+                        asked_with(&mut window, released.into_iter().collect());
+                    }
+                }
+
+                /// The id of the button with `text`, found with Tab.
+                fn focus_stop(window: &mut MapWindow, text: &str) -> egui::Id {
+                    for _ in 0..30 {
+                        let place = text_place(window, text);
+                        if let Some(id) = focused(window)
+                            && window.ctx.read_response(id).unwrap().rect.contains(place)
+                        {
+                            return id;
+                        }
+                        window.key(egui::Key::Tab, false);
+                    }
+                    panic!("Tab never reaches {text}")
+                }
+
+                /// Through the drawing, with the program's own worker, which has no journal and
+                /// refuses every write.
+                #[test]
+                fn a_click_starts_the_run_closes_the_window_and_lists_what_failed() {
+                    let mut window = MapWindow::new("gpx-write-click");
+                    let files = window.photos(3);
+                    let before = bytes(&files);
+                    let mut reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[0, 1]);
+                    let read = [(&files[0], taken(8, 0, UTC)), (&files[1], taken(8, 1, UTC))];
+                    answer_holding(&mut window, &mut worker, &read);
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    // The third image is still being read, for the other list.
+                    assert!(!worker.times_reads[0].2.is_cancelled());
+                    let place = write_place(&mut window);
+                    window.frame(click_events(place));
+                    assert_closed(&mut window, &worker, "the run has started");
+                    assert_eq!(window.loupe.message, None);
+                    frames_until(&mut window, "the run's end", |window, _| {
+                        progress(window).is_none() && error_texts(window).len() == 2
+                    });
+                    for (name, error) in ["frame-1.jpg", "frame-0.jpg"]
+                        .iter()
+                        .zip(error_texts(&window))
+                    {
+                        let start = format!("Could not save metadata for {name}: ");
+                        assert!(error.starts_with(&start), "{error}");
+                    }
+                    assert!(window.loupe.matched_pins.is_empty());
+                    assert!(window.loupe.command_enabled(Command::MatchGpxTrack));
+                    assert_eq!(bytes(&files), before);
+                    let names = std::fs::read_dir(&window.dir).unwrap();
+                    let sidecars = names.filter(|entry| {
+                        let path = entry.as_ref().unwrap().path();
+                        path.extension().is_some_and(|extension| extension == "xmp")
+                    });
+                    assert_eq!(sidecars.count(), 0);
+                }
+
+                /// The folder is being renamed: its images cannot be written.
+                fn change_folder(window: &mut MapWindow) {
+                    window.loupe.folder_run = Some(crate::FolderRun {
+                        old: window.dir.clone(),
+                        #[cfg(windows)]
+                        action: rawstride_metadata::FolderAction::Rename("After".into()),
+                        phase: crate::FolderPhase::Writes,
+                        undo: None,
+                    });
+                }
+
+                fn folder_reason() -> String {
+                    rawstride::folder_text(rawstride::FolderText::Writing)
+                }
+
+                /// Clicks the write button, which must leave the window with `reason` above its
+                /// buttons, and nothing started.
+                fn assert_refused(window: &mut MapWindow, reason: &str) {
+                    let before = texts(window);
+                    let place = write_place(window);
+                    window.click(place);
+                    assert!(is_open(window), "{reason}");
+                    let shapes = settled(window);
+                    let line = visible_menu_label(&shapes, reason);
+                    let line = line.unwrap_or_else(|| panic!("{:?}", shapes_text(&shapes)));
+                    let cancel = visible_menu_label(&shapes, "Cancel").unwrap();
+                    assert!(line.y < cancel.y, "{line:?} {cancel:?}");
+                    let mut after = texts(window);
+                    assert_eq!(after.pop().as_deref(), Some(reason), "it is the last line");
+                    after.retain(|line| line != reason);
+                    let mut before = before;
+                    before.retain(|line| line != &folder_reason() && line != RUNNING);
+                    assert_eq!(after, before);
+                    // Not in the status line too.
+                    assert_eq!(window.loupe.message, None);
+                    assert_eq!(progress(window), None);
+                    assert!(window.loupe.matched_pins.is_empty());
+                }
+
+                #[test]
+                fn a_folder_being_changed_refuses_the_write_until_something_is_changed() {
+                    let held = [taken(8, 0, UTC), taken(8, 1, UTC), taken(8, 2, NO_ZONE)];
+                    let (mut window, mut reads) = open_holding("gpx-write-folder", &[0, 1], &held);
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    let reason = folder_reason();
+                    change_folder(&mut window);
+                    type Change = fn(&mut MapWindow);
+                    let changes: [(&str, Change); 7] = [
+                        ("a box", |window| window.click_text(KEEP)),
+                        ("the list", |window| window.click_text("All 3 shown")),
+                        ("the zone", |window| {
+                            let place = zone_place(window);
+                            window.click(place);
+                            window.frame(typed("+00:00"));
+                        }),
+                        ("the gap", |window| type_gap(window, "7")),
+                        ("a new file", |window| add(window, &["day2.gpx"])),
+                        ("a removed file", |window| remove(window, "day2.gpx")),
+                        ("the other list", |window| window.click_text("The 2 marked")),
+                    ];
+                    for (what, change) in changes {
+                        // A file still read greys the button.
+                        if what != "a removed file" {
+                            assert_refused(&mut window, &reason);
+                        } else {
+                            window
+                                .loupe
+                                .match_gpx
+                                .as_mut()
+                                .unwrap()
+                                .window
+                                .refuse(reason.clone());
+                            assert!(shows(&settled(&mut window), &reason));
+                        }
+                        // Neither time nor input that changes nothing takes it away.
+                        window.frame(vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))]);
+                        assert!(shows(&settled(&mut window), &reason), "{what}");
+                        change(&mut window);
+                        assert!(!shows(&settled(&mut window), &reason), "{what}");
+                    }
+
+                    // The file dialog that gives nothing changes nothing, nor a file in the list.
+                    assert_refused(&mut window, &reason);
+                    window.click_text("Add…");
+                    window.frame(vec![]);
+                    add(&mut window, &["day.gpx"]);
+                    assert!(shows(&settled(&mut window), &reason));
+
+                    // The next try, when the folder has its new name.
+                    window.loupe.folder_run = None;
+                    let place = write_place(&mut window);
+                    let asked = asked_with(&mut window, click_events(place));
+                    assert_eq!(images_asked(asked).len(), 2);
+                    assert!(!shows(&settled(&mut window), &reason));
+                }
+
+                #[test]
+                fn the_line_goes_in_the_very_frame_of_the_choice() {
+                    let (mut window, _reads, _) = open_on_road("gpx-write-line", &[0, 1]);
+                    change_folder(&mut window);
+                    assert_refused(&mut window, &folder_reason());
+                    let place = text_place(&mut window, KEEP);
+                    let shapes = window.frame(click_events(place));
+                    assert!(!shows(&shapes, &folder_reason()));
+                }
+
+                #[test]
+                fn a_templates_batch_refuses_the_write_and_the_next_reason_takes_its_place() {
+                    let (mut window, _reads, files) = open_on_road("gpx-write-batch", &[0, 1]);
+                    // No menu leads there while the window is open.
+                    let template = rawstride_metadata::template_file::TemplateFile {
+                        fields: vec![(
+                            "photoshop:Headline".to_owned(),
+                            rawstride_metadata::value::Value::Text("Hav".to_owned()),
+                        )],
+                        add: Vec::new(),
+                    };
+                    let mut worker = FakeSubmit::new([]);
+                    let metadata = &mut window.loupe.metadata;
+                    assert!(metadata.start_template_batch(
+                        vec![files[0].clone()],
+                        template,
+                        &mut worker
+                    ));
+                    assert_refused(&mut window, RUNNING);
+                    assert!(window.loupe.metadata.batch_running());
+                    change_folder(&mut window);
+                    assert_refused(&mut window, &folder_reason());
+                    assert!(!shows(&settled(&mut window), RUNNING));
+                    window.loupe.folder_run = None;
+                    assert_refused(&mut window, RUNNING);
+                    assert!(worker.edits_writes.is_empty());
+
+                    // A start that is refused leaves the pins of a run as they are.
+                    let kept = crate::PinAfterWrite::At {
+                        latitude: 1.0,
+                        longitude: 2.0,
+                    };
+                    let loupe = &mut window.loupe;
+                    loupe.matched_pins.insert(files[1].clone(), kept);
+                    let images = asked_to_write(&mut window);
+                    let loupe = &mut window.loupe;
+                    let pins = &mut loupe.matched_pins;
+                    let metadata = &mut loupe.metadata;
+                    assert!(!crate::start_matched_run_on(
+                        metadata,
+                        pins,
+                        &mut worker,
+                        images
+                    ));
+                    assert_eq!(pins.keys().collect::<Vec<_>>(), [&files[1]]);
+                }
+
+                #[test]
+                fn the_buttons_and_the_reason_are_seen_in_a_low_window() {
+                    let (mut window, _reads, _) = open_on_road("gpx-write-low", &[0, 1]);
+                    use_program_style(&mut window);
+                    change_folder(&mut window);
+                    let screens = [(1280.0, 720.0), (800.0, 500.0), (420.0, 300.0)];
+                    let sizes = screens.map(|(width, height)| {
+                        (window.width, window.height) = (width, height);
+                        window.frame(vec![]);
+                        settled(&mut window);
+                        window_size(&window)
+                    });
+                    for ((width, height), before) in screens.into_iter().zip(sizes) {
+                        (window.width, window.height) = (width, height);
+                        window.frame(vec![]);
+                        settled(&mut window);
+                        window.click_text("Write 2 Images");
+                        let screen =
+                            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+                        let shapes = settled(&mut window);
+                        if height < 600.0 {
+                            // The line takes its room from the part that scrolls.
+                            let after = window_size(&window);
+                            assert!((after - before).length() < 0.1, "{after:?} {before:?}");
+                        }
+                        for text in ["Write 2 Images", "Cancel", &folder_reason()] {
+                            let seen = shapes.iter().any(|shape| {
+                                let egui::Shape::Text(shown) = &shape.shape else {
+                                    return false;
+                                };
+                                let seen = shape.clip_rect.intersect(screen);
+                                shown.galley.text() == text
+                                    && seen.contains_rect(shown.visual_bounding_rect())
+                            });
+                            assert!(seen, "{text} at {width} × {height}");
+                        }
+                    }
+                }
+
+                /// The Map view with the images' pins at 50° south, where `ROAD` is not, and a
+                /// run of `minutes` on `worker`.
+                fn running_on_the_map(
+                    name: &str,
+                    minutes: &[u8],
+                    worker: &mut FakeSubmit,
+                ) -> (MapWindow, Vec<PathBuf>) {
+                    let (mut window, _reads, files) = open_on_road(name, minutes);
+                    let old: Vec<_> = (0..files.len())
+                        .map(|index| Some(old_place(index)))
+                        .collect();
+                    window.fill_positions(&old);
+                    write_on(&mut window, worker);
+                    window.key(egui::Key::T, false);
+                    assert!(window.tab().map.shown);
+                    (window, files)
+                }
+
+                fn old_place(index: usize) -> (f64, f64) {
+                    (-50.0, 10.0 * index as f64)
+                }
+
+                /// Which of `files` have the pin the run gives them; the others must have their
+                /// old one.
+                fn moved(window: &MapWindow, files: &[PathBuf], minutes: &[u8]) -> Vec<bool> {
+                    let values = &window.tab().filter_values;
+                    let images = files.iter().zip(minutes).enumerate();
+                    let moved = images.map(|(index, (path, &minute))| {
+                        let ImagePosition::At {
+                            latitude,
+                            longitude,
+                        } = values.position(path)
+                        else {
+                            panic!("no pin of {path:?}")
+                        };
+                        let new = spot(minute);
+                        if (latitude - new.0).hypot(longitude - new.1) < 2e-6 {
+                            return true;
+                        }
+                        assert_eq!((latitude, longitude), old_place(index));
+                        false
+                    });
+                    moved.collect()
+                }
+
+                #[test]
+                fn each_pin_moves_with_its_own_answer_and_not_when_left_as_it_was_or_failed() {
+                    let minutes = [0, 1, 2, 3, 0];
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, files) =
+                        running_on_the_map("gpx-write-pins", &minutes, &mut worker);
+                    window.frame(vec![]);
+                    assert_eq!(moved(&window, &files, &minutes), [false; 5]);
+
+                    assert!(window.loupe.pins_after_write.is_empty(), "a map of its own");
+                    let steps = [
+                        (1, position_written(), [false, true, false, false, false]),
+                        (0, left_as_it_was(), [false, true, false, false, false]),
+                        (
+                            3,
+                            Err(WriteError::ReadOnly),
+                            [false, true, false, false, false],
+                        ),
+                        (2, position_written(), [false, true, true, false, false]),
+                    ];
+                    for (answered, (index, result, expected)) in steps.into_iter().enumerate() {
+                        answer_write(&mut window, &mut worker, index, result);
+                        window.frame(vec![]);
+                        assert_eq!(moved(&window, &files, &minutes), expected, "{index}");
+                        assert_eq!(progress(&window), Some((answered + 1, 5, false)));
+                        assert_eq!(window.loupe.matched_pins.len(), 5);
+                        assert!(error_texts(&window).is_empty(), "only at the end");
+                    }
+                    // The last answer and the end in one frame.
+                    answer_write(&mut window, &mut worker, 4, position_written());
+                    assert_eq!(progress(&window), None);
+                    window.frame(vec![]);
+                    let expected = [false, true, true, false, true];
+                    assert_eq!(moved(&window, &files, &minutes), expected);
+                    assert!(window.loupe.matched_pins.is_empty());
+                    assert_eq!(
+                        error_texts(&window),
+                        ["Could not save metadata for frame-3.jpg: the file is read-only"]
+                    );
+                    assert_eq!(window.loupe.message, None);
+                    // Listed once.
+                    window.frame(vec![]);
+                    assert_eq!(error_texts(&window).len(), 1);
+                }
+
+                #[test]
+                fn a_moved_pin_is_drawn_at_its_new_place() {
+                    let minutes = [0, 3];
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, _) =
+                        running_on_the_map("gpx-write-drawn", &minutes, &mut worker);
+                    window.set_view(20.0, 2.0);
+                    let rect = map_rect(&window.frame(vec![]));
+                    answer_write(&mut window, &mut worker, 0, position_written());
+                    let old = [0, 1].map(|index| {
+                        let (lat, lon) = old_place(index);
+                        screen_at(&window, rect, lat, lon)
+                    });
+                    let (lat, lon) = spot(0);
+                    let new = screen_at(&window, rect, lat, lon);
+                    frames_until(&mut window, "the first image's pin moved", |_, shapes| {
+                        let pins = pin_centres(shapes);
+                        let drawn =
+                            |pos: egui::Pos2| pins.iter().any(|pin| pin.distance(pos) < 1.5);
+                        drawn(new) && !drawn(old[0]) && drawn(old[1])
+                    });
+                }
+
+                #[test]
+                fn a_rating_given_meanwhile_goes_on_beside_the_run_and_moves_no_pin() {
+                    let minutes = [0, 1];
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, files) =
+                        running_on_the_map("gpx-write-rating", &minutes, &mut worker);
+                    let metadata = &mut window.loupe.metadata;
+                    metadata
+                        .set_rating(&files[0], rawstride::RatingKey::Stars(3))
+                        .unwrap();
+                    worker.write_result = Some(Ok(()));
+                    assert_eq!(metadata.pending_rating_writes(), 1);
+                    let deadline = Instant::now() + DEADLINE;
+                    while window.loupe.metadata.pending_rating_writes() > 0 {
+                        assert!(Instant::now() < deadline, "the rating is never written");
+                        assert!(window.loupe.metadata.poll(&mut worker).is_empty());
+                    }
+                    window.frame(vec![]);
+                    assert_eq!(moved(&window, &files, &minutes), [false, false]);
+                    assert_eq!(progress(&window), Some((0, 2, false)));
+                    assert_eq!(
+                        window.loupe.metadata.current_rating(&files[0]).stars,
+                        Some(3)
+                    );
+                    answer_write(&mut window, &mut worker, 0, position_written());
+                    window.frame(vec![]);
+                    assert_eq!(moved(&window, &files, &minutes), [true, false]);
+                }
+
+                #[test]
+                fn a_worker_that_has_stopped_ends_the_run_at_once_and_each_image_is_listed() {
+                    let minutes = [0, 1];
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, _reads, files) = open_on_road("gpx-write-stopped", &minutes);
+                    window.fill_positions(&[Some(old_place(0)), Some(old_place(1))]);
+                    let images = asked_to_write(&mut window);
+                    worker.edits_stopped = true;
+                    let loupe = &mut window.loupe;
+                    let (metadata, pins) = (&mut loupe.metadata, &mut loupe.matched_pins);
+                    assert!(crate::start_matched_run_on(
+                        metadata,
+                        pins,
+                        &mut worker,
+                        images
+                    ));
+                    window.frame(vec![]);
+                    assert_eq!(progress(&window), None);
+                    assert!(window.loupe.matched_pins.is_empty());
+                    assert_eq!(moved(&window, &files, &minutes), [false, false]);
+                    let errors = error_texts(&window);
+                    // The newest first.
+                    for (name, error) in ["frame-1.jpg", "frame-0.jpg"].iter().zip(&errors) {
+                        // They were never sent, so nothing about them is unknown.
+                        let start = format!("Could not save metadata for {name}: ");
+                        assert!(error.starts_with(&start), "{error}");
+                    }
+                    assert_eq!(errors.len(), 2);
+                }
+
+                /// Opens the left column with only Tasks, in the frames from now on.
+                fn show_tasks(window: &mut MapWindow) {
+                    window.draw_location = true;
+                    let shell = &mut window.loupe.settings.shell;
+                    shell.columns_hidden = false;
+                    shell.right_column = Collapsed;
+                    shell.left_column = Open;
+                    shell.library_tasks = Open;
+                }
+
+                /// How many thin progress bars are drawn, each as a bar on its background.
+                fn thin_bars(shapes: &[egui::epaint::ClippedShape]) -> usize {
+                    let thin = shapes.iter().filter(|shape| {
+                        matches!(&shape.shape, egui::Shape::Rect(rect)
+                            if (rect.rect.height() - crate::TASKS_PROGRESS_HEIGHT).abs() < 0.01
+                                && rect.rect.width() > 50.0
+                                && rect.corner_radius != egui::CornerRadius::ZERO)
+                    });
+                    thin.count()
+                }
+
+                #[test]
+                fn tasks_and_the_status_line_say_how_far_it_is_and_after_stop_only_that() {
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, _reads, _) = open_on_road("gpx-write-row", &[0, 1, 2]);
+                    write_on(&mut window, &mut worker);
+                    show_tasks(&mut window);
+                    let row = "Writing positions: 1 of 3";
+                    let none = rawstride::tasks_text(rawstride::TasksText::NoTasks);
+                    answer_write(&mut window, &mut worker, 0, position_written());
+                    window.frame(vec![]);
+                    let shapes = window.frame(vec![]);
+                    let shown = shapes_text(&shapes);
+                    assert!(shown.iter().any(|text| text == row), "{shown:?}");
+                    assert!(!shown.iter().any(|text| text == none), "{shown:?}");
+                    assert!(thin_bars(&shapes) > 0);
+                    // In the contact sheet and in the map.
+                    for _ in 0..2 {
+                        let line = &window.loupe.next_status.line;
+                        assert!(line.contains(row), "{line}");
+                        window.key(egui::Key::T, false);
+                        window.frame(vec![]);
+                    }
+
+                    window.click_text("Stop");
+                    window.frame(vec![]);
+                    let shapes = window.frame(vec![]);
+                    let shown = shapes_text(&shapes);
+                    assert!(shown.iter().any(|text| text == "Stopping…"), "{shown:?}");
+                    for gone in ["Stop", none] {
+                        assert!(!shown.iter().any(|text| text == gone), "{gone}: {shown:?}");
+                    }
+                    assert!(
+                        !shown.iter().any(|text| text.contains(" of 3")),
+                        "{shown:?}"
+                    );
+                    assert_eq!(thin_bars(&shapes), 0);
+                    let line = &window.loupe.next_status.line;
+                    assert!(line.contains("Writing positions: stopping…"), "{line}");
+                    assert!(!line.contains(" of 3"), "{line}");
+
+                    // The writes sent are waited for; then nothing is left to say.
+                    answer_write(&mut window, &mut worker, 1, position_written());
+                    answer_write(&mut window, &mut worker, 2, position_written());
+                    window.frame(vec![]);
+                    let shapes = window.frame(vec![]);
+                    let shown = shapes_text(&shapes);
+                    assert!(shown.iter().any(|text| text == none), "{shown:?}");
+                    let line = &window.loupe.next_status.line;
+                    assert!(!line.contains("Writing positions"), "{line}");
+                }
+
+                #[test]
+                fn the_previews_status_line_says_the_same() {
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, _reads, _) = open_on_road("gpx-write-preview", &[0, 1]);
+                    write_on(&mut window, &mut worker);
+                    window.loupe.switch_mode(ViewMode::Loupe);
+                    assert!(window.loupe.in_preview());
+                    window.frame(vec![]);
+                    let line = window.loupe.next_status.line.clone();
+                    assert!(line.contains("Writing positions: 0 of 2"), "{line}");
+                    window.loupe.task_action(crate::TaskAction::StopPositions);
+                    window.frame(vec![]);
+                    let line = window.loupe.next_status.line.clone();
+                    assert!(line.contains("Writing positions: stopping…"), "{line}");
+                    assert!(!line.contains(" of 2"), "{line}");
+                }
+
+                /// Copies `count` images with the program's own import worker, without a question.
+                fn start_import(window: &mut MapWindow, count: usize) {
+                    let card = window.dir.join("card");
+                    std::fs::create_dir_all(&card).unwrap();
+                    for index in 0..count {
+                        std::fs::copy(&window.paths[0], card.join(format!("{index}.jpg"))).unwrap();
+                    }
+                    let form = crate::ImportForm {
+                        source: card.display().to_string(),
+                        dest: window.dir.join("imported").display().to_string(),
+                        folder: "a".into(),
+                        name: "{name}".into(),
+                        incremental: false,
+                        ..crate::ImportForm::default()
+                    };
+                    let mut dialog = ImportDialog::new(form.clone());
+                    assert!(
+                        dialog
+                            .tick(Instant::now() + Duration::from_secs(1))
+                            .is_some()
+                    );
+                    dialog.sent(1);
+                    dialog.apply(&ImportEvent::Previewed {
+                        id: 1,
+                        result: Ok(rawstride::Preview {
+                            shots: count,
+                            files_to_copy: count,
+                            bytes_to_copy: 1,
+                            present: 0,
+                            renamed: 0,
+                            no_exif: 0,
+                            items_total: count,
+                            lines: Vec::new(),
+                            earlier: 0,
+                            register_note: None,
+                        }),
+                    });
+                    assert!(dialog.start().is_some());
+                    let options = window.loupe.settings.edit_options();
+                    let id = window.loupe.import_worker.run(form, options, None).unwrap();
+                    dialog.sent(id);
+                    window.loupe.tasks.import_started(id, "card", "imported");
+                    window.loupe.import_dialog = Some(dialog);
+                    window.loupe.import_hidden = true;
+                }
+
+                /// Whether the import was cancelled, when it has ended.
+                fn import_cancelled(window: &mut MapWindow) -> bool {
+                    let deadline = Instant::now() + DEADLINE;
+                    loop {
+                        let MapWindow { ctx, loupe, .. } = window;
+                        loupe.poll_import_worker(ctx);
+                        let row = window.loupe.tasks.import().unwrap();
+                        if let rawstride::ImportStep::Done { cancelled, .. } = row.step {
+                            return cancelled;
+                        }
+                        assert!(Instant::now() < deadline, "the import never ends");
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+
+                #[test]
+                fn each_stop_stops_its_own_work_and_the_other_goes_on() {
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, _reads, _) = open_on_road("gpx-write-import", &[0, 1]);
+                    write_on(&mut window, &mut worker);
+                    start_import(&mut window, 200);
+                    window.loupe.task_action(crate::TaskAction::StopPositions);
+                    assert_eq!(progress(&window), Some((0, 2, true)));
+                    assert!(!import_cancelled(&mut window), "the import goes on");
+
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, _reads, _) = open_on_road("gpx-write-import-stop", &[0, 1]);
+                    write_on(&mut window, &mut worker);
+                    start_import(&mut window, 200);
+                    window.loupe.task_action(crate::TaskAction::Stop);
+                    assert!(import_cancelled(&mut window));
+                    assert_eq!(progress(&window), Some((0, 2, false)));
+                }
+
+                #[test]
+                fn a_frame_is_asked_for_while_the_positions_are_written() {
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, _reads, _) = open_on_road("gpx-write-repaint", &[0]);
+                    write_on(&mut window, &mut worker);
+                    let delay = |window: &mut MapWindow| {
+                        let MapWindow { ctx, loupe, .. } = window;
+                        let mut delay = Duration::ZERO;
+                        // egui asks for frames of its own until all has settled.
+                        for _ in 0..4 {
+                            let mut output = ctx
+                                .run_ui(Default::default(), |ui| loupe.follow_metadata(ui.ctx()));
+                            output.textures_delta.clear();
+                            delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                        }
+                        delay
+                    };
+                    assert!(delay(&mut window) <= crate::WINDOW_POLL_INTERVAL);
+                    answer_write(&mut window, &mut worker, 0, position_written());
+                    assert!(delay(&mut window) > crate::WINDOW_POLL_INTERVAL);
+                }
+
+                /// eframe runs only `App::logic` for a minimized window.
+                #[cfg(windows)]
+                #[test]
+                fn a_hidden_window_follows_the_run_to_its_end() {
+                    let minutes = [0, 1];
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, files) =
+                        running_on_the_map("gpx-write-hidden", &minutes, &mut worker);
+                    let hidden = |window: &mut MapWindow| {
+                        let MapWindow { ctx, loupe, .. } = window;
+                        super::super::delete_folder::minimized(ctx, loupe, false);
+                    };
+                    answer_write(&mut window, &mut worker, 1, position_written());
+                    hidden(&mut window);
+                    assert_eq!(moved(&window, &files, &minutes), [false, true]);
+                    assert_eq!(window.loupe.matched_pins.len(), 2);
+
+                    // To its end, on the program's own worker, which refuses every write.
+                    let (mut window, _reads, files) = open_on_road("gpx-write-hidden-end", &[0, 1]);
+                    let before = bytes(&files);
+                    let place = write_place(&mut window);
+                    window.frame(click_events(place));
+                    assert_eq!(progress(&window), Some((0, 2, false)));
+                    let deadline = Instant::now() + DEADLINE;
+                    while progress(&window).is_some() {
+                        assert!(Instant::now() < deadline, "the run never ends");
+                        hidden(&mut window);
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    assert_eq!(error_texts(&window).len(), 2);
+                    assert!(window.loupe.matched_pins.is_empty());
+                    assert_eq!(bytes(&files), before);
+                }
+
+                #[test]
+                fn apply_to_marked_is_greyed_while_the_positions_are_written_and_says_why() {
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, _reads, _) = open_on_road("gpx-write-apply", &[0, 1]);
+                    window.ctx.all_styles_mut(|style| {
+                        style.interaction.tooltip_delay = 0.0;
+                        style.interaction.show_tooltips_only_when_still = false;
+                    });
+                    write_on(&mut window, &mut worker);
+                    mark_only(&mut window, &[0, 1]);
+                    window.loupe.open_metadata_window();
+                    let is_form = |window: &MapWindow| {
+                        let open = window.loupe.metadata_window.as_ref();
+                        open.is_some_and(|open| matches!(open.body, crate::WindowBody::Form(_)))
+                    };
+                    frames_until(&mut window, "the form", |window, _| is_form(window));
+                    let open = window.loupe.metadata_window.as_mut().unwrap();
+                    let crate::WindowBody::Form(state) = &mut open.body else {
+                        panic!("the form")
+                    };
+                    *state.form.text_mut(crate::EditorField::Title).unwrap() = "Hav".into();
+
+                    let button = "Apply to 2 Marked";
+                    let why = "Wait until the other metadata writes are done";
+                    let place = text_place(&mut window, button);
+                    let greyed = text_look(&window.frame(vec![]), button);
+                    window.frame(vec![egui::Event::PointerMoved(place)]);
+                    window.wait_for_text(why);
+                    window.click(place);
+                    let open = window.loupe.metadata_window.as_ref().unwrap();
+                    assert!(open.apply_question.is_none());
+
+                    for index in 0..2 {
+                        answer_write(&mut window, &mut worker, index, position_written());
+                    }
+                    window.frame(vec![]);
+                    window.frame(vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))]);
+                    let shapes = window.frame(vec![]);
+                    assert_ne!(text_look(&shapes, button), greyed);
+                    assert!(!shows(&shapes, why));
+                    window.click_text(button);
+                    let open = window.loupe.metadata_window.as_ref().unwrap();
+                    assert!(open.apply_question.is_some());
+                }
             }
         }
 
@@ -53345,7 +54536,15 @@ mod tests {
                 let mut extreme_bg_color = None;
                 let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     extreme_bg_color = Some(ui.visuals().extreme_bg_color);
-                    draw_tasks(ui, &tasks, &shell, &[], None, &mut actions, &mut has_focus);
+                    draw_tasks(
+                        ui,
+                        &tasks,
+                        &shell,
+                        (&[], None),
+                        None,
+                        &mut actions,
+                        &mut has_focus,
+                    );
                 });
                 output.textures_delta.clear();
 
@@ -53583,7 +54782,7 @@ mod tests {
                                 ui,
                                 &self.loupe.tasks,
                                 &shell,
-                                &[],
+                                (&[], self.loupe.metadata.matched_run_progress()),
                                 self.loupe.catalog_index.progress().as_ref(),
                                 &mut actions,
                                 &mut has_focus,

@@ -199,11 +199,16 @@ pub fn match_gpx_zone_text(count: usize) -> String {
 /// The button that writes (L7-Q27): without a number when there is nothing to write and until every
 /// image has been read. While the tracks are calculated there is nothing to write.
 pub fn match_gpx_write_text(counts: &MatchCounts) -> String {
-    match counts.to_write {
-        1 if counts.all_read() => "Write 1 Image".to_owned(),
-        count if count > 0 && counts.all_read() => format!("Write {count} Images"),
-        _ => "Write Images".to_owned(),
+    match match_gpx_write_count(counts) {
+        None => "Write Images".to_owned(),
+        Some(1) => "Write 1 Image".to_owned(),
+        Some(count) => format!("Write {count} Images"),
     }
+}
+
+/// The number on the button that writes; without one the button cannot be pressed.
+pub fn match_gpx_write_count(counts: &MatchCounts) -> Option<usize> {
+    (counts.to_write > 0 && counts.all_read()).then_some(counts.to_write)
 }
 
 /// The lines of the counts, in their order (L7-Q29). In place of the number of images that get a
@@ -336,6 +341,22 @@ pub fn match_gpx_not_opened_text(reason: &str) -> String {
     format!("Match GPX Track could not be opened: {reason}")
 }
 
+/// The row in Tasks and the status line while the positions are written (L7-Q42).
+pub fn match_gpx_writing_text(answered: usize, total: usize) -> String {
+    format!("Writing positions: {answered} of {total}")
+}
+
+/// The row in Tasks after Stop, without numbers, since the images not reached would count
+/// (L7-Q46).
+pub fn match_gpx_stopping_text() -> &'static str {
+    "Stopping…"
+}
+
+/// The status line after Stop (L7-Q46).
+pub fn match_gpx_stopping_status_text() -> &'static str {
+    "Writing positions: stopping…"
+}
+
 /// When the program is closed: the images of a stopped run whose turn never came (L7-Q44).
 pub fn match_gpx_not_reached_text(count: usize) -> String {
     if count == 1 {
@@ -345,7 +366,8 @@ pub fn match_gpx_not_reached_text(count: usize) -> String {
     }
 }
 
-/// When the program is closed: an image whose write has not answered (L7-Q44).
+/// An image whose write never answered: in Tasks' error list, and when the program is closed
+/// (L7-Q44).
 pub fn match_gpx_not_known_text(file: &str) -> String {
     format!("{file}: the position may or may not have been written.")
 }
@@ -694,6 +716,20 @@ mod tests {
         assert_eq!(
             match_gpx_not_known_text("TN1.ARW"),
             "TN1.ARW: the position may or may not have been written."
+        );
+    }
+
+    #[test]
+    fn the_texts_while_the_positions_are_written_and_after_stop() {
+        assert_eq!(match_gpx_writing_text(0, 1), "Writing positions: 0 of 1");
+        assert_eq!(
+            match_gpx_writing_text(37, 212),
+            "Writing positions: 37 of 212"
+        );
+        assert_eq!(match_gpx_stopping_text(), "Stopping…");
+        assert_eq!(
+            match_gpx_stopping_status_text(),
+            "Writing positions: stopping…"
         );
     }
 

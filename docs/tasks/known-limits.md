@@ -567,6 +567,22 @@ only if it is seen in use.)
   the file already holds the shifted time from elsewhere, it counts as written (C5-Q10), though the
   given zone was not written. A task only if it is seen in use.
 
+## Match GPX Track (ADR 0028 L7)
+
+Each item starts with what a user notices, in plain words; the details and where it came from
+follow (`reviewing.md` §9). Sorted by what the user does.
+
+- **Pins missing on the map while positions are written.** *You notice:* while Match GPX Track
+  writes its positions, the images of a folder you open meanwhile are not on the map until the
+  writing is done. *Details:* positions and IPTC values are not read for any tab while the
+  positions are written, as for Set Position for Marked, but a run can take longer.
+  (ADR 0028 L7-Q48, owner, 2026-12-24.)
+- **An old position back in Location Created.** *You notice:* you have unsaved changes in the
+  metadata window for an image that gets its position from the track meanwhile; when you then save a
+  change in Location Created, the old position can be there again. *Details:* the window saves the
+  field as it was read. The position that RawStride uses first stays right.
+  (ADR 0028 L7-Q43, owner, 2026-12-24.)
+
 ## Filter on text and metadata (ADR 0022)
 
 - *An ExifTool that hangs* (T337, 2026-11-26): `execute` has no read timeout, so an ExifTool that
