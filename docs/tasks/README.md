@@ -91,6 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
+| [T694](T694-changing-lists-languages-and-structures.md) | H2: changing lists, languages and structures | In progress |
 
 ## Writing a task (owner and reviewer)
 

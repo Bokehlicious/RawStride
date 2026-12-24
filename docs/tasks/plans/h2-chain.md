@@ -71,7 +71,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      ExifTool reads the same values from it as from its own write of the same change (in `check.ps1`, which has
      ExifTool), and its listing of everything else is unchanged.
 
-   - The split: **2a** (T693, done 2026-12-24) single values and a new sidecar; **2b** lists, languages and
+   - The split: **2a** (T693, done 2026-12-24) single values and a new sidecar; **2b** (T694) lists, languages and
      structures.
    - Chain review, 2b: a structure's fields that RawStride does not know are kept (Q-E31). Today they
      are left out by the reading (`build_struct`, `read.rs`) and lost when the structure is written, for example
@@ -79,6 +79,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    - Chain review: what the engine finds is compared with what the plan's reading found, there or not and
      the value. If they differ it refuses, so a property ExifTool knows and the engine does not is never
      written a second time. The caller does this in 4b, on the description the change is made from; the engine gives what it needs.
+     It compares the fields of a structure too (T694's cold read): ExifTool's names of them have no namespace, so another program's `City` may be read as RawStride's.
    - From T692: ExifTool finds no values in a file that starts directly with `x:xmpmeta` and is in UTF-16 or has
      other prefixes for `x` and `rdf`, though the engine does. The comparison above refuses it.
    - Chain review: the result is checked at every write, not only in tests: every byte outside the changed places is
@@ -97,6 +98,11 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      `xmp:CreateDate`. A position is written in degrees and minutes with N, S, E or W, an altitude as a
      fraction, also inside a location; a PLUS code with its prefix. The value is taken before it is
      escaped for ExifTool.
+   - From T694: each entry in a list of places or persons says which old entry it comes from, so that the details RawStride
+     does not know follow the right one. RawStride's own values have no such number today. This task decides how it is found, and says
+     what happens when it cannot be told.
+     Every field that the reading could not understand, or that was not edited, is given as kept (T694's cold read): else a wrong date in an
+     artwork goes when its title is changed.
    - Dates, numbers, `True`/`False` and the vocabulary codes are written in XMP's form, not in the form
      ExifTool shows (ADR 0032 §4, "ExifTool's value forms").
 4. **RawStride writes the copy** (`safe_write.rs`: the inner seam, a writer and a verifier; `settings.rs`).
