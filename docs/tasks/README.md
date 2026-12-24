@@ -92,7 +92,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | Task | Title | Status |
 |---|---|---|
 | [T697](T697-the-librarys-drawing-in-its-own-file.md) | The library's drawing in a file of its own | Ready for review |
-| [T698](T698-the-info-panels-drawing-in-its-own-file.md) | The inspector's drawing in a file of its own | Open |
+| [T698](T698-the-info-panels-drawing-in-its-own-file.md) | The inspector's drawing in a file of its own | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

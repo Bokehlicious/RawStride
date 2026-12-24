@@ -1,4 +1,4 @@
-# T698. The inspector's drawing in a file of its own — Open
+# T698. The inspector's drawing in a file of its own — Ready for review
 
 - **Why:** ADR 0034 Q-Z10, step 2 of splitting `main.rs` (owner, 2026-12-24: steps 1 and 2 now). The user notices nothing. After T697, whose way of working it follows.
 - **Crates:** `rawstride`. **Files:** `src/main.rs`, a new `src/inspector_view.rs`; `docs/test-inventory.md`.
@@ -19,3 +19,4 @@
 | 2026-12-24 | Blocked | Written from the map of 2026-12-02 (its step 2) and the code as it is on L7's branch; waits for its cold read and T697 |
 | 2026-12-24 | Blocked | Cold read (one fresh agent for T697 and T698, read only): ready after two additions, which the reviewer checked in the code and wrote in. `non_test_code` in `info_panel.rs` blanks a `#[cfg(test)]` item from a line ending in `{` to the next line that is only `}`, so a longer import would hide code from the check for Swedish letters (point 4); and a type in the signature of a moved item needs `pub(crate)` too (point 3). The two tests that read source files read all of `src`, so the new files are covered. Waits for T697 |
 | 2026-12-24 | Open | T697's code is reviewed and its `check.ps1` runs on GitHub meanwhile; the two change different functions |
+| 2026-12-24 | Ready for review | The block is in `src/inspector_view.rs`; `main.rs` goes from 81,060 to 80,238 lines. Compared by script with the commit before: the test module is identical byte for byte, the moved lines differ only by `pub(crate)` and two signatures `rustfmt` wrapped because of it (`image_location`, `location_state`), and the rest of `main.rs` only by its `use` lines and `mod inspector_view;`. Run: only `cargo clippy` for the Windows target (`-p rawstride --all-targets -- -D warnings`, no warnings from the code) and `rustfmt --check`, on Linux with stand-ins for the C libraries. No test was run and `check.ps1` was not, so there are no `Mode`, `PW_TESTDATA` and `Tested state` lines |
