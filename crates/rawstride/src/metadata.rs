@@ -3375,7 +3375,11 @@ fn save_failed_text(path: &Path, reason: String) -> String {
 
 /// A failed write of a matched position. One whose outcome nobody knows may have been written:
 /// "Could not save" is said of it only with the text of a lost write, which says so itself.
-fn matched_failure_text(path: &Path, error: &WriteError, file: FileAfterFailure) -> String {
+pub(crate) fn matched_failure_text(
+    path: &Path,
+    error: &WriteError,
+    file: FileAfterFailure,
+) -> String {
     if file == FileAfterFailure::NotKnown && !matches!(error, WriteError::Lost(_)) {
         match_gpx_not_known_text(&file_name(path))
     } else {
@@ -3500,7 +3504,7 @@ pub(crate) mod tests {
         template_writes: Vec<(RequestId, PathBuf, TemplateFile)>,
         capture_writes: Vec<(RequestId, PathBuf, CaptureTimeChange)>,
         /// When set, editor, template and capture-time writes share this limit of accepted writes.
-        edits_capacity: Option<usize>,
+        pub(crate) edits_capacity: Option<usize>,
         /// When set, editor, template and capture-time writes and rating and rotation writes share
         /// this limit of accepted writes (T392).
         shared_capacity: Option<usize>,

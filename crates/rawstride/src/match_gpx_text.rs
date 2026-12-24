@@ -372,6 +372,68 @@ pub fn match_gpx_not_known_text(file: &str) -> String {
     format!("{file}: the position may or may not have been written.")
 }
 
+/// The texts of the window with the summary, besides its lines (T688).
+#[derive(Clone, Copy, Debug)]
+pub enum MatchGpxSummaryText {
+    Title,
+    Ok,
+    /// The status line when the run ends while another tab is the active one (L7-Q49).
+    InItsTab,
+}
+
+pub fn match_gpx_summary_text(text: MatchGpxSummaryText) -> &'static str {
+    match text {
+        MatchGpxSummaryText::Title => "Positions Written",
+        MatchGpxSummaryText::Ok => "OK",
+        MatchGpxSummaryText::InItsTab => {
+            "Positions written. The summary is shown in the tab they were written from."
+        }
+    }
+}
+
+/// The summary's lines that count images.
+#[derive(Clone, Copy, Debug)]
+pub enum MatchGpxSummaryLine {
+    GotPosition,
+    KeptPosition,
+    ChangedInWindow,
+    NotReached,
+    /// Above the names of those that failed.
+    Failed,
+    /// The failed images that are not named.
+    MoreFailed,
+    /// The failed images whose file may have the position all the same (L7-Q51).
+    MayHavePosition,
+}
+
+/// A line of the summary, `None` for no image.
+pub fn match_gpx_summary_line(line: MatchGpxSummaryLine, count: usize) -> Option<String> {
+    use MatchGpxSummaryLine as Line;
+
+    if count == 0 {
+        return None;
+    }
+    let one = count == 1;
+    Some(match line {
+        Line::GotPosition if one => "1 image got a position.".to_owned(),
+        Line::GotPosition => format!("{count} images got a position."),
+        Line::KeptPosition if one => "1 image kept the position it had.".to_owned(),
+        Line::KeptPosition => format!("{count} images kept the position they had."),
+        Line::ChangedInWindow if one => {
+            "1 image was left out: its position was changed in the metadata window.".to_owned()
+        }
+        Line::ChangedInWindow => format!(
+            "{count} images were left out: their position was changed in the metadata window."
+        ),
+        Line::NotReached if one => "1 image was not reached, and is unchanged.".to_owned(),
+        Line::NotReached => format!("{count} images were not reached, and are unchanged."),
+        Line::Failed if one => "1 image failed:".to_owned(),
+        Line::Failed => format!("{count} images failed:"),
+        Line::MoreFailed => format!("and {count} more"),
+        Line::MayHavePosition => format!("{count} of them may have got the position."),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

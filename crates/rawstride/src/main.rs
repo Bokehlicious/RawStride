@@ -235,8 +235,9 @@ use rawstride::{
 use rawstride::{LabValues, apply_shapes};
 use rawstride::{MapSource, MapTiles, TileStatus, TileUse, map_empty_error_text, map_tile_folder};
 use rawstride::{
-    MatchGpxWindowText, match_gpx, match_gpx_not_opened_text, match_gpx_stopping_status_text,
-    match_gpx_stopping_text, match_gpx_window_text, match_gpx_writing_text,
+    MatchGpxSummaryText, MatchGpxWindowText, match_gpx, match_gpx_not_opened_text,
+    match_gpx_stopping_status_text, match_gpx_stopping_text, match_gpx_summary_text,
+    match_gpx_window_text, match_gpx_writing_text,
 };
 use rawstride::{
     OpenPlan, OpenRequest, OpenStep, StartError, explorer_failed_text, explorer_missing_text,
@@ -316,6 +317,7 @@ mod capture_summary;
 mod focus_point;
 mod inspector;
 mod inspector_text;
+mod match_gpx_summary;
 mod match_gpx_window;
 mod metadata;
 
@@ -323,6 +325,7 @@ use capture_summary::{
     CaptureEnd, CaptureSummary, apply_to_marked_enabled, capture_end, summary_waits_for_delete,
 };
 use focus_point::{CropAnswer, FocusAnswer, FocusShape, crop_shade, crop_shape, focus_shape};
+use match_gpx_summary::{MatchedSummary, MatchedTab};
 
 /// Width of the narrow star-condition list ("≥", "=", "≤", ADR 0014 §5.2, amendment 1).
 const CONDITION_COMBO_WIDTH: f32 = 40.0;
@@ -3094,6 +3097,22 @@ fn map_position_edit(latitude: f64, longitude: f64) -> PositionEdit {
     }
 }
 
+/// The lines of a summary window, the errors in the error colour, scrolling when they are higher
+/// than `max_height`.
+fn summary_lines(ui: &mut egui::Ui, max_height: f32, lines: Vec<StatusLine>) {
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .show(ui, |ui| {
+            for line in lines {
+                if line.error {
+                    ui.colored_label(ui.visuals().error_fg_color, line.text);
+                } else {
+                    ui.label(line.text);
+                }
+            }
+        });
+}
+
 /// The images of the position batch, each with its edits.
 type PositionWrites = Vec<(PathBuf, Vec<Edit>)>;
 
@@ -3783,6 +3802,11 @@ struct Loupe {
     capture_summary: Option<CaptureSummary>,
     capture_summary_focus: bool,
     capture_summary_buttons: Vec<egui::Id>,
+    /// The tab the run that writes matched positions was started in, until the run has ended.
+    matched_tab: Option<MatchedTab>,
+    /// The summary of the last such run (ADR 0028 L7, T688), until its window is closed; it can
+    /// wait for its tab and for other windows (`matched_summary_shown`).
+    matched_summary: Option<MatchedSummary>,
     capture_sort_due: bool,
     /// The tab paths of the filter read in flight (ADR 0022 S2), kept as the tab spells them so
     /// they are released even if the working directory changes.
@@ -15643,9 +15667,10 @@ impl Loupe {
     /// Whether a dialog other than the confirmation of a delete is open: the metadata window, the
     /// template window (T293), the filter, capture-time and Match GPX Track windows, the settings
     /// window, a shown import dialog, the question of "Open in {name}" (its step `Confirming`, T202), or the summary of
-    /// a capture-time batch (T389) unless it waits for a confirmation already drawn, or the
-    /// question of Set Position for Marked (T593) or of Remove Position (T594). The confirmation
-    /// waits while one is (T189); the two never wait for each other.
+    /// a capture-time batch (T389) unless it waits for a window already drawn, the summary of
+    /// Match GPX Track while it is shown (T688), or the question of Set Position for Marked (T593)
+    /// or of Remove Position (T594). The confirmation waits while one is (T189); the two never
+    /// wait for each other.
     fn other_dialog_open(&self) -> bool {
         self.dialog_beside_position_open()
             || self.position_question.is_some()
@@ -15657,6 +15682,7 @@ impl Loupe {
     fn dialog_beside_position_open(&self) -> bool {
         self.folder_choice.is_some()
             || (self.capture_summary.is_some() && !self.capture_summary_waits())
+            || self.matched_summary_shown()
             || self.metadata_window.is_some()
             || self.template_window.is_some()
             || self.filter_window.is_some()
@@ -15709,7 +15735,8 @@ impl Loupe {
     /// filter, capture-time or Match GPX Track window, the settings window nor a shown import dialog
     /// is open. Written out on its own: `other_dialog_open` is true while the question itself is
     /// `Confirming`. Unlike the delete's, it does not depend on the active tab
-    /// (the request holds its own paths).
+    /// (the request holds its own paths). The summary of Match GPX Track is not named here: it
+    /// waits for this question (T688), and if each waited for the other neither would be drawn.
     fn open_window_shown(&self) -> bool {
         matches!(self.open, OpenStep::Confirming(_))
             && self.metadata_window.is_none()
@@ -18311,6 +18338,13 @@ impl Loupe {
         // The remaining steps follow, after an undo too (T639 point 2); a change, not its undo,
         // becomes a step of its own (point 1).
         self.moves.undo.folder_moved(old, new);
+        // The tab is known by its folder, so the summary that waits for it follows too (T688).
+        if let Some(tab) = self.matched_summary.as_mut().and_then(|s| s.tab.as_mut())
+            && let Some(folder) = &tab.folder
+            && let Some(followed) = rawstride::followed_path(folder, old, new)
+        {
+            tab.folder = Some(followed);
+        }
         if undo.is_none() {
             self.moves.undo.push_folder(rawstride::FolderStep {
                 old: old.to_owned(),
@@ -21076,6 +21110,8 @@ impl Loupe {
 
     /// The same for the run that writes the positions matched to a track (ADR 0028 L7): its
     /// progress is polled and its end is taken, after this frame's answers have moved their pins.
+    /// Its summary (T688) takes the place of one not closed yet; when it waits for its tab, the
+    /// status line says so (L7-Q49).
     fn finish_matched_run(&mut self, ctx: &egui::Context) {
         if self.metadata.matched_run_progress().is_some() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
@@ -21088,6 +21124,11 @@ impl Loupe {
         for line in done.error_lines() {
             self.tasks.add_error(&line, now);
         }
+        let summary = MatchedSummary::new(done.outcomes, self.matched_tab.take());
+        if summary.waits_for_tab(&self.tabs) {
+            self.message = Some(match_gpx_summary_text(MatchGpxSummaryText::InItsTab).to_owned());
+        }
+        self.matched_summary = Some(summary);
         ctx.request_repaint();
     }
 
@@ -21864,6 +21905,8 @@ impl Loupe {
             refused = Some(write_running_text().to_owned());
         }
         let Some(reason) = refused else {
+            // The window is open only while its tab is the active one.
+            self.matched_tab = self.tabs.active().map(MatchedTab::of);
             self.close_match_gpx(ctx);
             return;
         };
@@ -22446,13 +22489,14 @@ impl Loupe {
 
     /// Whether the capture-time summary waits for a delete confirmation already drawn
     /// (C5-Q9, T389): of the two, the one shown first stays. `delete_button` is set when the
-    /// confirmation is drawn and cleared when a new one begins.
+    /// confirmation is drawn and cleared when a new one begins. It waits for the summary of Match
+    /// GPX Track in the same way (T688).
     fn capture_summary_waits(&self) -> bool {
         summary_waits_for_delete(
             self.capture_summary.is_some(),
             matches!(self.delete, DeleteStep::Confirming(_)),
             self.delete_button.is_some(),
-        )
+        ) || self.capture_summary.is_some() && self.matched_summary_shown()
     }
 
     /// Whether the capture-time summary is shown this frame (C5-Q9, T389): there is one, it does
@@ -22471,6 +22515,89 @@ impl Loupe {
             && self.settings_window.is_none()
             && !(self.import_dialog.is_some() && !self.import_hidden)
             && !matches!(self.open, OpenStep::Confirming(_))
+    }
+
+    /// Whether the summary of Match GPX Track is shown this frame (ADR 0028 L7-Q49, T688): the
+    /// run's tab is the active one or is gone, and no other dialog is open. Of this window and the
+    /// capture-time summary, and of it and a delete's confirmation, the one drawn first stays;
+    /// with neither summary drawn the capture time's comes first. Only while this is true do the
+    /// others wait for this window, so no two wait for each other.
+    fn matched_summary_shown(&self) -> bool {
+        self.matched_summary.as_ref().is_some_and(|summary| {
+            (summary.ok_button.is_some() || self.capture_summary.is_none())
+                && !summary_waits_for_delete(
+                    true,
+                    matches!(self.delete, DeleteStep::Confirming(_)),
+                    self.delete_button.is_some(),
+                )
+                && self.folder_choice.is_none()
+                && !self.folder_run.as_ref().is_some_and(FolderRun::window)
+                && !self.folder_delete_window()
+                && self.metadata_window.is_none()
+                && self.template_window.is_none()
+                && self.filter_window.is_none()
+                && self.collection_window.is_none()
+                && self.capture_window.is_none()
+                && self.match_gpx.is_none()
+                && self.settings_window.is_none()
+                && !(self.import_dialog.is_some() && !self.import_hidden)
+                && !matches!(self.open, OpenStep::Confirming(_))
+                && self.position_question.is_none()
+                && self.remove_question.is_none()
+                && self.remove_missing_question.is_none()
+                && self.remove_folder_question.is_none()
+                && self.remove_collection_question.is_none()
+                && self.move_volume_question.is_none()
+                && !summary.waits_for_tab(&self.tabs)
+        })
+    }
+
+    /// The two summaries. Which one is shown is decided before either is drawn: closed in this
+    /// frame, the first would otherwise let the other be drawn in the same one.
+    fn draw_summaries(&mut self, ctx: &egui::Context) {
+        let matched = self.matched_summary_shown();
+        self.draw_capture_summary(ctx);
+        if matched {
+            self.draw_matched_summary(ctx);
+        } else if let Some(summary) = &mut self.matched_summary {
+            summary.ok_button = None;
+        }
+    }
+
+    /// The summary of Match GPX Track (ADR 0028 L7, T688), an `egui::Modal` as the capture-time
+    /// summary: its lines, scrolling when long, and OK, focused when the window first appears.
+    /// OK, Escape or a click outside closes it. A key pressed in its first frame does not: egui
+    /// gives Escape only to a modal that was on top in the frame before.
+    fn draw_matched_summary(&mut self, ctx: &egui::Context) {
+        let Some(summary) = &mut self.matched_summary else {
+            return;
+        };
+        let first = summary.ok_button.is_none();
+        let lines = summary.lines();
+        let screen = ctx.content_rect();
+        let modal = egui::Modal::new(egui::Id::unique("match-gpx-summary")).show(ctx, |ui| {
+            ui.set_max_width((screen.width() * 0.9).min(540.0));
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.heading(match_gpx_summary_text(MatchGpxSummaryText::Title));
+            ui.add_space(PANEL_ROW_SPACING);
+            summary_lines(ui, screen.height() * 0.6, lines);
+            ui.add_space(PANEL_ROW_SPACING);
+            let ok = ui
+                .push_id("match-gpx-summary-ok", |ui| {
+                    ui.button(match_gpx_summary_text(MatchGpxSummaryText::Ok))
+                })
+                .inner;
+            if first {
+                ok.request_focus();
+            }
+            ok
+        });
+        summary.ok_button = Some(modal.inner.id);
+        if modal.inner.clicked() || modal.should_close() {
+            self.matched_summary = None;
+            // A window that waited for this one.
+            ctx.request_repaint();
+        }
     }
 
     /// The summary of a capture-time batch (C5-Q9, C5-Q10, T389), an `egui::Modal` as the
@@ -22496,17 +22623,7 @@ impl Loupe {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.heading(capture_summary_text(CaptureSummaryText::Title));
             ui.add_space(PANEL_ROW_SPACING);
-            egui::ScrollArea::vertical()
-                .max_height(screen.height() * 0.6)
-                .show(ui, |ui| {
-                    for line in lines {
-                        if line.error {
-                            ui.colored_label(ui.visuals().error_fg_color, line.text);
-                        } else {
-                            ui.label(line.text);
-                        }
-                    }
-                });
+            summary_lines(ui, screen.height() * 0.6, lines);
             ui.add_space(PANEL_ROW_SPACING);
             ui.horizontal_wrapped(|ui| {
                 let retry = can_retry.then(|| {
@@ -23437,6 +23554,7 @@ impl Loupe {
                 });
                 if self.capture_window.is_none()
                     && self.match_gpx.is_none()
+                    && !self.matched_summary_shown()
                     && pointer_in_column
                     && !ctx.egui_wants_keyboard_input()
                     && reload_pressed
@@ -23752,6 +23870,7 @@ impl Loupe {
             && !self.folder_delete_window()
             && !matches!(self.open, OpenStep::Confirming(_))
             && self.capture_summary.is_none()
+            && !self.matched_summary_shown()
             && self.remove_missing_question.is_none()
             && self.remove_folder_question.is_none()
             && self.remove_collection_question.is_none()
@@ -23988,6 +24107,17 @@ impl Loupe {
                 }
                 continue;
             }
+            // The summary of Match GPX Track takes every key in the same way (T688), once it has
+            // been drawn: a key from before that belongs to what the user saw.
+            if self.matched_summary_shown()
+                && let Some(ok) = self.matched_summary.as_ref().and_then(|s| s.ok_button)
+            {
+                let ok_focused = ctx.memory(|memory| memory.has_focus(ok));
+                if key == egui::Key::Escape || (key == egui::Key::Enter && !ok_focused) {
+                    self.matched_summary = None;
+                }
+                continue;
+            }
             // The template window is modal (T293 point 4): every key goes to it, so neither an
             // import dialog behind it nor the program gets one. Escape closes an open "▼" list
             // first, otherwise it is the window's Close.
@@ -24219,6 +24349,7 @@ impl Loupe {
                 && !self.delete_window_shown()
                 && !self.open_window_shown()
                 && !self.capture_summary_shown()
+                && !self.matched_summary_shown()
                 && pointer.is_some_and(|pointer| rect.contains(pointer))
             {
                 self.wheel_notches += wheel;
@@ -32055,7 +32186,7 @@ impl eframe::App for Loupe {
         self.draw_remove_collection_question(&ctx);
         self.draw_move_volume_question(&ctx);
         self.draw_open_window(&ctx);
-        self.draw_capture_summary(&ctx);
+        self.draw_summaries(&ctx);
         if !commands.is_empty() {
             for command in commands {
                 self.run_command(&ctx, command);
@@ -32816,6 +32947,8 @@ fn prepare_loupe(
             capture_summary: None,
             capture_summary_focus: false,
             capture_summary_buttons: Vec::new(),
+            matched_tab: None,
+            matched_summary: None,
             capture_sort_due: false,
             filter_read_paths: Vec::new(),
             exif_arrived: false,
@@ -42528,9 +42661,14 @@ mod tests {
                             loupe.draw_metadata_window(ctx);
                             loupe.draw_match_gpx(ctx);
                             loupe.draw_settings_window(ctx);
+                            #[cfg(windows)]
+                            loupe.draw_rename(ctx);
+                            loupe.draw_folder_choice(ctx);
                             loupe.draw_delete_window(ctx);
                             loupe.draw_position_question(ctx);
                             loupe.draw_remove_position_question(ctx);
+                            loupe.draw_open_window(ctx);
+                            loupe.draw_summaries(ctx);
                         },
                     );
                     for command in commands {
@@ -53530,6 +53668,7 @@ mod tests {
                         images
                     ));
                     assert_eq!(pins.len(), paths.len());
+                    loupe.matched_tab = loupe.tabs.active().map(MatchedTab::of);
                     let ctx = window.ctx.clone();
                     window.loupe.close_match_gpx(&ctx);
                     let sent: Vec<_> = worker.edits_writes.iter().map(|sent| &sent.1).collect();
@@ -54490,6 +54629,1011 @@ mod tests {
                     window.click_text(button);
                     let open = window.loupe.metadata_window.as_ref().unwrap();
                     assert!(open.apply_question.is_some());
+                }
+
+                // ---------- the summary (T688) ----------
+
+                use crate::match_gpx_summary::{MatchedSummary, MatchedTab};
+                use crate::metadata::{FileAfterFailure, MatchedOutcome};
+
+                const SUMMARY: &str = "Positions Written";
+                const CAPTURE: &str = "Capture Times Changed";
+                const DELETE: &str = "Delete to Recycle Bin";
+                const IN_ITS_TAB: &str =
+                    "Positions written. The summary is shown in the tab they were written from.";
+
+                /// A folder dropped on the program.
+                #[derive(Debug)]
+                struct DroppedFolder(PathBuf);
+
+                impl egui::DroppedFile for DroppedFolder {
+                    fn path(&self) -> &Path {
+                        &self.0
+                    }
+
+                    fn bytes(&self) -> Result<Vec<u8>, String> {
+                        Err("a folder".to_owned())
+                    }
+                }
+
+                /// Starts a run on `files` in the active tab, on a worker that answers only when
+                /// told.
+                fn run_here(window: &mut MapWindow, files: &[PathBuf]) -> FakeSubmit {
+                    let mut worker = FakeSubmit::new([]);
+                    run_on(window, files, &mut worker);
+                    worker
+                }
+
+                fn run_on(window: &mut MapWindow, files: &[PathBuf], worker: &mut FakeSubmit) {
+                    let edit = Edit::MatchedPosition {
+                        position: rawstride_metadata::edit::PositionEdit {
+                            latitude: "59.000000".into(),
+                            longitude: "18.000000".into(),
+                            altitude: None,
+                        },
+                        capture_time: taken(8, 1, UTC).capture_time.unwrap(),
+                        keep_existing: true,
+                    };
+                    let images = files.iter().map(|path| (path.clone(), edit.clone()));
+                    let loupe = &mut window.loupe;
+                    assert!(crate::start_matched_run_on(
+                        &mut loupe.metadata,
+                        &mut loupe.matched_pins,
+                        worker,
+                        images.collect()
+                    ));
+                    loupe.matched_tab = loupe.tabs.active().map(MatchedTab::of);
+                }
+
+                /// Every image got its position; the end is taken in the next frame.
+                fn answer_all(window: &mut MapWindow, worker: &mut FakeSubmit) {
+                    for index in 0..worker.edits_writes.len() {
+                        answer_write(window, worker, index, position_written());
+                    }
+                    assert_eq!(progress(window), None);
+                }
+
+                /// The windows with these titles seen in the second of two frames: the first one
+                /// finds a new window's size.
+                fn seen(window: &mut MapWindow) -> Vec<&'static str> {
+                    window.frame(vec![]);
+                    let shapes = window.frame(vec![]);
+                    let titles = [SUMMARY, CAPTURE, DELETE].into_iter();
+                    let titles =
+                        titles.filter(|title| visible_menu_label(&shapes, title).is_some());
+                    let titles: Vec<_> = titles.collect();
+                    assert_eq!(
+                        titles.contains(&SUMMARY),
+                        window.loupe.matched_summary_shown()
+                    );
+                    titles
+                }
+
+                fn kept(window: &MapWindow) -> bool {
+                    window.loupe.matched_summary.is_some()
+                }
+
+                /// The summary is kept, not drawn, and holds nothing.
+                fn assert_waits(window: &mut MapWindow, why: &str) {
+                    assert!(!seen(window).contains(&SUMMARY), "{why}");
+                    assert!(kept(window), "{why}");
+                    assert!(!window.loupe.matched_summary_shown(), "{why}");
+                }
+
+                /// The summary is seen and holds the program; OK then closes it.
+                fn assert_seen_and_closed(window: &mut MapWindow, why: &str) {
+                    assert_eq!(seen(window), [SUMMARY], "{why}");
+                    assert!(window.loupe.dialog_beside_position_open(), "{why}");
+                    window.click_text("OK");
+                    assert!(!kept(window), "{why}");
+                    assert_eq!(seen(window), [""; 0], "{why}");
+                    assert!(!window.loupe.dialog_open(), "{why}");
+                }
+
+                /// Opens a second folder's tab and makes it the active one.
+                fn open_other_tab(window: &mut MapWindow) -> PathBuf {
+                    let other = window.dir.join("other");
+                    std::fs::create_dir_all(&other).unwrap();
+                    let image = other.join("other.jpg");
+                    std::fs::copy(&window.paths[0], &image).unwrap();
+                    let tabs = &mut window.loupe.tabs;
+                    tabs.open_new(other.clone(), vec![image], 0).unwrap();
+                    window.loupe.load_activated_tab();
+                    other
+                }
+
+                fn activate(window: &mut MapWindow, index: usize) {
+                    assert!(window.loupe.tabs.activate(index));
+                    window.loupe.load_activated_tab();
+                }
+
+                fn capture_summary(window: &mut MapWindow) {
+                    window.loupe.capture_summary = Some(crate::CaptureSummary {
+                        lines: Vec::new(),
+                        retry: Vec::new(),
+                    });
+                    window.loupe.capture_summary_focus = true;
+                }
+
+                /// The confirmation of a delete of `image` in the active tab begins.
+                fn confirm_delete(window: &mut MapWindow, image: &Path) {
+                    let folder = window.tab().folder.clone();
+                    let loupe = &mut window.loupe;
+                    loupe.delete_folder = folder;
+                    loupe.delete_catalog_id = None;
+                    loupe.delete_button = None;
+                    loupe.delete_focus_cancel = true;
+                    loupe.delete = crate::DeleteStep::Confirming(rawstride::DeletePlan {
+                        drives: Vec::new(),
+                        images: vec![image.to_owned()],
+                        files: 1,
+                        bytes: 12,
+                        partners: Vec::new(),
+                        refused: Vec::new(),
+                    });
+                }
+
+                fn deleting(window: &MapWindow) -> bool {
+                    matches!(window.loupe.delete, crate::DeleteStep::Confirming(_))
+                }
+
+                #[test]
+                fn the_summary_says_what_happened_and_ok_has_the_focus() {
+                    let mut window = MapWindow::new("gpx-sum-lines");
+                    let files = window.photos(4);
+                    let mut worker = run_here(&mut window, &files);
+                    window.frame(vec![]);
+                    assert!(!kept(&window), "the run goes on");
+                    answer_write(&mut window, &mut worker, 3, Err(WriteError::ReadOnly));
+                    answer_write(&mut window, &mut worker, 0, position_written());
+                    answer_write(&mut window, &mut worker, 2, left_as_it_was());
+                    let lost = Err(WriteError::Lost("gone".into()));
+                    answer_write(&mut window, &mut worker, 1, lost);
+                    assert_eq!(seen(&mut window), [SUMMARY]);
+                    let shapes = window.frame(vec![]);
+                    let texts = shapes_text(&shapes);
+                    let title = texts.iter().rposition(|text| text == SUMMARY).unwrap();
+                    // Tasks' list has the newest first.
+                    let mut failures = error_texts(&window);
+                    failures.reverse();
+                    assert_eq!(failures.len(), 2);
+                    let expected = [
+                        "1 image got a position.",
+                        "1 image kept the position it had.",
+                        "2 images failed:",
+                        &failures[0],
+                        &failures[1],
+                        "1 of them may have got the position.",
+                        "OK",
+                    ];
+                    assert_eq!(texts[title + 1..], expected);
+                    let error = window.ctx.global_style().visuals.error_fg_color;
+                    let red = expected.map(|text| {
+                        shapes.iter().any(|shape| {
+                            matches!(&shape.shape, egui::Shape::Text(shown)
+                                if shown.galley.text() == text
+                                    && shown.galley.job.sections[0].format.color == error)
+                        })
+                    });
+                    assert_eq!(red, [false, false, true, true, true, false, false]);
+                    assert_eq!(window.loupe.message, None, "its tab is the active one");
+                    let ok = window.loupe.matched_summary.as_ref().unwrap().ok_button;
+                    assert!(ok.is_some() && focused(&window) == ok);
+                    assert_seen_and_closed(&mut window, "at the end");
+                }
+
+                #[test]
+                fn a_stopped_run_and_one_without_a_failure_have_their_summary_too() {
+                    for stop in [false, true] {
+                        let mut window = MapWindow::new(&format!("gpx-sum-stop-{stop}"));
+                        let files = window.photos(2);
+                        let mut worker = FakeSubmit::new([]);
+                        worker.edits_capacity = stop.then_some(1);
+                        run_on(&mut window, &files, &mut worker);
+                        if stop {
+                            window.loupe.task_action(crate::TaskAction::StopPositions);
+                        }
+                        answer_all(&mut window, &mut worker);
+                        assert_eq!(seen(&mut window), [SUMMARY]);
+                        let shapes = window.frame(vec![]);
+                        let not_reached = "1 image was not reached, and is unchanged.";
+                        assert_eq!(shows(&shapes, not_reached), stop);
+                        assert_eq!(shows(&shapes, "1 image got a position."), stop);
+                        assert_eq!(shows(&shapes, "2 images got a position."), !stop);
+                        assert!(error_texts(&window).is_empty());
+                    }
+                }
+
+                #[test]
+                fn a_long_list_scrolls_and_ok_is_seen_in_a_low_window() {
+                    let mut window = MapWindow::new("gpx-sum-low");
+                    window.height = 180.0;
+                    let files = window.photos(6);
+                    let mut worker = run_here(&mut window, &files);
+                    for index in 0..6 {
+                        answer_write(&mut window, &mut worker, index, Err(WriteError::ReadOnly));
+                    }
+                    assert_eq!(seen(&mut window), [SUMMARY]);
+                    let screen = egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(window.width, window.height),
+                    );
+                    let seen = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+                        shapes.iter().any(|shape| {
+                            matches!(&shape.shape, egui::Shape::Text(shown)
+                                if shown.galley.text() == text
+                                    && shape.clip_rect.intersect(screen)
+                                        .contains_rect(shown.visual_bounding_rect()))
+                        })
+                    };
+                    let failures = error_texts(&window);
+                    let shapes = window.frame(vec![]);
+                    assert!(seen(&shapes, "OK") && seen(&shapes, "6 images failed:"));
+                    assert!(!seen(&shapes, &failures[0]), "the last one is further down");
+                    let at = visible_menu_label(&shapes, "6 images failed:").unwrap();
+                    window.scroll_at(at, -1000.0);
+                    frames_until(&mut window, "the last failure", |_, shapes| {
+                        seen(shapes, &failures[0]) && seen(shapes, "OK")
+                    });
+                }
+
+                /// Through the write button, with the program's own worker, which has no journal
+                /// and refuses every write.
+                #[test]
+                fn the_summary_of_a_click_on_write_belongs_to_the_tab_of_the_click() {
+                    let (mut window, _reads, files) = open_on_road("gpx-sum-click", &[0, 1]);
+                    let before = bytes(&files);
+                    let place = write_place(&mut window);
+                    window.frame(click_events(place));
+                    assert!(!is_open(&window));
+                    let home = window.loupe.tabs.active_index();
+                    open_other_tab(&mut window);
+                    frames_until(&mut window, "the run's end", |window, _| kept(window));
+                    assert_waits(&mut window, "another tab");
+                    assert_eq!(window.loupe.message.as_deref(), Some(IN_ITS_TAB));
+                    activate(&mut window, home);
+                    assert_seen_and_closed(&mut window, "back in the tab");
+                    assert_eq!(bytes(&files), before);
+                }
+
+                #[test]
+                fn with_another_tab_active_the_summary_waits_for_its_own() {
+                    for catalog in [false, true] {
+                        for other_mode in [false, true] {
+                            let case = format!("catalog {catalog}, other mode {other_mode}");
+                            let name = format!("gpx-sum-tab-{catalog}-{other_mode}");
+                            let mut window = MapWindow::new(&name);
+                            let files = window.photos(1);
+                            if catalog {
+                                open_catalog_tab(&mut window, Filter::default(), &files, &[]);
+                            }
+                            let home = window.loupe.tabs.active_index();
+                            let mut worker = run_here(&mut window, &files);
+                            let mode = window.loupe.tabs.mode();
+                            if other_mode {
+                                window.loupe.swap_library_modes();
+                                window.loupe.load_activated_tab();
+                                assert_ne!(window.loupe.tabs.mode(), mode);
+                            } else {
+                                open_other_tab(&mut window);
+                            }
+                            window.loupe.message = None;
+                            answer_all(&mut window, &mut worker);
+                            window.frame(vec![]);
+                            assert_waits(&mut window, &case);
+                            assert!(!window.loupe.dialog_open(), "{case}: it holds nothing");
+                            let message = window.loupe.message.as_deref();
+                            assert_eq!(message, Some(IN_ITS_TAB), "{case}");
+                            let line = &window.loupe.next_status.line;
+                            assert!(line.contains(IN_ITS_TAB), "{case}: {line}");
+                            if other_mode {
+                                window.loupe.swap_library_modes();
+                                window.loupe.load_activated_tab();
+                            } else {
+                                // The tab has another place now.
+                                if home > 0 {
+                                    activate(&mut window, 0);
+                                    window.loupe.tab_action(crate::TabAction::Close);
+                                }
+                                let tabs = window.loupe.tabs.tabs();
+                                let own = |tab: &Tab| match catalog {
+                                    true => tab.catalog.is_some(),
+                                    false => tab.folder.as_ref() == Some(&window.dir),
+                                };
+                                let index = tabs.iter().position(own).unwrap();
+                                assert_eq!(index, 0);
+                                activate(&mut window, index);
+                            }
+                            assert_seen_and_closed(&mut window, &case);
+                        }
+                    }
+                }
+
+                #[test]
+                fn a_shown_summary_goes_and_comes_back_with_its_tab() {
+                    let mut window = MapWindow::new("gpx-sum-away");
+                    let files = window.photos(1);
+                    let home = window.loupe.tabs.active_index();
+                    let mut worker = run_here(&mut window, &files);
+                    answer_all(&mut window, &mut worker);
+                    assert_eq!(seen(&mut window), [SUMMARY]);
+                    // As an import that opens its tab.
+                    open_other_tab(&mut window);
+                    assert_waits(&mut window, "another tab");
+                    // The capture time's need not wait for a window that is not there.
+                    capture_summary(&mut window);
+                    assert_eq!(seen(&mut window), [CAPTURE]);
+                    activate(&mut window, home);
+                    assert_eq!(seen(&mut window), [CAPTURE], "now it was the first");
+                    window.click_text("OK");
+                    assert_seen_and_closed(&mut window, "both are alone");
+                }
+
+                #[test]
+                fn when_its_tab_is_gone_the_summary_is_shown_at_once() {
+                    for before_the_end in [true, false] {
+                        for other_folder in [true, false] {
+                            let case = format!("before {before_the_end}, folder {other_folder}");
+                            let name = format!("gpx-sum-gone-{before_the_end}-{other_folder}");
+                            let mut window = MapWindow::new(&name);
+                            let files = window.photos(1);
+                            let home = window.loupe.tabs.active_index();
+                            let mut worker = run_here(&mut window, &files);
+                            let other = open_other_tab(&mut window);
+                            let leave = |window: &mut MapWindow| {
+                                activate(window, home);
+                                if other_folder {
+                                    // The same tab, with another folder in it.
+                                    let third = window.dir.join("third");
+                                    let tabs = &mut window.loupe.tabs;
+                                    tabs.open_in_active(third, Vec::new(), 0).unwrap();
+                                } else {
+                                    window.loupe.tab_action(crate::TabAction::Close);
+                                }
+                                window.loupe.message = None;
+                            };
+                            if before_the_end {
+                                leave(&mut window);
+                                answer_all(&mut window, &mut worker);
+                                window.frame(vec![]);
+                                assert_eq!(window.loupe.message, None, "{case}");
+                            } else {
+                                answer_all(&mut window, &mut worker);
+                                assert_waits(&mut window, &case);
+                                leave(&mut window);
+                            }
+                            if !other_folder {
+                                assert_eq!(window.tab().folder, Some(other));
+                            }
+                            assert_seen_and_closed(&mut window, &case);
+                        }
+                    }
+                }
+
+                /// The run's tab stays its tab under the folder's new name.
+                #[cfg(windows)]
+                #[test]
+                fn the_summary_waits_for_its_tab_when_the_folder_is_renamed() {
+                    let mut window = MapWindow::new("gpx-sum-rename");
+                    let old = window.dir.join("Before");
+                    std::fs::create_dir(&old).unwrap();
+                    let image = old.join("a.jpg");
+                    std::fs::copy(&window.paths[0], &image).unwrap();
+                    let tabs = &mut window.loupe.tabs;
+                    tabs.open_in_active(old.clone(), vec![image.clone()], 0)
+                        .unwrap();
+                    window.loupe.load_activated_tab();
+                    let home = window.loupe.tabs.active_index();
+                    let mut worker = run_here(&mut window, &[image]);
+                    open_other_tab(&mut window);
+                    answer_all(&mut window, &mut worker);
+                    assert_waits(&mut window, "another tab");
+                    let new = window.dir.join("After");
+                    std::fs::rename(&old, &new).unwrap();
+                    let action = rawstride_metadata::FolderAction::Rename("After".into());
+                    let ctx = window.ctx.clone();
+                    window
+                        .loupe
+                        .folder_succeeded(&ctx, &old, &new, &action, None);
+                    assert_eq!(window.loupe.tabs.tabs()[home].folder, Some(new));
+                    assert_waits(&mut window, "the folder has its new name");
+                    activate(&mut window, home);
+                    assert_seen_and_closed(&mut window, "back in the tab");
+                }
+
+                type Step = Box<dyn Fn(&mut MapWindow)>;
+
+                /// Every other dialog: its name, how it is opened and how it is closed.
+                fn other_dialogs(window: &MapWindow) -> Vec<(&'static str, Step, Step)> {
+                    fn step(act: impl Fn(&mut MapWindow) + 'static) -> Step {
+                        Box::new(act)
+                    }
+                    let place = || rawstride::CatalogPlace {
+                        volume_key: "disk-a".into(),
+                        label: None,
+                        letter: 'D',
+                        path: "a".into(),
+                    };
+                    let list = window.dir.join("collections.json");
+                    let json = r#"{"last_id":"1","collections":
+                        [{"id":"1","name":"Sea","mode":"all","rules":[]}]}"#;
+                    std::fs::write(&list, json).unwrap();
+                    let collections = rawstride::SmartCollections::open(Some(list)).unwrap();
+                    let collection = collections.collections()[0].clone();
+                    vec![
+                        (
+                            "the metadata window",
+                            step(|w| w.loupe.open_metadata_window()),
+                            step(|w| w.loupe.metadata_window = None),
+                        ),
+                        (
+                            "the template window",
+                            step(|w| w.loupe.open_template_window(None, false)),
+                            step(|w| w.loupe.template_window = None),
+                        ),
+                        (
+                            "the filter window",
+                            step(|w| {
+                                let ctx = w.ctx.clone();
+                                w.loupe.open_filter_window(&ctx);
+                            }),
+                            step(|w| w.loupe.filter_window = None),
+                        ),
+                        (
+                            "the collection's window",
+                            step(|w| {
+                                w.loupe.collection_window = Some(crate::CollectionWindowState {
+                                    draft: crate::CollectionDraft::new(),
+                                    error: None,
+                                    focus_name: false,
+                                    escape: false,
+                                });
+                            }),
+                            step(|w| w.loupe.collection_window = None),
+                        ),
+                        (
+                            "the capture-time window",
+                            step(|w| w.loupe.open_capture_window()),
+                            step(|w| w.loupe.capture_window = None),
+                        ),
+                        (
+                            "the settings window",
+                            step(|w| w.loupe.settings_window = Some(w.loupe.settings.clone())),
+                            step(|w| w.loupe.settings_window = None),
+                        ),
+                        (
+                            "the import dialog",
+                            step(|w| {
+                                let form = crate::ImportForm::default();
+                                w.loupe.import_dialog = Some(ImportDialog::new(form));
+                                w.loupe.import_hidden = false;
+                            }),
+                            // Hidden, it goes on and holds nothing.
+                            step(|w| w.loupe.import_hidden = true),
+                        ),
+                        (
+                            "the question of Open in",
+                            step(|w| {
+                                w.loupe.open = crate::OpenStep::Confirming(crate::OpenRequest {
+                                    program: ExternalProgram {
+                                        name: "Editor".into(),
+                                        path: PathBuf::from("editor.exe"),
+                                        profile: dxo_photolab_profile(),
+                                    },
+                                    images: Vec::new(),
+                                });
+                            }),
+                            step(|w| {
+                                assert!(w.loupe.open_window_shown());
+                                w.click_text("Cancel");
+                            }),
+                        ),
+                        (
+                            "the choice of a folder",
+                            step(|w| {
+                                w.loupe.folder_choice = Some(crate::FolderChoice {
+                                    text: rawstride::move_folder_text(&w.dir),
+                                    start: None,
+                                    check: Box::new(|_| None),
+                                    targets: Vec::new(),
+                                    favourites: 0,
+                                    listed: 0,
+                                    selected: None,
+                                    reveal: None,
+                                });
+                            }),
+                            step(|w| w.click_text("Cancel")),
+                        ),
+                        (
+                            "the rename window",
+                            step(|w| {
+                                change_folder(w);
+                                w.loupe.folder_run.as_mut().unwrap().phase =
+                                    crate::FolderPhase::Editing;
+                            }),
+                            step(|w| {
+                                if cfg!(windows) {
+                                    w.click_text("Cancel");
+                                    assert!(w.loupe.folder_run.is_none());
+                                }
+                                w.loupe.folder_run = None;
+                            }),
+                        ),
+                        #[cfg(windows)]
+                        (
+                            "the delete of a folder",
+                            step(|w| {
+                                let folder = w.dir.join("gone");
+                                w.loupe.folder_delete = Some(crate::FolderDelete::new(folder));
+                            }),
+                            step(|w| w.loupe.folder_delete = None),
+                        ),
+                        (
+                            "the question of Set Position",
+                            step(|w| {
+                                w.loupe.position_question = Some(crate::PositionQuestion {
+                                    tab_catalog_id: None,
+                                    tab_folder: w.tab().folder.clone(),
+                                    latitude: 1.0,
+                                    longitude: 2.0,
+                                    targets: Vec::new(),
+                                    lines: vec!["Set?".into()],
+                                    replace: false,
+                                    keep: None,
+                                    focus_cancel: true,
+                                });
+                            }),
+                            step(|w| {
+                                assert!(w.loupe.position_question_shown());
+                                w.click_text("Cancel");
+                            }),
+                        ),
+                        (
+                            "the question of Remove Position",
+                            step(|w| {
+                                w.loupe.remove_question = Some(crate::RemoveQuestion {
+                                    tab_catalog_id: None,
+                                    tab_folder: w.tab().folder.clone(),
+                                    targets: Vec::new(),
+                                    left_out: Vec::new(),
+                                    step: crate::RemoveStep::Asking {
+                                        lines: vec!["Remove?".into()],
+                                        removed: Vec::new(),
+                                    },
+                                    focus_cancel: true,
+                                });
+                            }),
+                            step(|w| {
+                                assert!(w.loupe.remove_question_shown());
+                                w.click_text("Cancel");
+                            }),
+                        ),
+                        (
+                            "the question of missing images",
+                            step(|w| {
+                                w.loupe.remove_missing_question =
+                                    Some(crate::RemoveMissingQuestion {
+                                        tab: 1,
+                                        changes: Vec::new(),
+                                        focus_cancel: false,
+                                    });
+                            }),
+                            step(|w| w.loupe.remove_missing_question = None),
+                        ),
+                        (
+                            "the question of a catalog folder",
+                            step(|w| {
+                                w.loupe.remove_folder_question =
+                                    Some(crate::RemoveFolderQuestion {
+                                        volume_key: "disk-a".into(),
+                                        path: "a".into(),
+                                        folder: w.dir.clone(),
+                                        count: 1,
+                                        focus_cancel: false,
+                                    });
+                            }),
+                            step(|w| w.loupe.remove_folder_question = None),
+                        ),
+                        (
+                            "the question of a collection",
+                            step(move |w| {
+                                w.loupe.remove_collection_question =
+                                    Some(crate::RemoveCollectionQuestion {
+                                        collection: collection.clone(),
+                                        focus_cancel: false,
+                                    });
+                            }),
+                            step(|w| w.loupe.remove_collection_question = None),
+                        ),
+                        (
+                            "the question of a disk",
+                            step(move |w| {
+                                w.loupe.move_volume_question = Some(crate::MoveVolumeQuestion {
+                                    volume_key: "disk-a".into(),
+                                    place: place(),
+                                    found: rawstride::VolumeFound {
+                                        looked_for: 1,
+                                        found: 1,
+                                    },
+                                    old_name: "A".into(),
+                                    focus_cancel: false,
+                                });
+                            }),
+                            step(|w| w.loupe.move_volume_question = None),
+                        ),
+                    ]
+                }
+
+                #[test]
+                fn the_summary_waits_for_every_other_dialog_and_both_can_be_closed() {
+                    let mut window = MapWindow::new("gpx-sum-dialogs");
+                    let files = window.photos(1);
+                    for (name, open, close) in other_dialogs(&window) {
+                        let mut worker = run_here(&mut window, &files);
+                        assert!(!window.loupe.dialog_open(), "{name}");
+                        open(&mut window);
+                        assert!(window.loupe.dialog_open(), "{name}");
+                        answer_all(&mut window, &mut worker);
+                        assert_waits(&mut window, name);
+                        assert!(window.loupe.dialog_open(), "{name}: it is still there");
+                        assert_ne!(window.loupe.message.as_deref(), Some(IN_ITS_TAB), "{name}");
+                        close(&mut window);
+                        assert_eq!(seen(&mut window), [SUMMARY], "{name}");
+                        // One that opens by itself meanwhile, such as an answer from the disk.
+                        open(&mut window);
+                        if window.loupe.matched_summary_shown() {
+                            // It does not open over another dialog.
+                            assert_seen_and_closed(&mut window, name);
+                            continue;
+                        }
+                        assert_waits(&mut window, name);
+                        close(&mut window);
+                        assert_seen_and_closed(&mut window, name);
+                    }
+                }
+
+                #[test]
+                fn the_summary_waits_for_the_match_gpx_window() {
+                    let mut window = MapWindow::new("gpx-sum-gpx");
+                    let files = window.photos(1);
+                    open(&mut window, &[]);
+                    let mut worker = run_here(&mut window, &files);
+                    answer_all(&mut window, &mut worker);
+                    assert_waits(&mut window, "the window");
+                    window.click_text("Cancel");
+                    assert!(!is_open(&window));
+                    assert_seen_and_closed(&mut window, "closed");
+                }
+
+                #[test]
+                fn of_the_two_summaries_the_one_drawn_first_stays() {
+                    let mut window = MapWindow::new("gpx-sum-two");
+                    let files = window.photos(1);
+                    for escape in [false, true] {
+                        // The capture time's first.
+                        capture_summary(&mut window);
+                        assert_eq!(seen(&mut window), [CAPTURE]);
+                        let mut worker = run_here(&mut window, &files);
+                        answer_all(&mut window, &mut worker);
+                        assert_eq!(seen(&mut window), [CAPTURE], "{escape}");
+                        assert!(kept(&window));
+                        assert!(window.loupe.capture_summary_shown());
+                        close_first(&mut window, escape);
+                        assert!(window.loupe.capture_summary.is_none());
+                        assert_eq!(seen(&mut window), [SUMMARY], "{escape}");
+
+                        // This one first.
+                        capture_summary(&mut window);
+                        window.loupe.capture_summary_buttons.clear();
+                        assert_eq!(seen(&mut window), [SUMMARY], "{escape}");
+                        assert!(!window.loupe.capture_summary_shown());
+                        assert!(window.loupe.dialog_open());
+                        close_first(&mut window, escape);
+                        assert!(!kept(&window));
+                        let capture = &window.loupe.capture_summary;
+                        assert!(capture.is_some(), "{escape}: the key closed one window");
+                        assert_eq!(seen(&mut window), [CAPTURE], "{escape}");
+                        window.key(egui::Key::Escape, false);
+                        assert!(!window.loupe.dialog_open());
+                    }
+                }
+
+                /// Closes the window that is seen. With OK, in the frame of the click the other
+                /// summary is not drawn yet.
+                fn close_first(window: &mut MapWindow, escape: bool) {
+                    if escape {
+                        window.key(egui::Key::Escape, false);
+                        return;
+                    }
+                    let ok = text_place(window, "OK");
+                    window.time += 1.0;
+                    window.frame(vec![egui::Event::PointerMoved(ok)]);
+                    window.frame(vec![press(ok, true)]);
+                    let was_matched = window.loupe.matched_summary_shown();
+                    window.frame(vec![press(ok, false)]);
+                    let loupe = &window.loupe;
+                    assert_ne!(loupe.capture_summary.is_some(), kept(window));
+                    if was_matched {
+                        assert!(loupe.capture_summary_buttons.is_empty());
+                    } else {
+                        assert!(loupe.matched_summary.as_ref().unwrap().ok_button.is_none());
+                    }
+                }
+
+                #[test]
+                fn two_summaries_that_waited_for_a_third_window_come_one_after_the_other() {
+                    let mut window = MapWindow::new("gpx-sum-third");
+                    let files = window.photos(1);
+                    for matched_was_drawn in [false, true] {
+                        let mut worker = run_here(&mut window, &files);
+                        if matched_was_drawn {
+                            answer_all(&mut window, &mut worker);
+                            assert_eq!(seen(&mut window), [SUMMARY]);
+                        }
+                        window.loupe.settings_window = Some(window.loupe.settings.clone());
+                        capture_summary(&mut window);
+                        if !matched_was_drawn {
+                            answer_all(&mut window, &mut worker);
+                        }
+                        assert_eq!(seen(&mut window), [""; 0]);
+                        window.loupe.settings_window = None;
+                        assert_eq!(seen(&mut window), [CAPTURE], "{matched_was_drawn}");
+                        window.click_text("OK");
+                        assert_seen_and_closed(&mut window, "the second");
+                    }
+                }
+
+                #[test]
+                fn of_the_summary_and_a_deletes_confirmation_the_one_drawn_first_stays() {
+                    let mut window = MapWindow::new("gpx-sum-delete");
+                    let files = window.photos(1);
+                    for escape in [false, true] {
+                        confirm_delete(&mut window, &files[0]);
+                        assert_eq!(seen(&mut window), [DELETE]);
+                        let mut worker = run_here(&mut window, &files);
+                        answer_all(&mut window, &mut worker);
+                        assert_eq!(seen(&mut window), [DELETE], "{escape}");
+                        assert!(kept(&window) && window.loupe.delete_window_shown());
+                        if escape {
+                            window.key(egui::Key::Escape, false);
+                        } else {
+                            window.click_text("Cancel");
+                        }
+                        assert!(!deleting(&window));
+                        assert_eq!(seen(&mut window), [SUMMARY], "{escape}");
+
+                        confirm_delete(&mut window, &files[0]);
+                        assert_eq!(seen(&mut window), [SUMMARY], "{escape}");
+                        assert!(!window.loupe.delete_window_shown());
+                        if escape {
+                            window.key(egui::Key::Escape, false);
+                        } else {
+                            window.click_text("OK");
+                        }
+                        assert!(!kept(&window));
+                        assert!(deleting(&window), "{escape}: the key closed one window");
+                        assert_eq!(seen(&mut window), [DELETE], "{escape}");
+                        window.click_text("Cancel");
+                        assert!(!window.loupe.dialog_open());
+                    }
+                    assert!(files[0].is_file());
+                }
+
+                #[test]
+                fn a_waiting_summary_holds_nothing() {
+                    let mut window = MapWindow::new("gpx-sum-free");
+                    let files = window.photos(1);
+                    let mut worker = run_here(&mut window, &files);
+                    open_other_tab(&mut window);
+                    answer_all(&mut window, &mut worker);
+                    assert_waits(&mut window, "another tab");
+                    let loupe = &window.loupe;
+                    assert!(!loupe.dialog_beside_position_open());
+                    assert!(!loupe.other_dialog_open() && !loupe.dialog_open());
+                    // The delete's confirmation and the menu are free in the other tab.
+                    let image = window.tab().files.path(0).unwrap();
+                    confirm_delete(&mut window, &image);
+                    assert_eq!(seen(&mut window), [DELETE]);
+                    window.click_text("Cancel");
+                    open(&mut window, &[]);
+                    window.click_text("Cancel");
+                    window.frame(vec![]);
+                    window.key(egui::Key::T, false);
+                    assert!(window.tab().map.shown);
+                    assert!(kept(&window), "no key closes it either");
+                    window.key(egui::Key::Escape, false);
+                    window.key(egui::Key::Enter, false);
+                    assert!(kept(&window));
+                }
+
+                #[test]
+                fn only_escape_enter_and_a_click_outside_close_the_summary() {
+                    let mut window = MapWindow::new("gpx-sum-keys");
+                    let files = window.photos(3);
+                    window.show_location(Collapsed);
+                    window.loupe.settings.shell.left_column = Open;
+                    let outside = egui::pos2(500.0, 690.0);
+                    let dropped = window.dir.join("dropped");
+                    std::fs::create_dir(&dropped).unwrap();
+                    std::fs::copy(&window.paths[0], dropped.join("a.jpg")).unwrap();
+                    for way in ["Escape", "Enter", "Enter on OK", "outside"] {
+                        activate(&mut window, 0);
+                        mark_only(&mut window, &[0, 1]);
+                        let mut worker = run_here(&mut window, &files);
+                        answer_all(&mut window, &mut worker);
+                        assert_eq!(seen(&mut window), [SUMMARY], "{way}");
+                        assert_eq!(window.tab().selection.count(), 2);
+                        let size = window.loupe.thumb_size;
+                        if way != "Enter on OK" {
+                            window.ctx.memory_mut(|memory| memory.stop_text_input());
+                            assert_eq!(focused(&window), None);
+                        }
+                        // The pointer over the library, where F5 reads the drives again.
+                        let over_library = egui::Event::PointerMoved(egui::pos2(40.0, 300.0));
+                        window.frame(vec![over_library.clone()]);
+                        // Only `App::ui` takes it back.
+                        window.loupe.library_took_f5 = false;
+                        for key in [
+                            egui::Key::Num3,
+                            egui::Key::X,
+                            egui::Key::G,
+                            egui::Key::T,
+                            egui::Key::ArrowRight,
+                            egui::Key::Delete,
+                            egui::Key::F5,
+                        ] {
+                            window.key(key, false);
+                            assert!(kept(&window), "{way} {key:?}");
+                            assert!(!window.loupe.library_took_f5, "{way} {key:?}");
+                        }
+                        wheel_with_ctrl(&mut window, egui::pos2(500.0, 600.0));
+                        drop_folder(&mut window, dropped.clone());
+                        let loupe = &window.loupe;
+                        assert_eq!(loupe.thumb_size, size, "{way}");
+                        assert_eq!(loupe.wheel_notches, 0.0, "{way}");
+                        assert_eq!(loupe.tabs.tabs().len(), 1, "{way}");
+                        assert!(matches!(loupe.delete, crate::DeleteStep::Idle), "{way}");
+                        assert_eq!(loupe.metadata.pending_writes(), 0, "{way}");
+                        let tab = window.tab();
+                        assert_eq!(tab.folder.as_ref(), Some(&window.dir), "{way}");
+                        assert_eq!((tab.mode, tab.map.shown), (ViewMode::Grid, false));
+                        assert_eq!((tab.current, tab.selection.count()), (0, 2), "{way}");
+
+                        match way {
+                            "Escape" => window.key(egui::Key::Escape, false),
+                            "outside" => window.click(outside),
+                            _ => window.key(egui::Key::Enter, false),
+                        }
+                        assert!(!kept(&window), "{way}");
+                        let tab = window.tab();
+                        assert_eq!((tab.mode, tab.selection.count()), (ViewMode::Grid, 2));
+
+                        // Closed, the same reach the program.
+                        window.frame(vec![over_library]);
+                        window.key(egui::Key::F5, false);
+                        assert!(window.loupe.library_took_f5, "{way}");
+                        wheel_with_ctrl(&mut window, egui::pos2(500.0, 600.0));
+                        assert_ne!(window.loupe.thumb_size, size, "{way}");
+                    }
+                    drop_folder(&mut window, dropped.clone());
+                    assert_eq!(window.tab().folder.as_ref(), Some(&dropped));
+                }
+
+                fn wheel_with_ctrl(window: &mut MapWindow, pos: egui::Pos2) {
+                    window.frame_with_modifiers(
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Line,
+                                delta: egui::vec2(0.0, 1.0),
+                                modifiers: egui::Modifiers::CTRL,
+                                phase: egui::TouchPhase::Move,
+                                source: egui::MouseWheelSource::Unknown,
+                            },
+                        ],
+                        egui::Modifiers::CTRL,
+                    );
+                }
+
+                fn drop_folder(window: &mut MapWindow, folder: PathBuf) {
+                    window.time += 0.02;
+                    let input = egui::RawInput {
+                        time: Some(window.time),
+                        dropped_files: vec![std::sync::Arc::new(DroppedFolder(folder))],
+                        ..Default::default()
+                    };
+                    let MapWindow { ctx, loupe, .. } = window;
+                    let mut output = ctx.run_ui(input, |ui| loupe.draw(ui, &mut Vec::new(), false));
+                    output.textures_delta.clear();
+                }
+
+                #[test]
+                fn a_key_from_before_the_summary_was_seen_does_not_close_it() {
+                    for key in [egui::Key::Escape, egui::Key::Enter] {
+                        let mut window = MapWindow::new(&format!("gpx-sum-early-{key:?}"));
+                        let files = window.photos(2);
+                        window.loupe.switch_mode(ViewMode::Loupe);
+                        window.frame(vec![]);
+                        let mut worker = run_here(&mut window, &files);
+                        answer_all(&mut window, &mut worker);
+                        // The end is taken in the frame of the key, which closes the preview.
+                        window.key(key, false);
+                        assert!(kept(&window), "{key:?}");
+                        assert_eq!(window.tab().mode, ViewMode::Grid, "{key:?}");
+                        assert_seen_and_closed(&mut window, "seen first");
+                    }
+                }
+
+                #[test]
+                fn the_summary_is_shown_over_the_preview_which_stays() {
+                    let mut window = MapWindow::new("gpx-sum-preview");
+                    let files = window.photos(2);
+                    window.loupe.switch_mode(ViewMode::Loupe);
+                    window.frame(vec![]);
+                    for key in [egui::Key::Escape, egui::Key::Enter] {
+                        let mut worker = run_here(&mut window, &files);
+                        answer_all(&mut window, &mut worker);
+                        assert_eq!(seen(&mut window), [SUMMARY], "{key:?}");
+                        assert!(window.loupe.in_preview());
+                        window.key(egui::Key::ArrowRight, false);
+                        assert_eq!(window.tab().current, 0);
+                        window.key(key, false);
+                        assert!(!kept(&window), "{key:?}");
+                        assert!(window.loupe.in_preview(), "{key:?}");
+                    }
+                    window.key(egui::Key::Escape, false);
+                    assert!(!window.loupe.in_preview());
+                }
+
+                #[test]
+                fn a_second_runs_summary_takes_the_place_of_the_first() {
+                    let mut window = MapWindow::new("gpx-sum-second");
+                    let files = window.photos(2);
+                    let mut worker = run_here(&mut window, &files);
+                    open_other_tab(&mut window);
+                    answer_all(&mut window, &mut worker);
+                    assert_waits(&mut window, "another tab");
+
+                    let other = window.tab().files.to_vec();
+                    let mut worker = run_here(&mut window, &other);
+                    assert_waits(&mut window, "the second run goes on");
+                    answer_all(&mut window, &mut worker);
+                    assert_eq!(seen(&mut window), [SUMMARY]);
+                    let shapes = window.frame(vec![]);
+                    assert!(shows(&shapes, "1 image got a position."));
+                    assert_seen_and_closed(&mut window, "the second");
+                    activate(&mut window, 0);
+                    assert_eq!(seen(&mut window), [""; 0], "the first is gone");
+                }
+
+                #[test]
+                fn images_left_out_and_not_reached_are_drawn_too() {
+                    let mut window = MapWindow::new("gpx-sum-made-up");
+                    let files = window.photos(3);
+                    let outcomes = vec![
+                        (files[0].clone(), MatchedOutcome::ChangedInWindow),
+                        (files[1].clone(), MatchedOutcome::NotReached),
+                        (
+                            files[2].clone(),
+                            MatchedOutcome::Failed {
+                                error: WriteError::Other("no answer".into()),
+                                file: FileAfterFailure::NotKnown,
+                            },
+                        ),
+                    ];
+                    let tab = window.loupe.tabs.active().map(MatchedTab::of);
+                    window.loupe.matched_summary = Some(MatchedSummary::new(outcomes, tab));
+                    assert_eq!(seen(&mut window), [SUMMARY]);
+                    let shapes = window.frame(vec![]);
+                    for text in [
+                        "1 image was left out: its position was changed in the metadata window.",
+                        "1 image was not reached, and is unchanged.",
+                        "1 image failed:",
+                        "frame-2.jpg: the position may or may not have been written.",
+                        "1 of them may have got the position.",
+                    ] {
+                        assert!(shows(&shapes, text), "{text}: {:?}", shapes_text(&shapes));
+                    }
                 }
             }
         }

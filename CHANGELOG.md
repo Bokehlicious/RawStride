@@ -69,8 +69,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   that get a position and those that do not, with the reason. You choose the time zone of images
   without one, the longest gap in the track, whether images that have a position are left as they
   are, and whether the altitude goes along. Write {n} Images writes the positions while you go on
-  working; Tasks and the status line show how far it is, and Stop in Tasks ends it. An image that
-  could not be written is listed in Tasks.
+  working; Tasks and the status line show how far it is, and Stop in Tasks ends it. When it is
+  done, a window says how many images got a position, how many were left as they were and which ones
+  failed; if you have gone to another tab, it waits until you are back. An image that could not be
+  written is listed in Tasks too.
 
 ### Changed
 

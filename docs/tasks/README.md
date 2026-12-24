@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T688](T688-the-summary-of-match-gpx-track.md) | L7: the summary of Match GPX Track | Open |
+| [T688](T688-the-summary-of-match-gpx-track.md) | L7: the summary of Match GPX Track | Ready for review |
 
 ## Writing a task (owner and reviewer)
 
