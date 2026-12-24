@@ -425,7 +425,7 @@ fn check_value(build: &SidecarBuild, value: &Value, written: Written) {
 }
 
 /// The usual prefix, or the address when it has none here.
-fn name_of(build: &SidecarBuild, name: Name) -> String {
+pub(super) fn name_of(build: &SidecarBuild, name: Name) -> String {
     let address = build.address(name);
     let prefix = match address {
         "http://example.com/ns/1.0/" => "e",
@@ -1515,7 +1515,7 @@ fn fraction(text: &str) -> Option<f64> {
 
 /// Adds a value as ExifTool's JSON gives it (`-struct`): each language under a name of its own,
 /// and a list of one as the one.
-fn add_as_exiftool(
+pub(super) fn add_as_exiftool(
     build: &SidecarBuild,
     into: &mut Map<String, Json>,
     id: &str,
@@ -1566,7 +1566,7 @@ fn as_exiftool(build: &SidecarBuild, id: &str, value: &Value) -> Json {
 }
 
 /// ExifTool's own value in the same form.
-fn made_comparable(id: &str, json: &Json) -> Json {
+pub(super) fn made_comparable(id: &str, json: &Json) -> Json {
     match json {
         Json::String(text) => Json::String(comparable(id, text)),
         Json::Array(items) if items.len() == 1 => made_comparable(id, &items[0]),

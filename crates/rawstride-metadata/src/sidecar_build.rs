@@ -20,9 +20,14 @@ mod change;
 #[cfg(test)]
 mod change_tests;
 mod check;
+mod check_values;
+mod nested;
 mod rdf;
 #[cfg(test)]
 mod tests;
+mod values;
+#[cfg(test)]
+mod values_tests;
 mod xml;
 
 use std::borrow::Cow;
@@ -32,6 +37,7 @@ use std::ops::Range;
 
 pub use change::{Action, Change, ChangeError, ChangeRefusal, new_sidecar};
 pub use check::CheckFault;
+pub use values::{FieldValue, NewEntry, NewField, NewValue};
 
 /// The largest file that is read, in bytes.
 pub const MAX_BYTES: usize = 64_000_000;

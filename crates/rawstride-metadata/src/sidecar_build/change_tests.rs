@@ -13,14 +13,14 @@ use super::tests::{
 use super::*;
 use crate::properties::{self, Occurrence, ValueKind};
 
-fn set<'a>(property: &'a str, text: &'a str) -> Change<'a> {
+pub(super) fn set<'a>(property: &'a str, text: &'a str) -> Change<'a> {
     Change {
         property,
         action: Action::Set(text),
     }
 }
 
-fn remove(property: &str) -> Change<'_> {
+pub(super) fn remove(property: &str) -> Change<'_> {
     Change {
         property,
         action: Action::Remove,
@@ -37,6 +37,7 @@ fn changed(text: &str, changes: &[Change<'_>]) -> String {
     for change in changes {
         let expected = match change.action {
             Action::Set(text) => Some(text.to_owned()),
+            Action::SetValue(value) => panic!("{value:?}"),
             Action::Remove => None,
         };
         assert_eq!(value_of(&build, change.property), expected);
@@ -61,7 +62,7 @@ fn refused(text: &str, change: Change<'_>) -> ChangeRefusal {
     reason(read(text).change(&[change]), change.property)
 }
 
-fn reason<T: fmt::Debug>(answer: Result<T, ChangeError>, named: &str) -> ChangeRefusal {
+pub(super) fn reason<T: fmt::Debug>(answer: Result<T, ChangeError>, named: &str) -> ChangeRefusal {
     match answer {
         Err(ChangeError::Property { property, reason }) => {
             assert_eq!(property, named);
@@ -71,12 +72,12 @@ fn reason<T: fmt::Debug>(answer: Result<T, ChangeError>, named: &str) -> ChangeR
     }
 }
 
-fn golden() -> &'static str {
+pub(super) fn golden() -> &'static str {
     std::str::from_utf8(GOLDEN).unwrap()
 }
 
 /// The samples, the golden file, and all of them with other prefixes.
-fn all_samples() -> Vec<(String, String)> {
+pub(super) fn all_samples() -> Vec<(String, String)> {
     SAMPLES
         .into_iter()
         .chain([("golden", golden())])
@@ -249,10 +250,11 @@ fn a_new_sidecar_written_out() {
 fn a_new_sidecar_needs_something_to_hold() {
     assert_eq!(new_sidecar(&[]), Ok(None));
     assert_eq!(new_sidecar(&[remove("xmp:Label")]), Ok(None));
+    assert_eq!(new_sidecar(&[remove("dc:title")]), Ok(None));
     // A wrong change is refused also then.
     assert_eq!(
-        reason(new_sidecar(&[remove("dc:title")]), "dc:title"),
-        ChangeRefusal::Languages
+        reason(new_sidecar(&[remove("crs:Version")]), "crs:Version"),
+        ChangeRefusal::UnknownPrefix
     );
     assert_eq!(
         reason(new_sidecar(&[set("xmp:Label", "")]), "xmp:Label"),
@@ -261,7 +263,7 @@ fn a_new_sidecar_needs_something_to_hold() {
 }
 
 /// `text` with one part replaced, which stands there once.
-fn replaced(text: &str, from: &str, to: &str) -> String {
+pub(super) fn replaced(text: &str, from: &str, to: &str) -> String {
     assert_eq!(text.matches(from).count(), 1, "{from}");
     text.replace(from, to)
 }
@@ -466,7 +468,13 @@ fn what_is_not_one_text_is_refused() {
         ("xmp:a=\"\"", ChangeRefusal::WrongName),
     ] {
         assert_eq!(refused(&text, set(id, "a")), expected, "{id}");
-        assert_eq!(refused(&text, remove(id)), expected, "{id}");
+        match expected {
+            ChangeRefusal::UnknownPrefix | ChangeRefusal::WrongName => {
+                assert_eq!(refused(&text, remove(id)), expected, "{id}");
+            }
+            // It may be removed, whatever its kind, and is not there.
+            _ => assert_eq!(changed(&text, &[remove(id)]), text, "{id}"),
+        }
         assert_eq!(reason(new_sidecar(&[set(id, "a")]), id), expected, "{id}");
     }
     // Each property of the table is either refused or set.
@@ -883,7 +891,7 @@ fn place(start: usize, end: usize) -> Place {
 }
 
 /// What the check says of a result that was not made by the writing.
-fn checked(
+pub(super) fn checked(
     old: &str,
     changes: &[Change<'_>],
     parts: &[(&str, &str, &str)],
@@ -1277,7 +1285,7 @@ fn written_by_exiftool(text: &str) -> &str {
 
 /// The empty list in the darktable sample. Observed with ExifTool 13.68: it lists it as an empty
 /// text, and it is gone from the file ExifTool writes itself.
-const EMPTY_LIST: &str = "XMP-darktable:Masks_history";
+pub(super) const EMPTY_LIST: &str = "XMP-darktable:Masks_history";
 
 fn tag_of(id: &str) -> &'static str {
     properties::property(id)
@@ -1303,6 +1311,7 @@ fn exiftool_arguments(changes: &[Change<'_>], file: &std::path::Path) -> Vec<Str
                 .replace('\\', "\\\\")
                 .replace('\n', "\\n")
                 .replace('\r', "\\r"),
+            Action::SetValue(value) => panic!("{value:?}"),
             Action::Remove => String::new(),
         };
         args.push(format!("-{}={text}", tag_of(change.property)));
@@ -1323,7 +1332,10 @@ fn listing(mut read: Map<String, Json>, changes: &[Change<'_>]) -> Map<String, J
 }
 
 /// Every tag that is not the same, with both values.
-fn differences_between(found: &Map<String, Json>, expected: &Map<String, Json>) -> Vec<String> {
+pub(super) fn differences_between(
+    found: &Map<String, Json>,
+    expected: &Map<String, Json>,
+) -> Vec<String> {
     let mut tags: Vec<_> = found.keys().chain(expected.keys()).collect();
     tags.sort();
     tags.dedup();
@@ -1343,7 +1355,7 @@ fn differences_between(found: &Map<String, Json>, expected: &Map<String, Json>) 
         .collect()
 }
 
-const TOOLKIT: &str = "XMP-x:XMPToolkit";
+pub(super) const TOOLKIT: &str = "XMP-x:XMPToolkit";
 
 #[test]
 fn exiftool_finds_the_same_after_a_change() {
@@ -1418,6 +1430,7 @@ fn exiftool_finds_the_same_after_a_change() {
                             written_by_exiftool(text).to_owned()
                         }
                         Action::Set(text) => comparable(change.property, text),
+                        Action::SetValue(value) => panic!("{value:?}"),
                     };
                     expected.insert(tag, Json::String(text));
                 }

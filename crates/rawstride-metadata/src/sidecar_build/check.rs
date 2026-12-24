@@ -8,6 +8,8 @@ use std::iter::Peekable;
 use std::ops::Range;
 
 use super::change::{Action, Change, Changed, Key, key_of};
+use super::check_values::Values;
+use super::values::{Kind, NewValue};
 use super::xml::next_attribute;
 use super::{
     ElementPlace, Place, Property, Refusal, SidecarBuild, Structure, StructureForm, Text, Value,
@@ -27,8 +29,11 @@ pub enum CheckFault {
     Place,
     /// A property that was not changed is lost, moved, added or read in another way.
     OtherProperty,
-    /// A property that was set does not read as the text given, or one that was removed is there.
+    /// A property that was set does not read as the value given, or one that was removed is there.
     Value,
+    /// Something in a property that was set, such as another language or a field that RawStride does
+    /// not know, is not as it was.
+    Detail,
 }
 
 impl fmt::Display for CheckFault {
@@ -40,6 +45,7 @@ impl fmt::Display for CheckFault {
             Self::Place => f.write_str("a place was changed that should not be"),
             Self::OtherProperty => f.write_str("another property was changed"),
             Self::Value => f.write_str("a value is not the one that was to be saved"),
+            Self::Detail => f.write_str("a detail that was to stay was changed"),
         }
     }
 }
@@ -58,19 +64,27 @@ pub(super) fn check(
     }
     check_between(old.text(), new.text(), changed)?;
 
-    let asked: HashMap<Key<'_>, Action<'_>> = changes
-        .iter()
-        .map(|change| Ok((key_of(change.property)?, change.action)))
-        .collect::<Result<_, _>>()
-        .map_err(|_: super::ChangeRefusal| CheckFault::Value)?;
-    if asked.len() != changes.len() {
-        return Err(CheckFault::Value);
+    let mut asked = HashMap::new();
+    let mut kinds = HashMap::new();
+    for change in changes {
+        let key = key_of(change.property).map_err(|_| CheckFault::Value)?;
+        let action = match change.action {
+            // The same as a single text, and as strictly checked.
+            Action::SetValue(NewValue::Text(text)) => Action::Set(text),
+            action => action,
+        };
+        let kind = Kind::of_property(change.property).map_err(|_| CheckFault::Value)?;
+        if asked.insert(key, action).is_some() {
+            return Err(CheckFault::Value);
+        }
+        kinds.insert(key, kind);
     }
     let before = Asked::find(old, &asked);
     let after = Asked::find(new, &asked);
-    check_values(new, &asked, &after)?;
-    check_others(old, new, &asked, &before, &after)?;
-    check_changed(old, new, &asked, &before, &after, changed)
+    let same = Same::new(old, new);
+    check_values(&same, &asked, &kinds, &before, &after)?;
+    check_others(&same, &asked, &before, &after)?;
+    check_changed(old, new, &asked, &kinds, &before, &after, changed)
 }
 
 /// Every part of the old text between the changed places stands in the new one, in order.
@@ -129,17 +143,39 @@ impl<'b> Asked<'b> {
 }
 
 fn check_values(
-    new: &SidecarBuild,
+    same: &Same<'_>,
     asked: &HashMap<Key<'_>, Action<'_>>,
+    kinds: &HashMap<Key<'_>, Kind>,
+    before: &Asked<'_>,
     after: &Asked<'_>,
 ) -> Result<(), CheckFault> {
+    let new = same.new;
+    let values = Values::new(same);
     for (key, action) in asked {
         let is_so = match (action, after.found.get(key)) {
+            (Action::SetValue(asked), Some(property)) => {
+                let kind = *kinds.get(key).ok_or(CheckFault::Value)?;
+                let value = property.value.as_ref().map_err(|_| CheckFault::Value)?;
+                match before.found.get(key) {
+                    None => values.added(kind, value, asked)?,
+                    Some(old) => {
+                        let old_value = old.value.as_ref().map_err(|_| CheckFault::Value)?;
+                        values.changed(
+                            kind,
+                            (old_value, old.written),
+                            (value, property.written),
+                            asked,
+                            true,
+                        )?;
+                    }
+                }
+                true
+            }
             (Action::Remove, found) => found.is_none(),
             (Action::Set(text), Some(property)) => {
                 text_of(property).is_some_and(|found| new.value(found).as_deref() == Some(*text))
             }
-            (Action::Set(_), None) => false,
+            (Action::Set(_) | Action::SetValue(_), None) => false,
         };
         if !is_so {
             return Err(CheckFault::Value);
@@ -158,12 +194,12 @@ fn text_of(property: &Property) -> Option<Text> {
 /// Every property that is neither added nor removed is where it was among the others, and those
 /// that were not set are the same in everything.
 fn check_others(
-    old: &SidecarBuild,
-    new: &SidecarBuild,
+    same: &Same<'_>,
     asked: &HashMap<Key<'_>, Action<'_>>,
     before: &Asked<'_>,
     after: &Asked<'_>,
 ) -> Result<(), CheckFault> {
+    let (old, new) = (same.old, same.new);
     let added = asked.keys().any(|key| is_added(key, before, after));
     let descriptions = match old.descriptions().len() {
         0 => usize::from(added),
@@ -173,7 +209,6 @@ fn check_others(
         return Err(CheckFault::OtherProperty);
     }
 
-    let same = Same::new(old, new);
     let mut left = old
         .properties()
         .iter()
@@ -209,9 +244,9 @@ fn is_added(key: &Key<'_>, before: &Asked<'_>, after: &Asked<'_>) -> bool {
 }
 
 /// Compares what stands in the two files. The places in them differ.
-struct Same<'a> {
-    old: &'a SidecarBuild,
-    new: &'a SidecarBuild,
+pub(super) struct Same<'a> {
+    pub old: &'a SidecarBuild,
+    pub new: &'a SidecarBuild,
     /// The new file's number for each of the old file's addresses, so that a long address is not
     /// compared once per name.
     addresses: Vec<Option<u32>>,
@@ -233,12 +268,12 @@ impl<'a> Same<'a> {
         }
     }
 
-    fn name(&self, old: super::Name, new: super::Name) -> bool {
+    pub fn name(&self, old: super::Name, new: super::Name) -> bool {
         self.addresses.get(old.address as usize) == Some(&Some(new.address))
             && self.part(old.local, new.local)
     }
 
-    fn part(&self, old: Place, new: Place) -> bool {
+    pub fn part(&self, old: Place, new: Place) -> bool {
         let old = self.old.part(old);
         old.is_some() && old == self.new.part(new)
     }
@@ -272,7 +307,7 @@ impl<'a> Same<'a> {
             && value == self.new.value(new)
     }
 
-    fn value(&self, old: &Value, new: &Value) -> bool {
+    pub fn value(&self, old: &Value, new: &Value) -> bool {
         match (old, new) {
             (Value::Text(old), Value::Text(new)) => self.text(*old, *new),
             (Value::List(old), Value::List(new)) => {
@@ -309,6 +344,7 @@ fn check_changed(
     old: &SidecarBuild,
     new: &SidecarBuild,
     asked: &HashMap<Key<'_>, Action<'_>>,
+    kinds: &HashMap<Key<'_>, Kind>,
     before: &Asked<'_>,
     after: &Asked<'_>,
     changed: &[Changed],
@@ -316,6 +352,8 @@ fn check_changed(
     // Where the values that are set stand, and what is removed by where it begins.
     let mut values = HashMap::new();
     let mut removed = BTreeMap::new();
+    // The elements that something may be changed in, by where they begin.
+    let mut open = BTreeMap::new();
     for (key, property) in &before.found {
         match asked.get(key) {
             Some(Action::Set(_)) => {
@@ -328,8 +366,24 @@ fn check_changed(
                 let new = after.found.get(key).ok_or(CheckFault::Value)?;
                 values.insert(place, (text.place().is_none(), *new));
             }
+            Some(Action::SetValue(_)) => {
+                let new = after.found.get(key).ok_or(CheckFault::Value)?;
+                let (Written::Element(old), Written::Element(new)) =
+                    (property.written, new.written)
+                else {
+                    return Err(CheckFault::Place);
+                };
+                let new = new.whole().range();
+                open.insert(old.whole().range().start, (old.whole().range(), new));
+            }
             Some(Action::Remove) => {
-                text_of(property).ok_or(CheckFault::OtherProperty)?;
+                // What the table has as one text is not removed when it is something else.
+                match kinds.get(key) {
+                    Some(Kind::Text) | None => text_of(property).is_some(),
+                    Some(_) => property.value.is_ok(),
+                }
+                .then_some(())
+                .ok_or(CheckFault::OtherProperty)?;
                 let place = match property.written {
                     Written::Attribute(attribute) => attribute.with_space(),
                     Written::Element(element) => element.whole(),
@@ -358,6 +412,12 @@ fn check_changed(
         let old_place = place.old.range();
         let is_right = if let Some((opened, property)) = values.remove(&old_place) {
             is_value(new, property, opened, place.new)
+        } else if open
+            .range(..=old_place.start)
+            .next_back()
+            .is_some_and(|(_, (old, new))| is_in(old, new, place))
+        {
+            true
         } else if let Some((_, written)) = removed.range(old_place.start..).next()
             && !place.old.is_empty()
             && place.new.is_empty()
@@ -380,6 +440,16 @@ fn check_changed(
         return Err(CheckFault::Place);
     }
     Ok(())
+}
+
+/// Whether the place is in the old element and in the new one, after the beginning of both and
+/// before their end, or up to the end of both when a `/>` is opened.
+fn is_in(old: &Range<usize>, new: &Range<usize>, place: &Changed) -> bool {
+    let (old_place, new_place) = (place.old.range(), place.new.range());
+    let begins = old.start < old_place.start && new.start < new_place.start;
+    let ends = (old_place.end < old.end && new_place.end < new.end)
+        || (!place.old.is_empty() && old_place.end == old.end && new_place.end == new.end);
+    begins && ends
 }
 
 /// The `/>` of an element that closes itself.

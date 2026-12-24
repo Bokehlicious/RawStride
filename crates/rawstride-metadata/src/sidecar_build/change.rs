@@ -1,5 +1,5 @@
-//! Changing the properties of a sidecar that are one text, and making a new sidecar (ADR 0032 §4
-//! H2, Q-E27).
+//! Changing the properties of a sidecar, and making a new sidecar (ADR 0032 §4 H2, Q-E27). What is in
+//! a list, a text in languages or a structure is written in `nested`.
 //!
 //! Only the changed places of the old text are written anew; every other byte is taken as it is.
 //! Before any bytes are given, `check` reads them again and compares them with the old file.
@@ -8,13 +8,16 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
+use std::ops::Range;
+
 use super::check::{self, CheckFault};
-use super::xml::{RDF_ID, at, is_allowed, is_plain_name};
+use super::nested::{Inside, Lines, Prefixes};
+use super::values::{Kind, NewValue, add_addresses, check_text, check_value};
+use super::xml::{at, is_plain_name};
 use super::{
-    ElementPlace, MAX_BYTES, NAMESPACES, Place, Property, RDF, Refusal, Scope, SidecarBuild,
+    ElementPlace, MAX_BYTES, NAMESPACES, Place, Property, RDF, Refusal, Scope, SidecarBuild, Text,
     Unchangeable, Value, Written, X, namespace_address,
 };
-use crate::properties::{self, Occurrence, ValueKind};
 
 /// What is to be done with one property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +31,8 @@ pub struct Change<'a> {
 pub enum Action<'a> {
     /// Gives the property this text, whether it is there or not. The text is not empty.
     Set(&'a str),
+    /// Gives the property this value, whether it is there or not.
+    SetValue(&'a NewValue),
     /// Takes the property away. When it is not there, nothing is changed.
     Remove,
 }
@@ -53,6 +58,12 @@ pub enum ChangeRefusal {
     Languages,
     /// The property is a structure.
     Structure,
+    /// The property is a list of structures.
+    Structures,
+    /// The property is one text.
+    OneText,
+    /// The property has values that RawStride does not write: image regions.
+    NotWritten,
     /// The prefix is not in [`NAMESPACES`].
     UnknownPrefix,
     /// Not a prefix, a colon and an XML name.
@@ -60,10 +71,31 @@ pub enum ChangeRefusal {
     /// Another change names the same property.
     RepeatedChange,
     EmptyText,
+    /// A list or a text in languages with nothing in it.
+    EmptyList,
+    /// A structure with no fields, new or left.
+    EmptyStructure,
+    /// A field that the property table does not have for the structure.
+    UnknownField,
+    RepeatedField,
+    /// A field is to be kept and is not there.
+    NoKeptField,
+    /// An entry comes from an old one that is not there.
+    NoOldEntry,
+    /// Two entries come from the same old one.
+    RepeatedEntry,
+    /// The structure's fields are attributes, and the new field is not one text.
+    AttributeField,
+    /// A language that is not letters, digits and hyphens.
+    WrongLanguage,
+    /// The same language twice, whatever its case.
+    RepeatedLanguage,
     /// The text has a character that XML forbids.
     ForbiddenCharacter,
     /// The property's value in the file is a list or a structure.
     NotOneText,
+    /// The value in the file, or something in it, does not have the form that its kind has.
+    OtherForm,
     /// The property is built in a way that is not known here.
     Unchangeable(Unchangeable),
     /// There is no place for a new property that has no `xml:` attribute around it.
@@ -89,12 +121,26 @@ impl fmt::Display for ChangeRefusal {
             Self::List => "it is a list",
             Self::Languages => "it is a text in languages",
             Self::Structure => "it is a structure",
+            Self::Structures => "it is a list of structures",
+            Self::OneText => "it is one text",
+            Self::NotWritten => "it has values that RawStride does not write",
             Self::UnknownPrefix => "its prefix is not known",
             Self::WrongName => "its name is not an XML name",
             Self::RepeatedChange => "it is changed twice at once",
             Self::EmptyText => "the text is empty",
+            Self::EmptyList => "the list is empty",
+            Self::EmptyStructure => "the structure is empty",
+            Self::UnknownField => "the structure does not have such a field",
+            Self::RepeatedField => "a field is given twice",
+            Self::NoKeptField => "a field that is to be kept is not there",
+            Self::NoOldEntry => "an entry comes from one that is not there",
+            Self::RepeatedEntry => "two entries come from the same one",
+            Self::AttributeField => "the structure can only hold texts as it is written",
+            Self::WrongLanguage => "a language is not letters, digits and hyphens",
+            Self::RepeatedLanguage => "a language is given twice",
             Self::ForbiddenCharacter => "the text has a character that XML forbids",
             Self::NotOneText => "its value in the sidecar is not one text",
+            Self::OtherForm => "its value in the sidecar has another form",
             Self::Unchangeable(_) => "it is built in a way that is not known",
             Self::NoPlace => "there is no place for it without a language around it",
         })
@@ -129,7 +175,8 @@ impl SidecarBuild {
     pub fn change(&self, changes: &[Change<'_>]) -> Result<Vec<u8>, ChangeError> {
         let keys = check_changes(changes)?;
         let edits = Writer::new(self).edits(changes, &keys)?;
-        let (text, changed) = apply(self.text(), edits)?;
+        let whole = 0..self.text().len();
+        let (text, changed) = spliced(self.text(), whole, edits).map_err(|stop| stop.of(""))?;
         let bytes = self.encoding().encode(&text);
         check::check(self, changes, &changed, &bytes).map_err(ChangeError::Check)?;
         Ok(bytes)
@@ -140,12 +187,15 @@ impl SidecarBuild {
 /// nothing: then there is no sidecar to make.
 pub fn new_sidecar(changes: &[Change<'_>]) -> Result<Option<Vec<u8>>, ChangeError> {
     let keys = check_changes(changes)?;
-    let addresses: HashSet<_> = changes
-        .iter()
-        .zip(&keys)
-        .filter(|(change, _)| change.action != Action::Remove)
-        .map(|(_, (address, _))| *address)
-        .collect();
+    let mut addresses = HashSet::new();
+    for (change, (address, _)) in changes.iter().zip(&keys) {
+        if change.action != Action::Remove {
+            addresses.insert(*address);
+        }
+        if let Action::SetValue(value) = change.action {
+            add_addresses(value, &mut addresses);
+        }
+    }
     if addresses.is_empty() {
         return Ok(None);
     }
@@ -181,45 +231,23 @@ fn check_changes<'a>(changes: &[Change<'a>]) -> Result<Vec<Key<'a>>, ChangeError
         .iter()
         .map(|change| {
             let key = key_of(change.property).and_then(|key| {
-                check_kind(change.property)?;
+                let kind = Kind::of_property(change.property)?;
+                if matches!(change.action, Action::Set(_)) && !matches!(kind, Kind::Text) {
+                    return Err(kind.refusal());
+                }
                 if !seen.insert(key) {
                     return Err(ChangeRefusal::RepeatedChange);
                 }
-                match change.action {
-                    Action::Set("") => Err(ChangeRefusal::EmptyText),
-                    Action::Set(text) if !text.chars().all(is_allowed) => {
-                        Err(ChangeRefusal::ForbiddenCharacter)
-                    }
-                    Action::Set(_) | Action::Remove => Ok(key),
+                match (change.action, kind) {
+                    (Action::Set(text), Kind::Text) => check_text(text)?,
+                    (Action::SetValue(value), kind) => check_value(kind, value)?,
+                    (Action::Set(_) | Action::Remove, _) => {}
                 }
+                Ok(key)
             });
             key.map_err(|reason| not_changed(change.property, reason))
         })
         .collect()
-}
-
-fn check_kind(property: &str) -> Result<(), ChangeRefusal> {
-    // Not in the property table.
-    if property == "lr:hierarchicalSubject" {
-        return Err(ChangeRefusal::List);
-    }
-    let Some(definition) = properties::property(property) else {
-        return Ok(());
-    };
-    match (definition.occurrence, definition.kind) {
-        (Occurrence::Multi, _) => Err(ChangeRefusal::List),
-        (_, ValueKind::LangAlt) => Err(ChangeRefusal::Languages),
-        (_, ValueKind::Struct(_) | ValueKind::Any) => Err(ChangeRefusal::Structure),
-        (
-            Occurrence::Single,
-            ValueKind::Text
-            | ValueKind::Date
-            | ValueKind::Uri
-            | ValueKind::Url
-            | ValueKind::Integer
-            | ValueKind::Number,
-        ) => Ok(()),
-    }
 }
 
 fn not_changed(property: &str, reason: ChangeRefusal) -> ChangeError {
@@ -229,25 +257,51 @@ fn not_changed(property: &str, reason: ChangeRefusal) -> ChangeError {
     }
 }
 
-/// What is to stand in a place of the old text.
-struct Edit {
-    place: Place,
-    text: String,
+/// Why the writing stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stop {
+    Refused(ChangeRefusal),
+    Fault(CheckFault),
 }
 
-/// Puts the edits into the text. Two of them may touch but not overlap.
-fn apply(text: &str, mut edits: Vec<Edit>) -> Result<(String, Vec<Changed>), ChangeError> {
+impl From<ChangeRefusal> for Stop {
+    fn from(reason: ChangeRefusal) -> Self {
+        Self::Refused(reason)
+    }
+}
+
+impl Stop {
+    fn of(self, property: &str) -> ChangeError {
+        match self {
+            Self::Refused(reason) => not_changed(property, reason),
+            Self::Fault(fault) => ChangeError::Check(fault),
+        }
+    }
+}
+
+/// What is to stand in a place of the old text.
+pub(super) struct Edit {
+    pub place: Place,
+    pub text: String,
+}
+
+/// The part of the text with the edits in it. Two of them may touch but not overlap.
+pub(super) fn spliced(
+    text: &str,
+    part: Range<usize>,
+    mut edits: Vec<Edit>,
+) -> Result<(String, Vec<Changed>), Stop> {
+    const FAULT: Stop = Stop::Fault(CheckFault::OtherBytes);
     // An empty place comes before what begins there and after what ends there.
     edits.sort_by_key(|edit| (edit.place.start, edit.place.end));
     let added: usize = edits.iter().map(|edit| edit.text.len()).sum();
-    check_size(text.len().saturating_add(added))?;
-    let mut new = String::with_capacity(text.len() + added);
+    check_size(part.len().saturating_add(added))?;
+    let mut new = String::with_capacity(part.len() + added);
     let mut changed = Vec::with_capacity(edits.len());
-    let mut end = 0;
+    let mut end = part.start;
     for edit in edits {
         let place = edit.place.range();
-        let between = text.get(end..place.start);
-        new.push_str(between.ok_or(ChangeError::Check(CheckFault::OtherBytes))?);
+        new.push_str(text.get(end..place.start).ok_or(FAULT)?);
         let start = at(new.len());
         new.push_str(&edit.text);
         changed.push(Changed {
@@ -259,51 +313,71 @@ fn apply(text: &str, mut edits: Vec<Edit>) -> Result<(String, Vec<Changed>), Cha
         });
         end = place.end;
     }
-    let rest = text.get(end..);
-    new.push_str(rest.ok_or(ChangeError::Check(CheckFault::OtherBytes))?);
+    new.push_str(text.get(end..part.end).ok_or(FAULT)?);
     Ok((new, changed))
 }
 
 /// Stops before a text is made that is too large in any encoding: no character takes more than one
 /// and a half times as many bytes in UTF-8 as in UTF-16.
-fn check_size(bytes: usize) -> Result<(), ChangeError> {
+fn check_size(bytes: usize) -> Result<(), Stop> {
     if bytes > 2 * MAX_BYTES {
-        return Err(refused(Refusal::TooLarge));
+        return Err(Stop::Fault(CheckFault::Refused(Refusal::TooLarge)));
     }
     Ok(())
 }
 
 /// How the blanks and line ends around something added are written.
-struct Layout<'a> {
+pub(super) struct Layout<'a> {
     /// Where the additions go: an empty place, or the `/>` of an element to be opened.
-    place: Place,
-    before: String,
-    after: String,
+    pub place: Place,
+    pub before: String,
+    pub after: String,
     /// What follows the last addition.
-    last: String,
+    pub last: String,
     /// The indentation of each addition and the line end, when they stand on lines of their own.
-    line: Option<(String, &'a str)>,
+    pub line: Lines<'a>,
 }
 
-struct Writer<'a> {
-    build: &'a SidecarBuild,
+pub(super) struct Writer<'a> {
+    pub build: &'a SidecarBuild,
     /// The numbers of the known namespaces' addresses in this file.
-    known: HashMap<u32, &'static str>,
+    pub known: HashMap<u32, &'static str>,
+    pub prefixes: Prefixes<'a>,
+    /// How much deeper an element stands than the one around it.
+    pub step: &'a str,
+    /// How many bytes were written that the old file does not have.
+    added: usize,
 }
 
 impl<'a> Writer<'a> {
     fn new(build: &'a SidecarBuild) -> Self {
-        Self {
+        let known = build.known_addresses();
+        let mut writer = Self {
             build,
-            known: build.known_addresses(),
+            prefixes: Prefixes::new(build, &known),
+            known,
+            step: "",
+            added: 0,
+        };
+        writer.step = writer.find_step();
+        writer
+    }
+
+    /// Adds the parts to `out`, and stops when more is written than a file can hold.
+    pub fn put(&mut self, out: &mut String, parts: &[&str]) -> Result<(), Stop> {
+        for part in parts {
+            self.added = self.added.saturating_add(part.len());
+            check_size(self.added)?;
+            out.push_str(part);
         }
+        Ok(())
     }
 
     fn part(&self, place: Place) -> &'a str {
         self.build.part(place).unwrap_or_default()
     }
 
-    fn edits(&self, changes: &[Change<'_>], keys: &[Key<'_>]) -> Result<Vec<Edit>, ChangeError> {
+    fn edits(mut self, changes: &[Change<'_>], keys: &[Key<'_>]) -> Result<Vec<Edit>, ChangeError> {
         let mut wanted: HashMap<Key<'_>, Option<&Property>> =
             keys.iter().map(|key| (*key, None)).collect();
         for property in self.build.properties() {
@@ -319,73 +393,105 @@ impl<'a> Writer<'a> {
         let mut added = Vec::new();
         for (change, key) in changes.iter().zip(keys) {
             let found = wanted.get(key).copied().flatten();
+            let refused = |reason| not_changed(change.property, reason);
+            let kind = Kind::of_property(change.property).map_err(refused)?;
             match (change.action, found) {
-                (Action::Set(text), None) => added.push(Addition {
+                (Action::Remove, None) => {}
+                (action, None) => added.push(Addition {
                     property: change.property,
                     key: *key,
-                    text,
+                    kind,
+                    action,
                 }),
-                (Action::Remove, None) => {}
-                (action, Some(property)) => edits.extend(
-                    self.edit(property, action)
-                        .map_err(|reason| not_changed(change.property, reason))?,
-                ),
+                (action, Some(property)) => self
+                    .edit(property, kind, action, &mut edits)
+                    .map_err(|stop| stop.of(change.property))?,
             }
         }
         self.add(&added, &mut edits)?;
         Ok(edits)
     }
 
-    /// The change of a property that is there; `None` when it already has the text.
-    fn edit(&self, property: &Property, action: Action<'_>) -> Result<Option<Edit>, ChangeRefusal> {
-        let text = match &property.value {
-            Ok(Value::Text(text)) => *text,
-            Ok(Value::List(_) | Value::Structure(_)) => return Err(ChangeRefusal::NotOneText),
-            Err(reason) => return Err(ChangeRefusal::Unchangeable(*reason)),
+    /// The change of a property that is there.
+    fn edit(
+        &mut self,
+        property: &Property,
+        kind: Kind,
+        action: Action<'_>,
+        edits: &mut Vec<Edit>,
+    ) -> Result<(), Stop> {
+        let value = match &property.value {
+            Ok(value) => value,
+            Err(reason) => return Err(ChangeRefusal::Unchangeable(*reason).into()),
         };
-        let new = match action {
-            Action::Set(new) => new,
-            Action::Remove => {
-                let place = match property.written {
-                    Written::Attribute(attribute) => attribute.with_space(),
-                    Written::Element(element) => self.lines_of(element.whole()),
-                };
-                return Ok(Some(Edit {
-                    place,
-                    text: String::new(),
-                }));
+        match (action, kind, value) {
+            (Action::Set(new), _, Value::Text(text)) => {
+                edits.extend(self.text_edit(property.written, *text, new)?);
+                Ok(())
             }
-        };
+            (Action::Set(_), ..) => Err(ChangeRefusal::NotOneText.into()),
+            (Action::SetValue(new), ..) => {
+                self.value_edits(kind, (value, property.written), new, true, edits)
+            }
+            (Action::Remove, Kind::Text, Value::List(_) | Value::Structure(_)) => {
+                Err(ChangeRefusal::NotOneText.into())
+            }
+            (Action::Remove, ..) => {
+                edits.push(self.removal(property.written));
+                Ok(())
+            }
+        }
+    }
+
+    /// Takes away an attribute or an element.
+    pub fn removal(&self, written: Written) -> Edit {
+        Edit {
+            place: match written {
+                Written::Attribute(attribute) => attribute.with_space(),
+                Written::Element(element) => self.lines_of(element.whole()),
+            },
+            text: String::new(),
+        }
+    }
+
+    /// The change of a text that is there; `None` when it already reads as the new one.
+    pub fn text_edit(
+        &mut self,
+        written: Written,
+        text: Text,
+        new: &str,
+    ) -> Result<Option<Edit>, Stop> {
         if self.build.value(text).as_deref() == Some(new) {
             return Ok(None);
         }
-        Ok(Some(match (property.written, text.place()) {
+        let mut out = String::new();
+        let place = match (written, text.place()) {
             (Written::Attribute(_), Some(place)) => {
                 let quote = self
                     .build
                     .text()
                     .get(..place.range().start)
                     .and_then(|before| before.chars().next_back());
-                Edit {
-                    place,
-                    text: escaped(new, quote).into_owned(),
-                }
+                self.put(&mut out, &[&escaped(new, quote)])?;
+                place
             }
-            (Written::Element(_), Some(place)) => Edit {
-                place,
-                text: escaped(new, None).into_owned(),
-            },
-            (Written::Element(element), None) => Edit {
-                place: closing_of(element),
-                text: format!(">{}</{}>", escaped(new, None), self.part(element.name())),
-            },
-            (Written::Attribute(_), None) => return Err(ChangeRefusal::NotOneText),
-        }))
+            (Written::Element(_), Some(place)) => {
+                self.put(&mut out, &[&escaped(new, None)])?;
+                place
+            }
+            (Written::Element(element), None) => {
+                let name = self.part(element.name());
+                self.put(&mut out, &[">", &escaped(new, None), "</", name, ">"])?;
+                closing_of(element)
+            }
+            (Written::Attribute(_), None) => return Err(ChangeRefusal::NotOneText.into()),
+        };
+        Ok(Some(Edit { place, text: out }))
     }
 
     /// The indentation before `position` and the line end before that, when nothing else stands
     /// before it on its line.
-    fn line(&self, position: u32) -> Option<(&'a str, &'a str)> {
+    pub fn line(&self, position: u32) -> Option<(&'a str, &'a str)> {
         let text = self.build.text();
         let before = text.get(..position as usize)?;
         let trimmed = before.trim_end_matches(BLANKS);
@@ -418,8 +524,7 @@ impl<'a> Writer<'a> {
         lines.unwrap_or(whole)
     }
 
-    /// How much deeper an element stands than the one around it.
-    fn step(&self) -> &'a str {
+    fn find_step(&self) -> &'a str {
         let around = self.line(self.build.rdf().start).map_or("", |line| line.0);
         let inner = self
             .build
@@ -433,10 +538,10 @@ impl<'a> Writer<'a> {
             .unwrap_or(" ")
     }
 
-    /// The layout of what is added last in `container`, after `last`, the last property in it.
-    fn layout(&self, container: ElementPlace, last: Option<ElementPlace>) -> Layout<'a> {
+    /// The layout of what is added last in `container`, after `last`, the last element in it.
+    pub fn layout(&self, container: ElementPlace, last: Option<ElementPlace>) -> Layout<'a> {
         let on_lines = |place, (indentation, end): (&str, &'a str)| {
-            let inner = format!("{indentation}{}", self.step());
+            let inner = format!("{indentation}{}", self.step);
             Layout {
                 place,
                 before: format!("{end}{inner}"),
@@ -462,7 +567,7 @@ impl<'a> Writer<'a> {
             // The end tag stays where it is on its line.
             let start = end_tag.start - at(indentation.len());
             let inner = last_line.map_or_else(
-                || format!("{indentation}{}", self.step()),
+                || format!("{indentation}{}", self.step),
                 |(indentation, _)| indentation.to_owned(),
             );
             return Layout {
@@ -490,7 +595,7 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn add(&self, added: &[Addition<'_>], edits: &mut Vec<Edit>) -> Result<(), ChangeError> {
+    fn add(&mut self, added: &[Addition<'_>], edits: &mut Vec<Edit>) -> Result<(), ChangeError> {
         let Some(first) = added.first() else {
             return Ok(());
         };
@@ -529,58 +634,68 @@ impl<'a> Writer<'a> {
                 continue;
             };
             let layout = self.layout(*description, last.get(&number).copied());
-            let mut prefixes = Prefixes::new(self, description.scope());
+            let mut inside = Inside::new(description.scope());
             let mut text = String::new();
             for addition in added {
-                text.push_str(&layout.before);
-                prefixes.write(addition, &mut text);
-                text.push_str(&layout.after);
-                check_size(text.len())?;
+                let fail = |stop: Stop| stop.of(addition.property);
+                self.put(&mut text, &[&layout.before]).map_err(fail)?;
+                self.write(addition, &mut inside, &layout.line, &mut text)?;
+                self.put(&mut text, &[&layout.after]).map_err(fail)?;
             }
             text.push_str(&layout.last);
-            edits.push(self.container_with(*description, layout.place, text));
+            edits.push(container_with(self.build, *description, layout.place, text));
         }
         Ok(())
     }
 
     /// An `rdf:Description` with the properties, for an `rdf:RDF` that has none.
-    fn new_description(&self, added: &[Addition<'_>]) -> Result<Edit, ChangeError> {
+    fn new_description(&mut self, added: &[Addition<'_>]) -> Result<Edit, ChangeError> {
         let rdf = self.build.rdf();
         let layout = self.layout(rdf, None);
-        let mut prefixes = Prefixes::new(self, rdf.scope());
-        let (prefix, declaration) = prefixes.of("rdf", RDF, Some(RDF_ID));
-        let (before, last) = match &layout.line {
-            Some((indentation, end)) => (
-                format!("{end}{indentation}{}", self.step()),
-                format!("{end}{indentation}"),
-            ),
-            None => (String::new(), String::new()),
+        let mut inside = Inside::new(rdf.scope());
+        let mut declaration = String::new();
+        let prefix = self.prefixes.of(&mut inside, RDF, &mut declaration);
+        let line: Lines<'a> = layout
+            .line
+            .as_ref()
+            .map(|(indentation, end)| (format!("{indentation}{}", self.step), *end));
+        let (before, last) = match (&layout.line, &line) {
+            (Some((outer, end)), Some((inner, _))) => {
+                (format!("{end}{inner}"), format!("{end}{outer}"))
+            }
+            _ => (String::new(), String::new()),
         };
         let mut text = format!(
             "{}<{prefix}:Description {prefix}:about=\"\"{declaration}>",
             layout.before
         );
         for addition in added {
-            text.push_str(&before);
-            prefixes.write(addition, &mut text);
-            check_size(text.len())?;
+            self.put(&mut text, &[&before])
+                .map_err(|stop| stop.of(addition.property))?;
+            self.write(addition, &mut inside, &line, &mut text)?;
         }
         text.push_str(&last);
         text.push_str(&format!("</{prefix}:Description>"));
         text.push_str(&layout.after);
         text.push_str(&layout.last);
-        Ok(self.container_with(rdf, layout.place, text))
+        Ok(container_with(self.build, rdf, layout.place, text))
     }
 
-    /// Puts the text in the container, which is opened if it closes itself.
-    fn container_with(&self, container: ElementPlace, place: Place, text: String) -> Edit {
-        Edit {
-            place,
-            text: match container.end_tag() {
-                Some(_) => text,
-                None => format!(">{text}</{}>", self.part(container.name())),
-            },
+    /// Writes a new property.
+    fn write(
+        &mut self,
+        addition: &Addition<'_>,
+        inside: &mut Inside,
+        lines: &Lines<'a>,
+        text: &mut String,
+    ) -> Result<(), ChangeError> {
+        let key = addition.key;
+        match addition.action {
+            Action::Set(new) => self.text_element(text, inside, key, None, new),
+            Action::SetValue(new) => self.element(text, inside, key, addition.kind, new, lines),
+            Action::Remove => Ok(()),
         }
+        .map_err(|stop| stop.of(addition.property))
     }
 
     /// For each address, the first `rdf:Description` to add to that knows a prefix for it. Each
@@ -650,8 +765,25 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// Puts the text in the container, which is opened if it closes itself.
+pub(super) fn container_with(
+    build: &SidecarBuild,
+    container: ElementPlace,
+    place: Place,
+    text: String,
+) -> Edit {
+    let name = build.part(container.name()).unwrap_or_default();
+    Edit {
+        place,
+        text: match container.end_tag() {
+            Some(_) => text,
+            None => format!(">{text}</{name}>"),
+        },
+    }
+}
+
 /// The two characters that close an element that closes itself.
-fn closing_of(element: ElementPlace) -> Place {
+pub(super) fn closing_of(element: ElementPlace) -> Place {
     Place {
         start: element.tag_end.saturating_sub(2),
         end: element.tag_end,
@@ -670,98 +802,12 @@ fn line_end_at(text: &str) -> Option<&'static str> {
 struct Addition<'a> {
     property: &'a str,
     key: Key<'a>,
-    text: &'a str,
-}
-
-/// The prefixes for what is added in one scope.
-struct Prefixes<'a> {
-    visible: HashMap<&'a str, u32>,
-    /// For each address, a prefix from the file, the innermost first.
-    known: HashMap<u32, &'a str>,
-    numbers: HashMap<&'static str, u32>,
-    /// The prefix and the declaration found for an address.
-    found: HashMap<&'static str, (String, String)>,
-}
-
-impl<'a> Prefixes<'a> {
-    fn new(writer: &Writer<'a>, scope: Scope) -> Self {
-        let visible = writer.visible(scope);
-        let mut known = HashMap::new();
-        for (prefix, address) in writer.build.declared_around(scope).flatten() {
-            let prefix = writer.part(*prefix);
-            // An element further in may use the prefix for something else.
-            if !prefix.is_empty() && visible.get(prefix) == Some(address) {
-                known.entry(*address).or_insert(prefix);
-            }
-        }
-        let numbers = writer
-            .known
-            .iter()
-            .map(|(number, address)| (*address, *number))
-            .collect();
-        Self {
-            visible,
-            known,
-            numbers,
-            found: HashMap::new(),
-        }
-    }
-
-    /// A prefix for the address and, when it has to be declared, its declaration. The usual prefix
-    /// is taken when it stands for the address or for nothing.
-    fn of(&self, usual: &str, address: &str, number: Option<u32>) -> (String, String) {
-        let taken = self.visible.get(usual).copied();
-        if taken.is_some() && taken == number {
-            return (usual.to_owned(), String::new());
-        }
-        if let Some(prefix) = number.and_then(|number| self.known.get(&number)) {
-            return ((*prefix).to_owned(), String::new());
-        }
-        let mut prefix = usual.to_owned();
-        let mut next = 1;
-        while self.visible.contains_key(prefix.as_str()) {
-            prefix = format!("{usual}{next}");
-            next += 1;
-        }
-        let declaration = format!(" xmlns:{prefix}=\"{address}\"");
-        (prefix, declaration)
-    }
-
-    fn write(&mut self, addition: &Addition<'_>, text: &mut String) {
-        let (address, name) = addition.key;
-        let usual = addition
-            .property
-            .split_once(':')
-            .map_or("", |(prefix, _)| prefix);
-        if !self.found.contains_key(address) {
-            let found = self.of(usual, address, self.numbers.get(address).copied());
-            self.found.insert(address, found);
-        }
-        let Some((prefix, declaration)) = self.found.get(address) else {
-            return;
-        };
-        let value = escaped(addition.text, None);
-        for part in [
-            "<",
-            prefix,
-            ":",
-            name,
-            declaration,
-            ">",
-            &value,
-            "</",
-            prefix,
-            ":",
-            name,
-            ">",
-        ] {
-            text.push_str(part);
-        }
-    }
+    kind: Kind,
+    action: Action<'a>,
 }
 
 /// The text as it is written in an element, or in an attribute between `quote`.
-fn escaped(text: &str, quote: Option<char>) -> Cow<'_, str> {
+pub(super) fn escaped(text: &str, quote: Option<char>) -> Cow<'_, str> {
     let reference = |c: char| match c {
         '&' => Some("&amp;"),
         '<' => Some("&lt;"),
