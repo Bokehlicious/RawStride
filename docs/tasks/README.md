@@ -91,11 +91,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T688](T688-the-summary-of-match-gpx-track.md) | L7: the summary of Match GPX Track | Ready for review |
+| [T689](T689-mark-written-images.md) | L7: Mark Written Images | Blocked |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T689 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T696 next; T690–T695 are on another branch).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
