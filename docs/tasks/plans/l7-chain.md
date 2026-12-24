@@ -1,6 +1,6 @@
 # ADR 0028 L7: the chain
 
-The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q53 §4.17;
+The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q55 §4.17;
 the owner, 2026-12-23). Written by the reviewer, 2026-12-23, the last task's lines first.
 
 **The two parts approved by the owner, 2026-12-23** (L7-Q2, L7-Q3): L7a writes nothing, L7b writes; one

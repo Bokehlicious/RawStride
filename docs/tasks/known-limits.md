@@ -582,6 +582,15 @@ follow (`reviewing.md` §9). Sorted by what the user does.
   change in Location Created, the old position can be there again. *Details:* the window saves the
   field as it was read. The position that RawStride uses first stays right.
   (ADR 0028 L7-Q43, owner, 2026-12-24.)
+- **Remove Position grey after F5 during the writing.** *You notice:* you press F5, or open the
+  folder again, while the positions are written; Mark Written Images then marks the right images, but
+  Remove Position cannot be chosen for several of them. Open the map once, with T, and it can.
+  *Details:* both empty what the tab knows of positions, and these are read again only for the map or
+  a filter that needs them. (ADR 0028 L7-Q54, owner, 2026-12-24.)
+- **Mark Written Images grey during a compare.** *You notice:* you compare two images in a catalog
+  tab when the writing ends, or a question about a delete waits, and the button stays grey. Close
+  the window and mark the images yourself. *Details:* the catalog has a new list for the tab that is
+  held back until then, and it would clear the marks. (ADR 0028 L7-Q55, owner, 2026-12-24.)
 
 ## Filter on text and metadata (ADR 0022)
 

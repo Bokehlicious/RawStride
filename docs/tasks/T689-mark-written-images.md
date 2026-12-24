@@ -1,4 +1,4 @@
-# T689. L7: Mark Written Images — Blocked
+# T689. L7: Mark Written Images — Open
 
 - **Why:** ADR 0028 L7 (§4.17: L7-Q1, L7-Q13, L7-Q49–L7-Q51), task 5b, the last one of [`plans/l7-chain.md`](plans/l7-chain.md). The user notices it: a button in the window "Positions Written" marks the images that got a position, so that
   Remove Position can take it away again.
@@ -29,3 +29,4 @@
 |---|---|---|
 | 2026-12-24 | Blocked | Written from the chain, 5b, and the code of the summary, the marking, the tabs' lists and the catalog's queries; waits for its cold read |
 | 2026-12-24 | Blocked | Cold read (a fresh agent, read only): ready after corrections. The reviewer opened the code for each finding, and they hold. **Corrected above:** the outcomes' paths after a folder's rename; the list also unknown while filter values or single ratings are unread, and a read error counted as known; what is kept and what is asked in every frame; the filmstrip's number without double counting; the calls of the click and their order; the second button's id; the tests of Remove Position, which need a real position in the file. Checked besides: after an ordinary run the positions are known without the map having been open (`set_written_position`). **Question for the owner:** two rare cases as known limits: after F5 or a reopened folder during the run, Remove Position for several images is grey until the map has been open; and a catalog answer that a compare or a waiting delete holds back keeps the button greyed |
+| 2026-12-24 | Open | The owner accepted both cases as known limits the same day (L7-Q54, L7-Q55); the reviewer has written them in `known-limits.md` |
