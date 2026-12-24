@@ -767,7 +767,7 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q39 | The write in two tasks | Yes: first the write to one image, tested on real files, then the run with Stop. Still one hand check |
 
 L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's, L7-Q23–L7-Q26 from T680's, L7-Q27–L7-Q29 from T681's, L7-Q30 from the owner's question about the map (owner,
-2026-12-23), L7-Q31–L7-Q35 from T682's cold read L7-Q36 from T683's review and L7-Q37–L7-Q39
+2026-12-23), L7-Q31–L7-Q35 from T682's cold read, L7-Q36 from T683's review and L7-Q37–L7-Q39
 from T684's cold read (owner, 2026-12-24).
 
 L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
