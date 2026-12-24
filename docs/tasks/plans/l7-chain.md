@@ -78,7 +78,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      track is thinned out for the drawing only.
    - 3b (T682; L7-Q30): a preview in the window; it zooms to the track, and shows only the track and the matched images. No
      heading.
-   - **3b in two (L7-Q35).** **3b-1** (T682): the map with the track, its view, wheel, focus and tiles. **3b-2**: the images
+   - **3b in two (L7-Q35).** **3b-1** (T682, done): the map with the track, its view, wheel, focus and tiles. **3b-2** (T683): the images
      on it, from T682's first draft and its cold read:
      - Exactly the images of `MatchResult::to_write`, at the positions that would be written, from the same result as the
        counts and the button, in the same frame; none of the tab's other pins, none of those left out.
