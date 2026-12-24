@@ -72,7 +72,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      ExifTool), and its listing of everything else is unchanged.
 
    - The split: **2a** (T693, done 2026-12-24) single values and a new sidecar; **2b** (T694, done 2026-12-24) lists, languages and
-     structures; **2c** (T695) a second reading in the check, after an independent review.
+     structures; **2c** (T695, done 2026-12-24) a second reading in the check, after an independent review.
    - Chain review, 2b: a structure's fields that RawStride does not know are kept (Q-E31). Today they
      are left out by the reading (`build_struct`, `read.rs`) and lost when the structure is written, for example
      when a position is set on an image that has Location Created.

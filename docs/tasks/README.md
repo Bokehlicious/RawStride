@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T695](T695-a-second-reading-in-the-sidecar-check.md) | H2: a second reading in the sidecar's check | Ready for review |
 
 ## Writing a task (owner and reviewer)
 
