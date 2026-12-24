@@ -132,18 +132,28 @@ impl GpxFiles {
         })
     }
 
-    /// False when the file is there already.
+    /// False when the file is there already. One that was refused may have been mended since: it is
+    /// read again, as a new file in the old one's place (L7-Q59).
     pub(crate) fn add(&mut self, path: PathBuf) -> bool {
-        if self.files.iter().any(|file| is_same(&file.path, &path)) {
+        let mut files = self.files.iter_mut();
+        let there = files.find(|file| is_same(&file.path, &path));
+        if there
+            .as_ref()
+            .is_some_and(|file| !matches!(file.state, GpxState::Refused(_)))
+        {
             return false;
         }
         self.last_id += 1;
-        self.files.push(ListedGpx {
+        let new = ListedGpx {
             path,
             state: GpxState::Reading,
             id: self.last_id,
             started: false,
-        });
+        };
+        match there {
+            Some(refused) => *refused = new,
+            None => self.files.push(new),
+        }
         self.go_on();
         true
     }
@@ -498,6 +508,112 @@ pub(crate) mod tests {
             &files.listed()[0].state,
             GpxState::Usable(usable) if *usable.tracks == file.tracks
         ));
+    }
+
+    fn refused_with(file: &ListedGpx) -> &GpxError {
+        let GpxState::Refused(error) = &file.state else {
+            panic!("not refused: {file:?}");
+        };
+        error
+    }
+
+    #[test]
+    fn a_refused_file_added_again_is_read_again_in_its_own_place() {
+        let (mut files, threads) = started();
+        for name in ["a.gpx", "bad.gpx", "c.gpx"] {
+            files.add(name.into());
+        }
+        let [a, bad, c] = threads.reads(["a.gpx", "bad.gpx", "c.gpx"]);
+        a.answer(Ok(gpx(vec![point(0, 59.0, None)])));
+        bad.answer(Err(GpxError::Damaged));
+        c.answer(Ok(gpx(vec![point(20, 59.0, None)])));
+        wait_until_done(&mut files, &threads);
+        let ids = |files: &GpxFiles| files.listed().iter().map(ListedGpx::id).collect::<Vec<_>>();
+        let before = ids(&files);
+        assert_eq!(files.matcher().unwrap().0, [before[0], before[2]]);
+
+        // Refused once more, with another error.
+        assert!(files.add("bad.gpx".into()));
+        assert_eq!(names(&files), ["a.gpx", "bad.gpx", "c.gpx"]);
+        assert!(matches!(files.listed()[1].state, GpxState::Reading));
+        assert!(files.matcher().is_none() && files.calculating());
+        threads.next_read().answer(Err(GpxError::NoTrack));
+        wait_until_done(&mut files, &threads);
+        assert!(matches!(
+            refused_with(&files.listed()[1]),
+            GpxError::NoTrack
+        ));
+        assert_eq!(files.matcher().unwrap().0, [before[0], before[2]]);
+
+        // Mended.
+        assert!(files.add("bad.gpx".into()));
+        threads
+            .next_read()
+            .answer(Ok(gpx(vec![point(10, 59.0, None)])));
+        wait_until_done(&mut files, &threads);
+        assert_eq!(names(&files), ["a.gpx", "bad.gpx", "c.gpx"]);
+        assert!(matches!(
+            &files.listed()[1].state,
+            GpxState::Usable(usable) if usable.earliest.seconds == 10
+        ));
+        let after = ids(&files);
+        assert_eq!((after[0], after[2]), (before[0], before[2]));
+        assert!(!before.contains(&after[1]));
+        assert_eq!(files.matcher().unwrap().0, after);
+    }
+
+    #[test]
+    fn a_late_answer_is_not_taken_for_a_refused_file_that_is_read_again() {
+        let (mut files, threads) = started();
+        files.add("a.gpx".into());
+        let first = threads.next_read();
+        files.remove(Path::new("a.gpx"));
+        files.add("a.gpx".into());
+        threads.next_read().answer(Err(GpxError::Damaged));
+        wait_until_read(&mut files, &threads);
+        assert!(matches!(
+            refused_with(&files.listed()[0]),
+            GpxError::Damaged
+        ));
+        assert!(files.add("a.gpx".into()));
+        let last = threads.next_read();
+
+        first.answer(Ok(gpx(vec![point(1, 1.0, None)])));
+        threads.wait("the answer of the very first read");
+        files.poll();
+        assert!(matches!(files.listed()[0].state, GpxState::Reading));
+
+        last.answer(Ok(gpx(vec![point(3, 3.0, None)])));
+        wait_until_done(&mut files, &threads);
+        assert!(matches!(
+            &files.listed()[0].state,
+            GpxState::Usable(usable) if usable.earliest.seconds == 3
+        ));
+    }
+
+    #[test]
+    fn a_usable_file_and_one_being_read_are_not_read_again() {
+        let (mut files, threads) = started();
+        files.add("usable.gpx".into());
+        threads
+            .next_read()
+            .answer(Ok(gpx(vec![point(0, 59.0, None)])));
+        wait_until_done(&mut files, &threads);
+        files.add("reading.gpx".into());
+        let reading = threads.next_read();
+        let ids = |files: &GpxFiles| files.listed().iter().map(ListedGpx::id).collect::<Vec<_>>();
+        let before = ids(&files);
+
+        assert!(!files.add("usable.gpx".into()));
+        assert!(!files.add("reading.gpx".into()));
+        // A file read again has a new id, whether its thread has begun or not.
+        assert_eq!(ids(&files), before);
+        assert!(matches!(files.listed()[0].state, GpxState::Usable(_)));
+        assert!(matches!(files.listed()[1].state, GpxState::Reading));
+        // Its answer is still taken.
+        reading.answer(Ok(gpx(vec![point(5, 59.0, None)])));
+        wait_until_done(&mut files, &threads);
+        assert_eq!(files.matcher().unwrap().0, before);
     }
 
     #[test]

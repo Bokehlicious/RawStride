@@ -1,4 +1,4 @@
-# T700. L7: a mended GPX file is read again — Open
+# T700. L7: a mended GPX file is read again — Ready for review
 
 - **Why:** the review of the whole of ADR 0028 L7 (owner, 2026-12-24: L7-Q59). The user notices it: a GPX file that is refused as damaged, then mended in another program and chosen again with Add…, keeps its old error, with no word that nothing happened. Only Remove and then Add… helps.
 - **Crates:** `rawstride`. **Files:** `src/match_gpx_files.rs`; `docs/test-inventory.md`.
@@ -14,3 +14,4 @@
 |---|---|---|
 | 2026-12-24 | Blocked | Written from the review of the whole of L7, whose finding the reviewer checked in the code; the owner's yes the same day. Waits for its cold read |
 | 2026-12-24 | Open | Cold read (with T699): the test of a late answer could not happen as it was written; how the file is read again is named |
+| 2026-12-24 | Ready for review | Built: `add` in `match_gpx_files.rs` puts a new entry (new id, not started) in the place of a refused one and returns true. 3 tests added, none changed. Run in a copy patched to link on Linux: the 11 tests of `match_gpx_files`, 60 times in a row, all passed; the library's tests, 2020 passed and 38 failed, the same 38 as without the change (2017 passed). 5 rules broken one at a time, each caught. Clippy for the Windows target, test code too: no warning but the missing `rc.exe`. `check.ps1` was not run (no Windows), so there are no `Mode`, `PW_TESTDATA` and `Tested state` lines; the reviewer runs it on GitHub |
