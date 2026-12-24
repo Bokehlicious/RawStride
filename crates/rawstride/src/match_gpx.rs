@@ -14,12 +14,14 @@ use rawstride_map::{
 };
 use rawstride_metadata::edit::{Edit, PositionEdit};
 use rawstride_metadata::{
-    ImagePosition, ImageTime, ImageZone, TimeAndPosition, TimeAndPositionRead,
+    ImagePosition, ImageTime, ImageZone, TimeAndPosition, TimeAndPositionRead, supports_sidecar,
 };
 
 use crate::capture_shift::parse_zone;
 use crate::computer_zone::{OffsetAt, ZoneAt, ZoneAtTime};
+use crate::deletes::same_path_key;
 use crate::match_gpx_files::{GpxFiles, ListedGpx, ReadGpx};
+use crate::match_gpx_sidecars::{FolderLook, ListFolder};
 
 /// The longest gap from the start (L6-Q3).
 const LONGEST_GAP: Duration = Duration::from_secs(5 * 60);
@@ -48,6 +50,10 @@ pub enum ImageStatus {
     Missing,
     /// A file that Set Position for Marked skips.
     Skipped,
+    /// Another RAW file has the same sidecar (L7-Q38).
+    SharesSidecar,
+    /// Whether another RAW file has the same sidecar is not known (L7-Q40).
+    FolderUnreadable,
 }
 
 /// Which images are matched (L7-Q4).
@@ -117,6 +123,9 @@ pub enum NotWritten {
     NotConnected,
     Missing,
     Skipped,
+    SharesSidecar,
+    FolderUnreadable,
+    /// Its metadata, or its folder when that is looked in.
     NotReadYet,
     /// Its metadata could not be read.
     Unreadable,
@@ -187,14 +196,15 @@ pub struct MatchCounts {
     /// Of those to be written, the ones with the computer's zone in an hour that a clock change
     /// repeats or skips (L7-Q19).
     pub in_clock_change: usize,
-    /// Images whose metadata has been read, also when that failed.
+    /// Images whose metadata has been read, also when that failed. None of them waits for its
+    /// folder.
     pub read: usize,
     /// Of the images read, the ones with a capture time but no zone of their own.
     pub without_zone: usize,
 }
 
 impl MatchCounts {
-    /// No image of the list waits for its metadata.
+    /// No image of the list waits for its metadata or its folder.
     pub fn all_read(&self) -> bool {
         !self.not_written.contains_key(&NotWritten::NotReadYet)
     }
@@ -252,6 +262,8 @@ struct Image {
     path: PathBuf,
     absolute: Arc<Path>,
     status: ImageStatus,
+    /// Its folder is still to be looked in for a file that shares its sidecar.
+    folder_waits: bool,
     answer: Option<Answer>,
     outcome: Result<Found, NotWritten>,
 }
@@ -298,6 +310,11 @@ impl Image {
             ImageStatus::NotConnected => return Err(NotWritten::NotConnected),
             ImageStatus::Missing => return Err(NotWritten::Missing),
             ImageStatus::Skipped => return Err(NotWritten::Skipped),
+            ImageStatus::SharesSidecar => return Err(NotWritten::SharesSidecar),
+            ImageStatus::FolderUnreadable => return Err(NotWritten::FolderUnreadable),
+        }
+        if self.folder_waits {
+            return Err(NotWritten::NotReadYet);
         }
         let (held, computer_zone) = match &self.answer {
             Some(Answer::Read {
@@ -351,7 +368,10 @@ pub struct MatchGpx {
     choices: MatchChoices,
     /// Each image once, also when it is in both lists.
     images: Vec<Image>,
+    /// By the absolute path that is sent to be read.
     by_path: HashMap<Arc<Path>, usize>,
+    /// The looking in the images' folders, when it was asked for.
+    folders: Option<FolderLook>,
     marked: Vec<usize>,
     shown: Vec<usize>,
     zone_at: ZoneAt,
@@ -383,9 +403,12 @@ impl MatchGpx {
         read: ReadGpx,
     ) -> io::Result<Self> {
         let files = GpxFiles::start(read, wake)?;
-        let (mut images, mut by_path) = (Vec::new(), HashMap::new());
-        let marked = add_list(marked, &mut images, &mut by_path);
-        let shown = add_list(shown, &mut images, &mut by_path);
+        let (mut images, mut by_key) = (Vec::new(), HashMap::new());
+        let marked = add_list(marked, &mut images, &mut by_key);
+        let shown = add_list(shown, &mut images, &mut by_key);
+        let numbered = images.iter().enumerate();
+        let by_path = numbered.map(|(index, image)| (image.absolute.clone(), index));
+        let by_path = by_path.collect();
         Ok(Self {
             files,
             choices: MatchChoices {
@@ -401,6 +424,7 @@ impl MatchGpx {
             },
             images,
             by_path,
+            folders: None,
             marked,
             shown,
             zone_at,
@@ -409,6 +433,25 @@ impl MatchGpx {
             answered: Vec::new(),
             counts: MatchCounts::default(),
         })
+    }
+
+    /// Looks on the disk for the RAW files that share a sidecar with an image that can be written,
+    /// for a tab that need not hold all files of its folders (L7-Q40). Asked for once, right after
+    /// the start. Until its folder is done an image counts as not read yet. `wake` is called from
+    /// another thread at every answer.
+    pub fn look_in_folders(&mut self, list: ListFolder, wake: Arc<dyn Fn() + Send + Sync>) {
+        for image in &mut self.images {
+            image.folder_waits =
+                image.status == ImageStatus::Writable && supports_sidecar(&image.absolute);
+        }
+        let numbered = self.images.iter().enumerate();
+        let mut waiting = numbered
+            .filter(|(_, image)| image.folder_waits)
+            .map(|(index, image)| (index, &*image.absolute))
+            .peekable();
+        if waiting.peek().is_some() {
+            self.folders = Some(FolderLook::start(waiting, list, wake));
+        }
     }
 
     /// The number of images in `list`, each counted once.
@@ -425,8 +468,11 @@ impl MatchGpx {
             .map(|image| &*image.absolute)
     }
 
-    /// Takes in a part of the metadata read. Images not asked for are left out.
+    /// Takes in a part of the metadata read, and what has been found in the images' folders; called
+    /// before each frame is drawn, also without a part. Images not asked for are left out.
     pub fn add_read(&mut self, results: Vec<TimeAndPositionRead>) {
+        // Here and not in `result`: the images stay the same while a frame is drawn.
+        self.take_folders();
         for (path, result) in results {
             let Some(&index) = self.by_path.get(path.as_path()) else {
                 continue;
@@ -448,6 +494,31 @@ impl MatchGpx {
                 },
             });
             self.answered.push(index);
+        }
+    }
+
+    fn take_folders(&mut self) {
+        let Some(look) = &mut self.folders else {
+            return;
+        };
+        for (indexes, found) in look.take() {
+            for index in indexes {
+                let Some(image) = self.images.get_mut(index) else {
+                    continue;
+                };
+                image.folder_waits = false;
+                let left_out = match &found {
+                    None => Some(ImageStatus::FolderUnreadable),
+                    Some(shared) if shared.has(&image.absolute) => Some(ImageStatus::SharesSidecar),
+                    Some(_) => None,
+                };
+                if let Some(status) = left_out {
+                    image.status = status;
+                    // As for the others that are not read: it counts as neither read nor waiting.
+                    image.answer = None;
+                }
+                self.answered.push(index);
+            }
         }
     }
 
@@ -533,11 +604,12 @@ impl MatchGpx {
     }
 }
 
-/// Adds the images not there yet, and gives the list's images, each once.
+/// Adds the images not there yet, and gives the list's images, each once. Two spellings of a path
+/// are one image, as for the run that writes them; it has the first one.
 fn add_list(
     given: Vec<GivenImage>,
     images: &mut Vec<Image>,
-    by_path: &mut HashMap<Arc<Path>, usize>,
+    by_key: &mut HashMap<Vec<String>, usize>,
 ) -> Vec<usize> {
     let mut list = Vec::with_capacity(given.len());
     let mut listed = HashSet::with_capacity(given.len());
@@ -547,14 +619,12 @@ fn add_list(
         status,
     } in given
     {
-        let index = by_path.get(absolute.as_path()).copied();
-        let index = index.unwrap_or_else(|| {
-            let absolute: Arc<Path> = absolute.into();
-            by_path.insert(absolute.clone(), images.len());
+        let index = *by_key.entry(same_path_key(&absolute)).or_insert_with(|| {
             images.push(Image {
                 path,
-                absolute,
+                absolute: absolute.into(),
                 status,
+                folder_waits: false,
                 answer: None,
                 outcome: Err(NotWritten::NotReadYet),
             });
@@ -634,8 +704,10 @@ fn count(images: &[Image], list: &[usize]) -> MatchCounts {
     let mut counts = MatchCounts::default();
     for image in list.iter().filter_map(|&index| images.get(index)) {
         counts.images += 1;
-        counts.read += usize::from(image.answer.is_some());
-        counts.without_zone += usize::from(image.is_without_zone());
+        if !image.folder_waits {
+            counts.read += usize::from(image.answer.is_some());
+            counts.without_zone += usize::from(image.is_without_zone());
+        }
         match image.outcome {
             Ok(found) => {
                 counts.to_write += 1;
@@ -995,6 +1067,151 @@ mod tests {
         window.choose(|choices| choices.list = ImageList::Shown);
         assert_eq!(window.written(), [("a".to_owned(), 12.0)]);
         assert_eq!(window.state.result().counts.images, 2);
+    }
+
+    // ---------- RAW files that share a sidecar (T686) ----------
+
+    /// The test's side of the looking in the folders: each waits for the test's answer.
+    struct Folders {
+        answers: mpsc::Sender<io::Result<Vec<PathBuf>>>,
+        woken: mpsc::Receiver<()>,
+    }
+
+    impl Folders {
+        fn of(window: &mut Window) -> Self {
+            let (answers, given) = mpsc::channel();
+            let given = std::sync::Mutex::new(given);
+            let list = move |_: &Path| {
+                let answer = given.lock().unwrap().recv();
+                answer.unwrap_or_else(|_| Err(io::Error::other("the test has ended")))
+            };
+            let (wake, woken) = mpsc::channel();
+            let wake = move || {
+                let _ = wake.send(());
+            };
+            window.state.look_in_folders(Arc::new(list), Arc::new(wake));
+            Self { answers, woken }
+        }
+
+        /// Answers for the next folder, and draws as the window does when it is woken.
+        fn answer(&self, window: &mut Window, files: io::Result<Vec<&str>>) {
+            let files = files.map(|names| names.into_iter().map(absolute).collect());
+            self.answers.send(files).unwrap();
+            let woken = self.woken.recv_timeout(DEADLINE);
+            woken.expect("the window was not woken by a folder's answer");
+            window.state.add_read(Vec::new());
+        }
+    }
+
+    #[test]
+    fn an_image_counts_as_not_read_until_its_folder_is_done() {
+        use NotWritten::{FolderUnreadable, NotReadYet, SharesSidecar};
+        // The metadata comes before the folder's answer, or after it.
+        for read_first in [true, false] {
+            for readable in [true, false] {
+                let names = ["TN1.ARW", "TN2.ARW", "b.jpg"];
+                let mut window = Window::new(writable(&names[..1]), writable(&names));
+                let folders = Folders::of(&mut window);
+                let to_read: Vec<_> = window.state.images_to_read().collect();
+                assert_eq!(to_read, names.map(absolute));
+                window.use_file("a.gpx", all_day());
+                window.choose(|choices| choices.list = ImageList::Shown);
+                let read = |window: &mut Window| {
+                    window.read("TN1.ARW", Ok(at(12, 0, ImageZone::Missing)));
+                    window.read("TN2.ARW", Ok(at(12, 0, ImageZone::Missing)));
+                    window.read("b.jpg", Ok(at(13, 0, UTC)));
+                };
+                if read_first {
+                    read(&mut window);
+                    window.state.end_read();
+                    // Read, but not counted so before the folder's answer.
+                    assert_eq!(window.not_written(), [(NotReadYet, 2)]);
+                    assert_eq!(window.written(), [("b.jpg".to_owned(), 13.0)]);
+                    let counts = window.state.result().counts.clone();
+                    assert_eq!((counts.read, counts.without_zone), (1, 0));
+                    assert!(!counts.all_read());
+                }
+                let listed = ["TN1.ARW", "TN1.NEF", "TN2.ARW", "b.jpg"];
+                let answer = if readable {
+                    Ok(listed.to_vec())
+                } else {
+                    Err(io::Error::other("no access"))
+                };
+                folders.answer(&mut window, answer);
+                if !read_first {
+                    read(&mut window);
+                }
+                let written = window.written();
+                let counts = window.state.result().counts.clone();
+                assert!(counts.all_read());
+                if readable {
+                    assert_eq!(window.not_written(), [(SharesSidecar, 1)]);
+                    let both = [("TN2.ARW".to_owned(), 10.0), ("b.jpg".to_owned(), 13.0)];
+                    assert_eq!(written, both);
+                    assert_eq!((counts.read, counts.without_zone), (2, 1));
+                } else {
+                    assert_eq!(window.not_written(), [(FolderUnreadable, 2)]);
+                    assert_eq!(written, [("b.jpg".to_owned(), 13.0)]);
+                    assert_eq!((counts.read, counts.without_zone), (1, 0));
+                }
+                window.choose(|choices| choices.list = ImageList::Marked);
+                window.assert_nothing_to_write();
+                assert!(window.state.result().counts.all_read());
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_is_looked_in_only_for_an_image_that_can_be_written_and_has_a_sidecar() {
+        let shown = vec![
+            given("a.jpg", ImageStatus::Writable),
+            given("b.DNG", ImageStatus::Writable),
+            given("c.ARW", ImageStatus::Skipped),
+            given("d.ARW", ImageStatus::NotConnected),
+            given("e.ARW", ImageStatus::Missing),
+            given("f.ARW", ImageStatus::SharesSidecar),
+        ];
+        let mut window = Window::new(Vec::new(), shown);
+        let folders = Folders::of(&mut window);
+        // No thread was started: the test's reader is gone, and nothing waits for a folder.
+        assert!(folders.answers.send(Ok(Vec::new())).is_err());
+        window.read("a.jpg", Ok(at(12, 0, UTC)));
+        window.read("b.DNG", Ok(at(12, 0, UTC)));
+        assert!(window.state.result().counts.all_read());
+        let others = [
+            (NotWritten::NotConnected, 1),
+            (NotWritten::Missing, 1),
+            (NotWritten::Skipped, 1),
+            (NotWritten::SharesSidecar, 1),
+            (NotWritten::NoTrack, 2),
+        ];
+        assert_eq!(window.not_written(), others);
+    }
+
+    #[test]
+    fn one_image_in_two_spellings_is_one_and_is_read_by_the_path_that_was_sent() {
+        let marked = writable(&["Å1.jpg"]);
+        let mut window = Window::new(marked, writable(&["å1.JPG", "B.jpg", "b.jpg"]));
+        assert_eq!(window.state.list_len(ImageList::Marked), 1);
+        assert_eq!(window.state.list_len(ImageList::Shown), 2);
+        let sent = ["Å1.jpg", "B.jpg"];
+        let to_read: Vec<_> = window.state.images_to_read().collect();
+        assert_eq!(to_read, sent.map(absolute));
+        window.use_file("a.gpx", all_day());
+        window.choose(|choices| choices.list = ImageList::Shown);
+        for name in sent {
+            window.read(name, Ok(at(12, 0, UTC)));
+        }
+        let result = window.state.result();
+        let writes: Vec<_> = result.to_write().map(|image| image.write().0).collect();
+        assert_eq!(writes, sent.map(absolute));
+        assert_eq!(result.counts.images, 2);
+
+        // Both spellings must allow the write.
+        let mut shown = writable(&["a.jpg"]);
+        shown.push(given("A.JPG", ImageStatus::Skipped));
+        let mut window = Window::new(Vec::new(), shown);
+        assert_eq!(window.not_written(), [(NotWritten::Skipped, 1)]);
     }
 
     #[test]

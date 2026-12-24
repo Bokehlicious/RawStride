@@ -58,6 +58,7 @@ use rawstride::map_draw::{
     view_tiles,
 };
 use rawstride::match_gpx_files::ReadGpx;
+use rawstride::match_gpx_sidecars::{ListFolder, SharedSidecars, files_in_folder};
 use rawstride::meta_filter::{
     ConditionKind, FILE_TYPES, Field as FilterField, Filter as MetaFilter, Group, Row,
 };
@@ -3730,6 +3731,9 @@ struct Loupe {
     match_gpx: Option<MatchGpxDialog>,
     /// Reads a GPX file: `read_gpx`, replaced in the tests (T680).
     read_gpx: ReadGpx,
+    /// Lists a folder where Match GPX Track looks for RAW files that share a sidecar:
+    /// `files_in_folder`, replaced in the tests (T686).
+    list_folder: ListFolder,
     /// The computer's zone as it is when the window opens; a zone of their own in the tests.
     computer_zone: fn() -> ComputerZone,
     /// Opens the file dialog for GPX files: `pick_gpx_files`, never opened in the tests.
@@ -21686,22 +21690,28 @@ impl Loupe {
             return;
         }
         let cwd = std::env::current_dir().ok();
+        let absolute = |path: &Path| match &cwd {
+            Some(cwd) => resolve_path(cwd, path),
+            None => path.to_path_buf(),
+        };
+        // The whole tab: the other file can be hidden, unmarked, missing or offline (L7-Q38).
+        let shared = SharedSidecars::among(tab.files.paths().map(|path| absolute(&path)));
         let (mut marked, mut shown) = (Vec::new(), Vec::new());
         for (path, offline, is_marked) in images {
+            let absolute = absolute(&path);
             let status = if offline {
                 ImageStatus::NotConnected
             } else if self.refused_missing(&path) {
                 ImageStatus::Missing
             } else if !supports_rating(&path) || exports.contains(&path) {
                 ImageStatus::Skipped
+            } else if shared.has(&absolute) {
+                ImageStatus::SharesSidecar
             } else {
                 ImageStatus::Writable
             };
             let image = GivenImage {
-                absolute: match &cwd {
-                    Some(cwd) => resolve_path(cwd, &path),
-                    None => path.clone(),
-                },
+                absolute,
                 path,
                 status,
             };
@@ -21713,8 +21723,13 @@ impl Loupe {
         let repaint = ctx.clone();
         let wake = Arc::new(move || repaint.request_repaint());
         let zone = (self.computer_zone)();
-        match MatchGpx::start(marked, shown, zone.at_local, wake, self.read_gpx.clone()) {
-            Ok(gpx) => {
+        let read = self.read_gpx.clone();
+        match MatchGpx::start(marked, shown, zone.at_local, wake.clone(), read) {
+            Ok(mut gpx) => {
+                if catalog_id.is_some() {
+                    // Such a tab holds only the hits, not all files of their folders (L7-Q40).
+                    gpx.look_in_folders(self.list_folder.clone(), wake);
+                }
                 let to_read = gpx.images_to_read().map(Path::to_path_buf).collect();
                 self.metadata.start_times_read(to_read);
                 self.match_gpx = Some(MatchGpxDialog {
@@ -25144,8 +25159,7 @@ fn image_name(image: &Path) -> String {
 type ImagePartners = HashMap<PathBuf, Vec<PathBuf>>;
 
 fn catalog_rating_known(metadata: &MetadataCache, path: &Path) -> bool {
-    metadata.rating_known(path)
-        || (metadata.pending_rating_writes() != 0 && metadata.is_pending(path))
+    metadata.rating_known(path) || metadata.rating_pending(path)
 }
 
 fn catalog_rejected(metadata: &MetadataCache, path: &Path, fallback: bool) -> bool {
@@ -31967,7 +31981,7 @@ impl eframe::App for Loupe {
             let _ = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title(editor_text(&EditorText::UnsavedAtExitTitle))
-                .set_description(metadata::unsaved_list_text(&unsaved.lines()))
+                .set_description(metadata::unsaved_list_text(&unsaved))
                 .set_buttons(rfd::MessageButtons::Ok)
                 .show();
         }
@@ -32648,6 +32662,7 @@ fn prepare_loupe(
             capture_window: None,
             match_gpx: None,
             read_gpx: Arc::new(rawstride_map::read_gpx),
+            list_folder: Arc::new(files_in_folder),
             computer_zone,
             pick_gpx_files,
             capture_left_out: None,
@@ -52937,6 +52952,353 @@ mod tests {
                     let world = view.to_screen(rawstride_map::WorldPoint { x: 0.0, y: 0.5 });
                     assert!(world[0].abs() < 1e-6, "{world:?}");
                     assert_pins(&mut window, &shapes, &[((58.0, -179.0), 1, false)]);
+                }
+
+                // ---------- RAW files that share a sidecar (T686) ----------
+
+                const SHARED: &str =
+                    "1 image skipped: another RAW file has the same name and shares its sidecar.";
+                const FOLDER: &str = "1 image skipped: its folder could not be read.";
+                const ONE: &str = "1 image gets a position.";
+                const TWO: &str = "2 images get a position.";
+
+                fn shared(count: usize) -> String {
+                    match count {
+                        1 => SHARED.to_owned(),
+                        _ => format!(
+                            "{count} images skipped: other RAW files have the same names and \
+                             share their sidecars."
+                        ),
+                    }
+                }
+
+                /// Copies of a photo in the window's folder; their folders are made too.
+                fn copies(window: &MapWindow, names: &[&str]) -> Vec<PathBuf> {
+                    let copy = |name: &&str| {
+                        let path = window.dir.join(name);
+                        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                        std::fs::copy(&window.paths[0], &path).unwrap();
+                        path
+                    };
+                    names.iter().map(copy).collect()
+                }
+
+                fn open_folder_tab(window: &mut MapWindow, files: &[PathBuf]) {
+                    let folder = window.dir.clone();
+                    let tabs = &mut window.loupe.tabs;
+                    tabs.open_in_active(folder, files.to_vec(), 0).unwrap();
+                    window.loupe.active_changed(false);
+                    assert_eq!(window.tab().visible.len(), files.len());
+                }
+
+                /// A catalog tab whose hits are `files`; those of `offline` are on a disk that is
+                /// not connected.
+                fn open_catalog_tab(
+                    window: &mut MapWindow,
+                    filter: Filter,
+                    files: &[PathBuf],
+                    offline: &[PathBuf],
+                ) {
+                    let connected = files.iter().map(|path| (path, "disk-a", true));
+                    let offline = offline.iter().map(|path| (path, "disk-b", false));
+                    let rows = connected.chain(offline);
+                    // The catalog's folder is the path in it.
+                    let rows = rows.map(|(path, disk, connected)| {
+                        let folder = path.parent().unwrap().to_str().unwrap();
+                        (path.clone(), disk, folder, connected, Default::default())
+                    });
+                    let hits = CatalogFiles {
+                        files: rawstride::catalog_files_at_for_test(rows),
+                        ..Default::default()
+                    };
+                    let order = window.loupe.settings.shell.sort;
+                    let tabs = &mut window.loupe.tabs;
+                    let meta = MetaFilter::default();
+                    tabs.open_catalog(CatalogKind::Search, filter, meta, order, hits, (1, 0))
+                        .unwrap();
+                    window.loupe.load_active_tab();
+                }
+
+                fn index_of(window: &MapWindow, path: &Path) -> usize {
+                    window.tab().files.position_of(path).unwrap()
+                }
+
+                /// What the opened window has to say when every image it asked for is read.
+                fn lines_when_read(window: &mut MapWindow, marked: &[usize]) -> Vec<String> {
+                    let mut worker = open(window, marked);
+                    let asked = worker.times_reads[0].1.clone();
+                    let held: Vec<_> = asked.iter().map(|path| (path, taken(8, 1, UTC))).collect();
+                    answer_holding(window, &mut worker, &held);
+                    finish(window, &mut worker);
+                    counts(&settled(window)).0
+                }
+
+                /// The folders Match GPX Track looks in, each of which waits for its answer.
+                struct Folders {
+                    asked: Receiver<(PathBuf, Sender<std::io::Result<Vec<PathBuf>>>)>,
+                }
+
+                impl Folders {
+                    fn of(window: &mut MapWindow) -> Self {
+                        let (ask, asked) = channel();
+                        let ask = Mutex::new(ask);
+                        window.loupe.list_folder = Arc::new(move |folder: &Path| {
+                            let (answer, answered) = channel();
+                            let _ = ask.lock().unwrap().send((folder.to_path_buf(), answer));
+                            // A test that ends without answering lets the thread end.
+                            answered
+                                .recv()
+                                .unwrap_or_else(|_| Err(std::io::Error::other("no answer")))
+                        });
+                        Self { asked }
+                    }
+
+                    fn next(&self, folder: &Path) -> Sender<std::io::Result<Vec<PathBuf>>> {
+                        let asked = self.asked.recv_timeout(DEADLINE);
+                        let (path, answer) = asked.unwrap_or_else(|error| {
+                            panic!("{} was not looked in: {error}", folder.display())
+                        });
+                        assert_eq!(path, folder);
+                        answer
+                    }
+
+                    fn assert_no_other(&self) {
+                        let other = self.asked.try_recv().map(|(folder, _)| folder);
+                        assert!(other.is_err(), "{other:?} is looked in");
+                    }
+                }
+
+                #[test]
+                fn in_a_folder_tab_the_other_raw_file_counts_also_unmarked_and_hidden() {
+                    let mut window = MapWindow::new("gpx-shared-folder");
+                    let folders = Folders::of(&mut window);
+                    let names = ["TN1.ARW", "TN1.NEF", "TN2.ARW", "TN2.JPG", "TN3.JPG"];
+                    let files = copies(&window, &names);
+                    open_folder_tab(&mut window, &files);
+                    let [arw, nef] = [0, 1].map(|file| index_of(&window, &files[file]));
+
+                    // Only one of the two is marked.
+                    let lines = lines_when_read(&mut window, &[arw]);
+                    assert_eq!(lines, [NO_TRACK, SHARED]);
+                    window.click_text("All 5 shown");
+                    let lines = counts(&settled(&mut window)).0;
+                    assert_eq!(lines, [NO_TRACK.to_owned(), shared(2)]);
+                    window.click_text("Cancel");
+
+                    // Neither is read, and the others are.
+                    let worker = open(&mut window, &[]);
+                    let mut asked = worker.times_reads[0].1.clone();
+                    asked.sort();
+                    assert_eq!(asked, files[2..]);
+                    window.click_text("Cancel");
+
+                    // A filter hides the other one.
+                    let tab = window.loupe.tabs.active_mut().unwrap();
+                    tab.visible.retain(|&index| index != nef);
+                    let lines = lines_when_read(&mut window, &[]);
+                    assert_eq!(lines, [NO_TRACK, SHARED]);
+                    // The tab holds the whole folder.
+                    folders.assert_no_other();
+                }
+
+                #[test]
+                fn raw_files_share_a_sidecar_by_folder_and_name_whatever_the_case() {
+                    let relative = PathBuf::from("rawstride-gpx-shared/TN1.ARW");
+                    let absolute = std::env::current_dir().unwrap().join(&relative);
+                    let cases: [(&str, Vec<PathBuf>, usize); 7] = [
+                        (
+                            "other folder",
+                            vec!["/a/TN1.ARW".into(), "/b/TN1.NEF".into()],
+                            0,
+                        ),
+                        ("case", vec!["/a/TN1.ARW".into(), "/a/tn1.nef".into()], 2),
+                        ("Å", vec!["/a/Å1.ARW".into(), "/a/å1.nef".into()], 2),
+                        (
+                            "RAW+JPEG",
+                            vec!["/a/TN1.ARW".into(), "/a/TN1.JPG".into()],
+                            0,
+                        ),
+                        (
+                            "three",
+                            ["ARW", "NEF", "CR3"]
+                                .map(|e| format!("/a/TN1.{e}").into())
+                                .into(),
+                            3,
+                        ),
+                        (
+                            "both relative",
+                            vec![relative.clone(), relative.with_extension("NEF")],
+                            2,
+                        ),
+                        (
+                            "one relative",
+                            vec![relative, absolute.with_extension("NEF")],
+                            2,
+                        ),
+                    ];
+                    let mut window = MapWindow::new("gpx-shared-names");
+                    for (what, mut files, sharing) in cases {
+                        // One that is always read.
+                        files.push(window.paths[0].clone());
+                        open_folder_tab(&mut window, &files);
+                        let mut lines = lines_when_read(&mut window, &[]);
+                        assert_eq!(lines.remove(0), NO_TRACK, "{what}");
+                        let expected: Vec<_> =
+                            (sharing > 0).then(|| shared(sharing)).into_iter().collect();
+                        assert_eq!(lines, expected, "{what}");
+                        window.click_text("Cancel");
+                    }
+                }
+
+                #[test]
+                fn an_offline_or_missing_raw_file_among_the_hits_still_shares_its_sidecar() {
+                    let mut window = MapWindow::new("gpx-shared-gone");
+                    let folders = Folders::of(&mut window);
+                    let files = copies(&window, &["TN1.ARW", "TN2.JPG"]);
+                    let gone = window.dir.join("TN1.NEF");
+                    let offline = std::slice::from_ref(&gone);
+                    open_catalog_tab(&mut window, Filter::default(), &files, offline);
+                    let lines = lines_when_read(&mut window, &[]);
+                    let not_connected = "1 image skipped: its disk is not connected.";
+                    assert_eq!(lines, [NO_TRACK, not_connected, SHARED]);
+                    window.click_text("Cancel");
+
+                    let hits = [files.as_slice(), offline].concat();
+                    open_catalog_tab(&mut window, Filter::default(), &hits, &[]);
+                    let tab = window.loupe.tabs.active_mut().unwrap();
+                    tab.catalog.as_mut().unwrap().missing.insert(gone);
+                    let lines = lines_when_read(&mut window, &[]);
+                    let not_found = "1 image skipped: its file was not found.";
+                    assert_eq!(lines, [NO_TRACK, not_found, SHARED]);
+                    // The hits already say it: there is nothing to look for on the disk.
+                    folders.assert_no_other();
+                }
+
+                /// With the program's own reader of folders.
+                #[test]
+                fn in_a_catalog_tab_the_other_raw_file_is_found_on_the_disk() {
+                    let mut window = MapWindow::new("gpx-shared-disk");
+                    let names = ["TN1.ARW", "TN1.NEF", "TN2.ARW", "TN3.ARW", "sub/TN3.NEF"];
+                    let files = copies(&window, &names);
+                    // The catalog knows this one, but it is on no disk with this folder.
+                    let unreadable = window.dir.join("gone").join("TN4.ARW");
+                    let hits = [&files[0], &files[2], &files[3], &unreadable].map(PathBuf::clone);
+                    let rejected = Filter {
+                        stars: StarFilter::Rejected,
+                        ..Filter::default()
+                    };
+                    // The filter is part of the query: a file it takes away is not in the tab, as
+                    // one that the catalog never had.
+                    for filter in [Filter::default(), rejected] {
+                        open_catalog_tab(&mut window, filter, &hits, &[]);
+                        let tab = window.loupe.tabs.active_mut().unwrap();
+                        tab.visible = (0..hits.len()).collect();
+                        assert!(tab.files.position_of(&files[1]).is_none());
+                        let mut reads = Reads::of(&mut window);
+                        let mut worker = open(&mut window, &[]);
+                        let held = hits.each_ref().map(|path| (path, taken(8, 1, UTC)));
+                        answer_holding(&mut window, &mut worker, &held);
+                        finish(&mut window, &mut worker);
+                        // Before any click: the answers' lines move the buttons.
+                        reads.wait_for_line(&mut window, FOLDER);
+                        use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                        assert_counts(&mut window, &[TWO, SHARED, FOLDER], "Write 2 Images");
+                        window.click_text("Cancel");
+                    }
+                }
+
+                #[test]
+                fn the_write_button_waits_for_the_folders_and_each_is_looked_in_once() {
+                    let mut window = MapWindow::new("gpx-shared-button");
+                    let names = ["a/TN1.ARW", "a/TN2.ARW", "b/TN3.ARW", "c/TN4.JPG"];
+                    let files = copies(&window, &names);
+                    let folders = Folders::of(&mut window);
+                    open_catalog_tab(&mut window, Filter::default(), &files, &[]);
+                    let mut reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[]);
+                    let held: Vec<_> = files.iter().map(|path| (path, taken(8, 1, UTC))).collect();
+                    answer_holding(&mut window, &mut worker, &held);
+                    finish(&mut window, &mut worker);
+                    use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                    // Every image is read, but three wait for their folders.
+                    assert_counts(&mut window, &[ONE], "Write Images");
+                    let progress = "Reading metadata: 1 of 4";
+                    assert!(texts(&mut window).iter().any(|line| line == progress));
+
+                    let mut found = files[..2].to_vec();
+                    found.push(files[0].with_extension("NEF"));
+                    let answer = folders.next(&window.dir.join("a"));
+                    // The answer alone asks for the frame that shows it.
+                    quiet(&mut window);
+                    answer.send(Ok(found)).unwrap();
+                    let has = |text: &'static str| {
+                        move |_: &MapWindow, shapes: &[egui::epaint::ClippedShape]| {
+                            visible_menu_label(shapes, text).is_some()
+                        }
+                    };
+                    quiet_until(&mut window, &reads, "the first folder's line", has(SHARED));
+                    assert_counts(&mut window, &[TWO, SHARED], "Write Images");
+
+                    let answer = folders.next(&window.dir.join("b"));
+                    quiet(&mut window);
+                    let refused = std::io::Error::other("no access");
+                    answer.send(Err(refused)).unwrap();
+                    quiet_until(&mut window, &reads, "the second folder's line", has(FOLDER));
+                    assert_counts(&mut window, &[TWO, SHARED, FOLDER], "Write 2 Images");
+                    folders.assert_no_other();
+                    assert!(worker.edits_writes.is_empty());
+                }
+
+                #[test]
+                fn the_window_closed_before_the_folders_answer_ends_the_looking() {
+                    let mut window = MapWindow::new("gpx-shared-close");
+                    let files = copies(&window, &["a/TN1.ARW", "b/TN2.ARW"]);
+                    let folders = Folders::of(&mut window);
+                    open_catalog_tab(&mut window, Filter::default(), &files, &[]);
+                    let worker = open(&mut window, &[]);
+                    let answer = folders.next(&window.dir.join("a"));
+                    window.click_text("Cancel");
+                    assert_closed(&mut window, &worker, "Cancel");
+                    // Only the thread now holds this reader: when it ends, no more can be asked.
+                    window.loupe.list_folder = Arc::new(|_: &Path| Ok(Vec::new()));
+                    answer.send(Ok(Vec::new())).unwrap();
+                    let asked = folders.asked.recv_timeout(DEADLINE).map(|(path, _)| path);
+                    let ended = std::sync::mpsc::RecvTimeoutError::Disconnected;
+                    assert_eq!(asked, Err(ended), "the thread does not end");
+                    window.frame(vec![]);
+                    assert!(!is_open(&window));
+                    assert_eq!(window.loupe.message, None);
+                }
+
+                #[test]
+                fn a_waiting_position_does_not_make_a_rating_known_and_a_waiting_rating_does() {
+                    let window = MapWindow::new("gpx-rating-known");
+                    let [placed, rejected] = window.paths.clone();
+                    let edit = rawstride_metadata::edit::Edit::MatchedPosition {
+                        position: rawstride_metadata::edit::PositionEdit {
+                            latitude: "59.000000".into(),
+                            longitude: "18.000000".into(),
+                            altitude: None,
+                        },
+                        capture_time: taken(8, 1, UTC).capture_time.unwrap(),
+                        keep_existing: true,
+                    };
+                    let mut metadata = crate::MetadataCache::default();
+                    let mut worker = FakeSubmit::new([]);
+                    assert!(metadata.start_matched_run(vec![(placed.clone(), edit)], &mut worker));
+                    metadata
+                        .set_rating(&rejected, rawstride::RatingKey::Reject)
+                        .unwrap();
+                    assert!(metadata.is_pending(&placed) && metadata.is_pending(&rejected));
+                    assert!(!metadata.rating_known(&placed) && !metadata.rating_known(&rejected));
+
+                    assert!(!crate::catalog_rating_known(&metadata, &placed));
+                    assert!(crate::catalog_rating_known(&metadata, &rejected));
+                    // Without a known rating the catalog's own counts.
+                    for flag in [true, false] {
+                        assert_eq!(crate::catalog_rejected(&metadata, &placed, flag), flag);
+                        assert!(crate::catalog_rejected(&metadata, &rejected, flag));
+                    }
                 }
             }
         }

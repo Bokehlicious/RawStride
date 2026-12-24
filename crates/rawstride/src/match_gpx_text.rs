@@ -214,10 +214,12 @@ pub fn match_gpx_count_lines(
     calculating: bool,
 ) -> Vec<String> {
     /// The other reasons have no line.
-    const REASONS: [NotWritten; 9] = [
+    const REASONS: [NotWritten; 11] = [
         NotWritten::NotConnected,
         NotWritten::Missing,
         NotWritten::Skipped,
+        NotWritten::SharesSidecar,
+        NotWritten::FolderUnreadable,
         NotWritten::Unreadable,
         NotWritten::HasPosition,
         NotWritten::OutsideTracks,
@@ -293,6 +295,18 @@ fn match_gpx_not_written_text(reason: NotWritten, count: usize) -> Option<String
         NotWritten::Skipped => format!(
             "{count} images skipped: they are exports, or their file type is not supported."
         ),
+        NotWritten::SharesSidecar if one => {
+            "1 image skipped: another RAW file has the same name and shares its sidecar.".to_owned()
+        }
+        NotWritten::SharesSidecar => format!(
+            "{count} images skipped: other RAW files have the same names and share their sidecars."
+        ),
+        NotWritten::FolderUnreadable if one => {
+            "1 image skipped: its folder could not be read.".to_owned()
+        }
+        NotWritten::FolderUnreadable => {
+            format!("{count} images skipped: their folders could not be read.")
+        }
         NotWritten::Unreadable if one => {
             "1 image skipped: its metadata could not be read.".to_owned()
         }
@@ -320,6 +334,20 @@ fn match_gpx_not_written_text(reason: NotWritten, count: usize) -> Option<String
 /// The status line when the window could not be opened, with the system's reason.
 pub fn match_gpx_not_opened_text(reason: &str) -> String {
     format!("Match GPX Track could not be opened: {reason}")
+}
+
+/// When the program is closed: the images of a stopped run whose turn never came (L7-Q44).
+pub fn match_gpx_not_reached_text(count: usize) -> String {
+    if count == 1 {
+        "1 image was not reached when positions were written, and is unchanged.".to_owned()
+    } else {
+        format!("{count} images were not reached when positions were written, and are unchanged.")
+    }
+}
+
+/// When the program is closed: an image whose write has not answered (L7-Q44).
+pub fn match_gpx_not_known_text(file: &str) -> String {
+    format!("{file}: the position may or may not have been written.")
 }
 
 #[cfg(test)]
@@ -509,6 +537,16 @@ mod tests {
                 "3 images skipped: they are exports, or their file type is not supported.",
             ),
             (
+                NotWritten::SharesSidecar,
+                "1 image skipped: another RAW file has the same name and shares its sidecar.",
+                "3 images skipped: other RAW files have the same names and share their sidecars.",
+            ),
+            (
+                NotWritten::FolderUnreadable,
+                "1 image skipped: its folder could not be read.",
+                "3 images skipped: their folders could not be read.",
+            ),
+            (
                 NotWritten::Unreadable,
                 "1 image skipped: its metadata could not be read.",
                 "3 images skipped: their metadata could not be read.",
@@ -572,6 +610,8 @@ mod tests {
             (NotWritten::NotConnected, 2),
             (NotWritten::Missing, 2),
             (NotWritten::Skipped, 2),
+            (NotWritten::SharesSidecar, 2),
+            (NotWritten::FolderUnreadable, 2),
             (NotWritten::NotReadYet, 2),
             (NotWritten::Unreadable, 2),
             (NotWritten::HasPosition, 2),
@@ -592,6 +632,8 @@ mod tests {
                 "2 images skipped: their disk is not connected.",
                 "2 images skipped: their files were not found.",
                 "2 images skipped: they are exports, or their file type is not supported.",
+                "2 images skipped: other RAW files have the same names and share their sidecars.",
+                "2 images skipped: their folders could not be read.",
                 "2 images skipped: their metadata could not be read.",
                 "2 images already have a position.",
                 "2 images are outside the track.",
@@ -637,6 +679,22 @@ mod tests {
         assert_eq!(text(0, 1), "Write Images");
         assert_eq!(text(1, 1), "Write Images");
         assert_eq!(text(212, 1), "Write Images");
+    }
+
+    #[test]
+    fn the_texts_when_the_program_is_closed_during_a_run() {
+        assert_eq!(
+            match_gpx_not_reached_text(1),
+            "1 image was not reached when positions were written, and is unchanged."
+        );
+        assert_eq!(
+            match_gpx_not_reached_text(40),
+            "40 images were not reached when positions were written, and are unchanged."
+        );
+        assert_eq!(
+            match_gpx_not_known_text("TN1.ARW"),
+            "TN1.ARW: the position may or may not have been written."
+        );
     }
 
     #[test]

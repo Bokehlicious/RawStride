@@ -72,6 +72,7 @@ mod map_tiles;
 pub mod match_gpx;
 pub mod match_gpx_files;
 pub mod match_gpx_map;
+pub mod match_gpx_sidecars;
 mod match_gpx_text;
 pub mod meta_filter;
 mod monitor_profile;
@@ -319,7 +320,8 @@ pub use map_tiles::{
 };
 pub use match_gpx_text::{
     MatchGpxWindowText, match_gpx_count_lines, match_gpx_file_names, match_gpx_file_text,
-    match_gpx_images_text, match_gpx_list_text, match_gpx_not_opened_text, match_gpx_reading_text,
+    match_gpx_images_text, match_gpx_list_text, match_gpx_not_known_text,
+    match_gpx_not_opened_text, match_gpx_not_reached_text, match_gpx_reading_text,
     match_gpx_window_text, match_gpx_write_text, match_gpx_zone_text,
 };
 pub use monitor_profile::{

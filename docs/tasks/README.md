@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T686](T686-shared-sidecars-and-the-text-at-exit.md) | L7: RAW files that share a sidecar are left out of Match GPX Track, and the text at exit | Open |
+| [T686](T686-shared-sidecars-and-the-text-at-exit.md) | L7: RAW files that share a sidecar are left out of Match GPX Track, and the text at exit | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

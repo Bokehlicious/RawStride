@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
@@ -8,8 +7,8 @@ use std::time::{Duration, Instant};
 use rawstride::{
     CaptureTime, EditorText, OrientationStore, OrientationWriter, Preserved, RatingKey,
     RatingRefused, RatingStore, RatingWriter, UNSUPPORTED_TEXT, WriteReason, capture_error_text,
-    capture_report_text, editor_text, notice_text, path_resolution_error_text, same_path_key,
-    status_text, write_reason_text,
+    capture_report_text, editor_text, match_gpx_not_known_text, match_gpx_not_reached_text,
+    notice_text, path_resolution_error_text, same_path_key, status_text, write_reason_text,
 };
 use rawstride_metadata::FilterValues;
 use rawstride_metadata::edit::{Edit, EditReport};
@@ -1759,6 +1758,12 @@ impl MetadataCache {
         self.ratings.pending()
     }
 
+    /// Whether a rating of `path` (absolute) waits to be written or for its answer. Unlike
+    /// `is_pending` no other write counts.
+    pub(crate) fn rating_pending(&self, path: &Path) -> bool {
+        self.ratings.is_pending(path)
+    }
+
     /// Rotation writes that are queued or sent but not yet confirmed (T239): the Tasks area's
     /// "Writing rotations" line. A turn that waits for its embedded value has no write yet and is
     /// not counted.
@@ -3176,27 +3181,36 @@ const UNSAVED_LIST_LIMIT: usize = 20;
 pub(crate) struct UnsavedRatings {
     /// Messages for writes that failed during the wait; each names its file.
     pub failed: Vec<String>,
-    /// File names of writes still pending when the wait ended.
+    /// Writes still pending when the wait ended: each file's name, or for an image of a matched
+    /// run a line that names it.
     pub pending: Vec<String>,
     /// How many images a stopped matched run never reached (ADR 0028 L7-Q12); their files are as
-    /// they were. Not yet part of `is_empty` and `lines`.
+    /// they were.
     pub not_reached: usize,
 }
 
 impl UnsavedRatings {
     pub fn is_empty(&self) -> bool {
-        self.failed.is_empty() && self.pending.is_empty()
+        self.failed.is_empty() && self.pending.is_empty() && self.not_reached == 0
     }
 
-    /// The lines of the message box: the failures first, then the files still pending.
+    /// The lines of the message box: the failures first, then the files still pending, and last
+    /// the number of images not reached (ADR 0028 L7-Q44).
     pub fn lines(&self) -> Vec<String> {
-        self.failed.iter().chain(&self.pending).cloned().collect()
+        let files = self.failed.iter().chain(&self.pending).cloned();
+        files.chain(self.not_reached_line()).collect()
+    }
+
+    fn not_reached_line(&self) -> Option<String> {
+        (self.not_reached > 0).then(|| match_gpx_not_reached_text(self.not_reached))
     }
 
     /// Adds an image of a matched run; without an outcome its write is still unanswered.
     fn add_matched(&mut self, path: &Path, outcome: Option<&MatchedOutcome>) {
         match outcome {
-            None => self.pending.push(file_name(path)),
+            None => self
+                .pending
+                .push(match_gpx_not_known_text(&file_name(path))),
             Some(MatchedOutcome::Failed { error, .. }) => self
                 .failed
                 .push(save_failed_text(path, write_error_text(error.clone()))),
@@ -3308,19 +3322,18 @@ pub(crate) fn finish_pending_writes(
     unsaved
 }
 
-/// The text of the exit message box: at most `UNSAVED_LIST_LIMIT` lines, then how many more.
-pub(crate) fn unsaved_list_text(lines: &[String]) -> String {
-    let mut text = lines
-        .iter()
-        .take(UNSAVED_LIST_LIMIT)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n");
+/// The text of the exit message box: at most `UNSAVED_LIST_LIMIT` lines, then how many more. The
+/// line for the images not reached is not one of them and always stands last.
+pub(crate) fn unsaved_list_text(unsaved: &UnsavedRatings) -> String {
+    let mut lines = unsaved.lines();
+    let not_reached = unsaved.not_reached_line().and_then(|_| lines.pop());
     let more = lines.len().saturating_sub(UNSAVED_LIST_LIMIT);
+    lines.truncate(UNSAVED_LIST_LIMIT);
     if more > 0 {
-        let _ = write!(text, "\n{}", editor_text(&EditorText::MoreUnsaved { more }));
+        lines.push(editor_text(&EditorText::MoreUnsaved { more }));
     }
-    text
+    lines.extend(not_reached);
+    lines.join("\n")
 }
 
 /// The reason in the message for a failed rating write (its texts are in `editor.rs`, T116).
@@ -5333,11 +5346,18 @@ pub(crate) mod tests {
         assert_eq!(unsaved.lines(), unsaved.failed);
     }
 
+    fn unsaved_files(names: &[String]) -> UnsavedRatings {
+        UnsavedRatings {
+            pending: names.to_vec(),
+            ..UnsavedRatings::default()
+        }
+    }
+
     #[test]
     fn unsaved_list_text_shows_at_most_twenty_lines_then_the_rest_as_a_count() {
         let lines: Vec<String> = (1..=23).map(|n| format!("bild{n}.ARW")).collect();
 
-        let text = unsaved_list_text(&lines);
+        let text = unsaved_list_text(&unsaved_files(&lines));
 
         let shown: Vec<&str> = text.lines().collect();
         assert_eq!(shown.len(), 21);
@@ -5345,7 +5365,9 @@ pub(crate) mod tests {
         assert_eq!(shown.get(19), Some(&"bild20.ARW"));
         assert_eq!(shown.last(), Some(&"… and 3 more"));
         assert_eq!(
-            unsaved_list_text(&lines[..20]).lines().count(),
+            unsaved_list_text(&unsaved_files(&lines[..20]))
+                .lines()
+                .count(),
             20,
             "exactly twenty lines need no count"
         );
@@ -11064,9 +11086,18 @@ pub(crate) mod tests {
              unexpectedly; the file may have been changed",
         ];
         assert_eq!(unsaved.failed, failed);
-        let pending: Vec<_> = [2, 4, 5].map(|index| file_name(&paths[index])).into();
-        assert_eq!(unsaved.pending, pending);
+        let not_known = [2, 4, 5].map(|index| {
+            let file = file_name(&paths[index]);
+            format!("{file}: the position may or may not have been written.")
+        });
+        assert_eq!(unsaved.pending, not_known);
         assert_eq!(unsaved.not_reached, 6);
+        let mut lines = [failed.map(str::to_owned).to_vec(), not_known.to_vec()].concat();
+        lines.push(
+            "6 images were not reached when positions were written, and are unchanged.".to_owned(),
+        );
+        assert_eq!(unsaved.lines(), lines);
+        assert_eq!(unsaved_list_text(&unsaved), lines.join("\n"));
 
         // The last answers come while it waits.
         for index in [5, 2, 4] {
@@ -11112,12 +11143,67 @@ pub(crate) mod tests {
             }
         );
 
-        // The number alone is not shown yet.
+        // The number alone is shown too.
         let only_not_reached = UnsavedRatings {
             not_reached: 3,
             ..UnsavedRatings::default()
         };
-        assert!(only_not_reached.is_empty());
-        assert!(only_not_reached.lines().is_empty());
+        assert!(!only_not_reached.is_empty());
+        let line = "3 images were not reached when positions were written, and are unchanged.";
+        assert_eq!(only_not_reached.lines(), [line]);
+        assert_eq!(unsaved_list_text(&only_not_reached), line);
+    }
+
+    #[test]
+    fn the_images_not_reached_stand_last_and_are_not_among_the_twenty_lines() {
+        let not_reached = "1 image was not reached when positions were written, and is unchanged.";
+        for (files, more) in [(19, None), (20, None), (21, Some("… and 1 more"))] {
+            let names: Vec<_> = (1..=files).map(|n| format!("image{n}.ARW")).collect();
+            let unsaved = UnsavedRatings {
+                failed: names[..3].to_vec(),
+                pending: names[3..].to_vec(),
+                not_reached: 1,
+            };
+            let text = unsaved_list_text(&unsaved);
+            let mut expected: Vec<_> = names.iter().take(20).map(String::as_str).collect();
+            expected.extend(more);
+            expected.push(not_reached);
+            assert_eq!(text.lines().collect::<Vec<_>>(), expected, "{files}");
+        }
+    }
+
+    #[test]
+    fn closing_after_stop_says_only_how_many_images_were_not_reached() {
+        let mut worker = FakeSubmit::new([]);
+        let (mut cache, _) = started_run(8, &mut worker);
+        cache.stop_matched_run();
+        // One keeps the position it has, which is no line of its own and not among the others.
+        for index in 0..6 {
+            let result = if index == 2 {
+                Ok(report(Vec::new()))
+            } else {
+                position_written(Vec::new())
+            };
+            queue_edits_answer(&mut worker, index, result);
+        }
+        let unsaved = finish_pending_writes(&mut cache, &mut worker, Instant::now, |_| {
+            panic!("every answer has arrived")
+        });
+        assert!(!unsaved.is_empty());
+        assert_eq!(
+            unsaved_list_text(&unsaved),
+            "2 images were not reached when positions were written, and are unchanged."
+        );
+
+        // A run that reached every image leaves nothing to say.
+        let mut worker = FakeSubmit::new([]);
+        let (mut cache, _) = started_run(2, &mut worker);
+        queue_edits_answer(&mut worker, 0, position_written(Vec::new()));
+        queue_edits_answer(&mut worker, 1, Ok(report(Vec::new())));
+        let unsaved = finish_pending_writes(&mut cache, &mut worker, Instant::now, |_| {
+            panic!("every answer has arrived")
+        });
+        assert!(unsaved.is_empty());
+        assert_eq!(unsaved.lines(), [""; 0]);
     }
 }
