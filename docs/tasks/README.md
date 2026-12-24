@@ -91,10 +91,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
+| [T696](T696-file-name-filter.md) | A filter on File Name alone hides images | Ready for review |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T677 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T697 next; T677–T695 are on other branches).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

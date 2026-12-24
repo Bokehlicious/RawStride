@@ -244,9 +244,7 @@ impl Tab {
                             }
                         })
                 } else if metadata_active {
-                    self.filter_values
-                        .values(&path)
-                        .map_or(Outcome::Unknown, |values| self.meta_filter.outcome(values))
+                    self.filter_values.outcome(&self.meta_filter, &path)
                 } else {
                     Outcome::Match
                 };
@@ -1090,6 +1088,51 @@ mod tests {
             (name(4), rating(None, Some("Red"))),
         ]);
         (tabs, ratings)
+    }
+
+    /// The name is known without a read, and a filter on it alone asks for none (T696).
+    #[test]
+    fn a_file_name_row_shows_images_nothing_has_been_read_from() {
+        use crate::meta_filter::{Condition, Field, Row};
+        let (mut tabs, ratings) = setup();
+        let rating = of(&ratings);
+        let t = tab(&mut tabs);
+        let row = |field, text: &str| Row::new(field, Condition::Contains(text.into())).unwrap();
+        let name_row = row(Field::FileName, "img_00");
+        t.meta_filter.set_rows(vec![name_row.clone()]);
+        assert!(t.filter_values.values(&name(0)).is_none());
+        t.refilter(true, &rating, None);
+        assert_eq!(t.visible, Vec::from_iter(0..10));
+
+        // One image has been read, the others not: they are treated alike.
+        t.filter_values.mark_in_flight(&vec![name(2), name(11)]);
+        t.refilter(true, &rating, None);
+        assert_eq!(t.visible, Vec::from_iter(0..10));
+
+        // With the star filter.
+        t.filter.stars = StarFilter::Stars(3);
+        t.refilter(true, &rating, None);
+        assert_eq!(t.visible, [1, 2]);
+        t.filter = Filter::default();
+
+        // With a row that needs a read: hidden until it is read, but marks stay where the name
+        // matches and go where it does not.
+        t.meta_filter
+            .set_rows(vec![name_row, row(Field::City, "paris")]);
+        t.selection.all(&[1, 10]);
+        t.refilter(true, &rating, None);
+        assert_eq!(t.visible, [0; 0]);
+        assert_eq!(t.selection.marked_in(&Vec::from_iter(0..12)), [1]);
+        let paris = rawstride_metadata::FilterValues {
+            city: vec!["Paris".into()],
+            ..Default::default()
+        };
+        for index in [1, 10] {
+            t.filter_values.mark_in_flight(&vec![name(index)]);
+            t.filter_values.record_iptc(&name(index), Ok(&paris));
+        }
+        t.refilter(true, &rating, None);
+        assert_eq!(t.visible, [1]);
     }
 
     fn without_positions(tab: &mut Tab, indexes: &[usize]) {
