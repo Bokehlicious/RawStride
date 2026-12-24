@@ -91,11 +91,12 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| – | None open: L7 awaits the owner's hand check | – |
+| [T697](T697-the-librarys-drawing-in-its-own-file.md) | The library's drawing in a file of its own | Open |
+| [T698](T698-the-info-panels-drawing-in-its-own-file.md) | The inspector's drawing in a file of its own | Blocked |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T696 next; T690–T695 are on another branch).
+- **Number:** the next free number after the highest in this folder and `done/` (T699 next; T690–T696 are on other branches).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.

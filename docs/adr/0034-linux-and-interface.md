@@ -15,6 +15,9 @@
   - **Q-Z8–Q-Z11 as proposed:** each move is made when a step needs it; `template_io.rs` with
     ADR 0032 H3b; the filter crate before ADR 0030 K5; `main.rs` split area by area, its step 0
     first.
+- **Decided by the owner, 2026-12-24:** steps 1 and 2 of splitting `main.rs` (Q-Z10: the
+  library and the inspector) are made now, although no step needs them; Tasks waits for ADR
+  0028 L7's hand check.
 - Date: 2026-11-30
 - Android: **taken out of this ADR by the owner on 2026-11-30** ("to think about in peace"). The
   notes made so far are kept in `docs/tasks/backlog.md` ("An Android version"); nothing here

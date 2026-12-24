@@ -1,0 +1,20 @@
+# T698. The inspector's drawing in a file of its own — Blocked
+
+- **Why:** ADR 0034 Q-Z10, step 2 of splitting `main.rs` (owner, 2026-12-24: steps 1 and 2 now). The user notices nothing. After T697, whose way of working it follows.
+- **Crates:** `rawstride`. **Files:** `src/main.rs`, a new `src/inspector_view.rs`; `docs/test-inventory.md`.
+- **What:**
+  1. A new module of the program, `mod inspector_view;` in `main.rs` beside `mod inspector;`, with a `//!` comment that says what it holds. It gets one block of `main.rs`, in its order, with its comments and attributes: from `fn draw_inspector` through `fn draw_inspector_metadata`. The preview's column draws some of the same sections and calls them there.
+  2. What stays in `main.rs`: `collapsed_column`, which every side column uses, and the Style Lab, which the map's step 2 also named: it is not part of the inspector.
+  3. **Nothing but the move:** no name, body, comment, order or behaviour changes. The only differences allowed are `pub(crate)` on what `main.rs` or its tests use (also fields and methods, and a type in the signature or a field of such an item; not on anything else), the `use` lines, and what `rustfmt` does because of these.
+  4. The new file names what it uses, as `match_gpx_window.rs` does; no `use super::*` or `use crate::*`. `main.rs` drops the imports it no longer needs. A name that only the tests need from `main.rs` is imported there under `#[cfg(test)]`, each such `use` on one line after `rustfmt` (several if needed): the check for Swedish letters in `info_panel.rs` skips the code after a longer one.
+- **Tests to add:** none. **Tests to change:** none; not one line of `main.rs`'s test module changes.
+- **Not in this task:** moving tests; anything that could be written better. Report it instead.
+- **Rules:** no new dependency, no `#[allow(…)]` that was not there. In `docs/test-inventory.md` only the new file's name is added to the list in the `rawstride` row, by script; the counts stay.
+- **Done when:** `.\tools\check.ps1` is all OK with the same counts as on `origin/l7/match-gpx-track` (the reviewer runs it on GitHub), and `git diff --stat` shows only the files above and this task's file.
+
+## Log
+
+| Date | Status | Note |
+|---|---|---|
+| 2026-12-24 | Blocked | Written from the map of 2026-12-02 (its step 2) and the code as it is on L7's branch; waits for its cold read and T697 |
+| 2026-12-24 | Blocked | Cold read (one fresh agent for T697 and T698, read only): ready after two additions, which the reviewer checked in the code and wrote in. `non_test_code` in `info_panel.rs` blanks a `#[cfg(test)]` item from a line ending in `{` to the next line that is only `}`, so a longer import would hide code from the check for Swedish letters (point 4); and a type in the signature of a moved item needs `pub(crate)` too (point 3). The two tests that read source files read all of `src`, so the new files are covered. Waits for T697 |
