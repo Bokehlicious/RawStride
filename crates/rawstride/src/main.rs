@@ -42917,9 +42917,23 @@ mod tests {
                 }
 
                 fn click_text(&mut self, text: &str) {
+                    let mut shapes = Vec::new();
                     let pos = (0..4)
-                        .find_map(|_| visible_menu_label(&self.frame(vec![]), text))
-                        .unwrap_or_else(|| panic!("expected painted text {text}"));
+                        .find_map(|_| {
+                            shapes = self.frame(vec![]);
+                            visible_menu_label(&shapes, text)
+                        })
+                        .unwrap_or_else(|| {
+                            let texts = shapes.iter().filter_map(|shape| match &shape.shape {
+                                egui::Shape::Text(shown) => {
+                                    let rect = shown.visual_bounding_rect();
+                                    Some((shown.galley.text(), rect, shape.clip_rect))
+                                }
+                                _ => None,
+                            });
+                            let texts: Vec<_> = texts.collect();
+                            panic!("expected painted text {text}, not among {texts:?}")
+                        });
                     self.click(pos);
                 }
 

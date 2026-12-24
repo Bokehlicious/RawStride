@@ -874,4 +874,8 @@ Items a user cannot notice. Read when a task in the area is written.
 
 ### Tests that fail now and then
 
-None known.
+- `a_folder_being_changed_refuses_the_write_until_something_is_changed` (`main.rs`, T686) failed
+  once on GitHub (Windows, run 51644625015): "expected painted text The 2 marked", in its last
+  change. It passed in the two runs before. The cause is not known: 72 runs on Linux under load
+  passed, and 45 with the file's read, the tracks' preparation and the frames delayed. Since then the
+  message says which texts were painted, and where.
