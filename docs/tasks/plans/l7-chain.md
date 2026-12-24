@@ -78,7 +78,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      track is thinned out for the drawing only.
    - 3b (T682; L7-Q30): a preview in the window; it zooms to the track, and shows only the track and the matched images. No
      heading.
-   - **3b in two (L7-Q35).** **3b-1** (T682, done): the map with the track, its view, wheel, focus and tiles. **3b-2** (T683): the images
+   - **3b in two (L7-Q35).** **3b-1** (T682, done): the map with the track, its view, wheel, focus and tiles. **3b-2** (T683, done): the images
      on it, from T682's first draft and its cold read:
      - Exactly the images of `MatchResult::to_write`, at the positions that would be written, from the same result as the
        counts and the button, in the same frame; none of the tab's other pins, none of those left out.
@@ -128,7 +128,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      position since the window counted keeps it. A RAW file is never changed. Stop never breaks a write
      that has begun; it only leaves out those not begun.
    - Never two batches at once. Closing the program works as Stop (L7-Q12).
-   - Chain review, split (L7-Q17): **4a** the batch in the metadata layer, its Stop and its answers;
+   - Chain review, split (L7-Q17): **4a** (T684) the batch in the metadata layer, its Stop and its answers;
      **4b** the button and the row in Tasks.
    - Chain review, 4a: one answer per image: written, left as it was, failed or not reached. A write that
      changed nothing is not "written"; today's batch counts it so.
