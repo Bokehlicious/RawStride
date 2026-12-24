@@ -1,4 +1,4 @@
-# T701. One write at a time to a file, however its folder is spelled — Open
+# T701. One write at a time to a file, however its folder is spelled — Ready for review
 
 - **Why:** found by the review of the whole of ADR 0028 L7 (owner, 2026-12-24); older than L7. When the same folder is open as `D:\Photos` in one tab and `d:\photos` in another, two writes to one image, for example a rating and a position, are not kept apart: both can start from the same original, the later one replaces the earlier, and both count as written. Not seen in use.
 - **Crates:** `rawstride-metadata`. **Files:** `src/write_pool.rs`; `CHANGELOG.md`, `docs/test-inventory.md`.
@@ -15,3 +15,4 @@
 |---|---|---|
 | 2026-12-24 | Blocked | Written from the review of the whole of L7, whose finding the reviewer checked in the code; the owner's yes the same day. Waits for its cold read |
 | 2026-12-24 | Open | Cold read (with T699): compared as text, the folder would have lost today's equality of `/` and `\`; written in, with a test, and how the pool's test waits. It confirmed that the key decides only what may run at the same time, and that no job can wait for ever or lose its order |
+| 2026-12-24 | Ready for review | Built: `write_key` in `write_pool.rs` holds the folder in lower case, still as a path. 3 tests added, 1 changed for the folder only. Run on Linux: the new and changed tests 500 times in a row and all 19 of `write_pool` 50 times, all passed; 4 rules broken one at a time, each caught. Clippy for the Windows target, test code too: no warning. Not run: `both_separators_of_windows_give_one_key` (Windows only) and the rest of the crate's tests. `check.ps1` was not run (no Windows), so there are no `Mode`, `PW_TESTDATA` and `Tested state` lines; the reviewer runs it on GitHub. The independent code review (`reviewing.md` §8) remains |

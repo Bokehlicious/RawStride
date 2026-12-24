@@ -95,6 +95,12 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   image is a JPEG or TIFF file, which is always shown as itself; the button's tooltip says why. The
   mode chosen for RAW files is kept.
 
+#### Saving
+
+- Two changes to one image are saved one after the other also when its folder is spelled with
+  different upper and lower case, such as `D:\Photos` and `d:\photos`; before, one of them could be
+  lost.
+
 ## [0.12.0] - 2026-12-20
 
 ### Added
