@@ -146,6 +146,10 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - T684's cold read, 4b: two RAW files of one name are left out and counted in the window (L7-Q38); repaint while the run
      goes on; "Apply to {n} Marked" greyed; pins of its own (`start_batch_with_pins` clears the others'); the reads
      that wait for a batch; the box at exit also when images were only not reached.
+   - T685's cold read, 4b: `refuse_writes` before the start, as every other start in `main.rs`; refused, the window stays with its
+     files. `catalog_rating_known` takes `is_pending` for a waiting rating: ask the ratings only. The text at exit for a write whose
+     outcome is not known.
+   - T685's cold read, 5: a line for the images left out because their position was changed in the metadata window.
    - Chain review, 4a: one answer per image: written, left as it was, failed or not reached. A write that
      changed nothing is not "written"; today's batch counts it so.
    - Chain review, 4a: with the box ticked the check on the file keeps **any** position, also one closer
