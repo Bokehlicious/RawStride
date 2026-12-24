@@ -79,12 +79,16 @@ fn look(old: &str, new: &str, changes: &[Change<'_>]) -> Result<()> {
     for (name, action) in &asked {
         let found = new_outline.found.get(name);
         let before = old_outline.found.get(name).map(|found| found.spot);
+        // Whatever is asked for, something in the old value may go.
+        if let Some(before) = before {
+            old.check_form(before, &reading.names)?;
+        }
         match (action, found) {
             (Action::Remove, None) => {}
             (Action::Remove, Some(_)) | (_, None) => return Err(Wrong),
             // A language from outside would hold for the value.
             (_, Some(found)) if found.has_language => return Err(Wrong),
-            (Action::Set(text), Some(found)) => check_text(new, found.spot, text)?,
+            (Action::Set(text), Some(found)) => reading.text(text, before, found.spot)?,
             (Action::SetValue(value), Some(found)) => {
                 reading.check(Set {
                     value,
@@ -634,6 +638,36 @@ impl<'t> Document<'t> {
             .collect()
     }
 
+    /// Checks that the value there is a text, a list or a structure, and so all the way in: no
+    /// comment, CDATA or anything else that would go unseen with it.
+    fn check_form(&self, spot: Spot, names: &Names<'_>) -> Result<()> {
+        // What is still to be checked, and whether it is in an `rdf:Alt`.
+        let mut todo = vec![(spot, false)];
+        while let Some((spot, in_alt)) = todo.pop() {
+            let Spot::Element(node) = spot else {
+                continue;
+            };
+            if self.text_at(spot).is_ok() {
+                continue;
+            }
+            if let [language] = self.attributes_of(self.element_at(node)?)?
+                && language.name == names.known.language
+            {
+                if !in_alt || language.value.is_empty() {
+                    return Err(Wrong);
+                }
+                self.text_in(node)?;
+            } else if let Ok((kind, items)) = self.list_at(spot, names) {
+                let in_alt = kind == names.known.alt;
+                todo.extend(items.into_iter().map(|item| (Spot::Element(item), in_alt)));
+            } else {
+                let fields = self.fields_at(spot, names)?;
+                todo.extend(fields.into_values().map(|field| (field, false)));
+            }
+        }
+        Ok(())
+    }
+
     /// The fields of the structure that is the value there.
     fn fields_at(&self, spot: Spot, names: &Names<'_>) -> Result<HashMap<Name, Spot>> {
         let Spot::Element(node) = spot else {
@@ -1016,7 +1050,7 @@ impl<'t> Reading<'_, 't> {
         self.todo.push(set);
         while let Some(set) = self.todo.pop() {
             match set.value {
-                NewValue::Text(text) => check_text(self.new, set.new, text)?,
+                NewValue::Text(text) => self.text(text, set.old, set.new)?,
                 NewValue::List(texts) => self.list(texts, &set)?,
                 NewValue::Languages(texts) => self.languages(texts, &set)?,
                 NewValue::Structure(fields) => self.structure(fields, set.old, set.new)?,
@@ -1024,6 +1058,14 @@ impl<'t> Reading<'_, 't> {
             }
         }
         Ok(())
+    }
+
+    /// A text goes only where nothing was or where a text was.
+    fn text(&self, text: &str, old: Option<Spot>, new: Spot) -> Result<()> {
+        if let Some(old) = old {
+            self.old.text_at(old)?;
+        }
+        check_text(self.new, new, text)
     }
 
     /// The items of the new `rdf:Bag` or `rdf:Seq` and those of the old one, which is of the same
@@ -1044,9 +1086,12 @@ impl<'t> Reading<'_, 't> {
     }
 
     fn list(&self, texts: &[String], set: &Set<'_>) -> Result<()> {
-        let (items, _) = self.lists(set)?;
+        let (items, old_items) = self.lists(set)?;
         if items.len() != texts.len() {
             return Err(Wrong);
+        }
+        for item in old_items.unwrap_or_default() {
+            self.old.text_at(Spot::Element(item))?;
         }
         for (item, text) in items.iter().zip(texts) {
             check_text(self.new, Spot::Element(*item), text)?;
@@ -1078,9 +1123,12 @@ impl<'t> Reading<'_, 't> {
             return Err(Wrong);
         }
         let mut stay = match set.old {
-            Some(spot) if set.at_top => self.old.languages_at(spot, &self.names)?,
-            _ => Vec::new(),
+            Some(spot) => self.old.languages_at(spot, &self.names)?,
+            None => Vec::new(),
         };
+        if !set.at_top {
+            stay.clear();
+        }
         let given: HashSet<_> = texts
             .iter()
             .map(|(language, _)| language.to_ascii_lowercase())

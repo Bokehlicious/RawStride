@@ -1296,6 +1296,20 @@ fn the_check_finds_more_with_a_change_than_was_asked_for() {
         wrong
     );
 
+    // The text is right, but more came with it. In an element that has a text nothing can: the old
+    // end tag still ends it.
+    let label = [set("xmp:Label", "b")];
+    let text = with("xmp:Label=\"a\"", "");
+    let answer = |to: &str| checked(&text, &label, &[("xmp:Label=\"", "a", to)]);
+    assert_eq!(answer("b"), Ok(()));
+    assert_eq!(answer("b\" xmlns:u=\"urn:u"), wrong);
+    let text = with("", "<xmp:Label/>");
+    let answer = |to: &str| checked(&text, &label, &[("<xmp:Label", "/>", to)]);
+    assert_eq!(answer(">b</xmp:Label>"), Ok(()));
+    for more in [" xmlns:u=\"urn:u\">b</xmp:Label>", ">b</xmp:Label>\n"] {
+        assert_eq!(answer(more), wrong, "{more}");
+    }
+
     // A new `rdf:Description` with more on it.
     let none = in_rdf("\n");
     let rating = [set("xmp:Rating", "1")];

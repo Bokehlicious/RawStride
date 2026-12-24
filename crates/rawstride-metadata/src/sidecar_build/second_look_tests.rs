@@ -735,6 +735,153 @@ fn the_entries_come_from_the_old_ones_they_name() {
     }
 }
 
+/// The old value is gone after a change, so what the first reading did not see in it would be too.
+#[test]
+fn the_old_value_has_the_form_the_change_starts_from() {
+    const LABEL: &str = "xmp:Label";
+    let new_text = text("b");
+    let after = with("", "<xmp:Label>b</xmp:Label>");
+    let none = with("", "");
+    for old in ["", "a &amp; b", " \n"] {
+        let old = with("", &format!("<xmp:Label>{old}</xmp:Label>"));
+        for change in [set(LABEL, "b"), give(LABEL, &new_text)] {
+            assert_eq!(look(&old, &after, &[change]), Ok(()), "{old}");
+        }
+        assert_eq!(look(&old, &none, &[remove(LABEL)]), Ok(()), "{old}");
+    }
+    for old in [
+        "a<!-- b -->",
+        "<!-- b -->",
+        "a<?b?>",
+        "<![CDATA[a]]>",
+        "a<e:b/>",
+        "<e:b/>",
+        "<e:b/><e:b/>",
+        "<rdf:Bag>a</rdf:Bag>",
+        "<rdf:Bag><rdf:li xml:lang=\"en\">a</rdf:li></rdf:Bag>",
+        "<rdf:Bag><rdf:li>a<!-- b --></rdf:li></rdf:Bag>",
+        "<rdf:Alt><rdf:li xml:lang=\"\">a</rdf:li></rdf:Alt>",
+        "<rdf:Alt><rdf:li xml:lang=\"en\">a<!-- b --></rdf:li></rdf:Alt>",
+        "<rdf:Alt><rdf:li xml:lang=\"en\"><rdf:Bag/></rdf:li></rdf:Alt>",
+        "<rdf:Description><e:b>a<?b?></e:b></rdf:Description>",
+        "<rdf:Description><e:b rdf:resource=\"a\"/></rdf:Description>",
+        "<rdf:Description><rdf:value>a</rdf:value></rdf:Description>",
+    ] {
+        let old = with("", &format!("<xmp:Label>{old}</xmp:Label>"));
+        for change in [set(LABEL, "b"), give(LABEL, &new_text)] {
+            assert_eq!(look(&old, &after, &[change]), WRONG, "{old}");
+        }
+        assert_eq!(look(&old, &none, &[remove(LABEL)]), WRONG, "{old}");
+    }
+    let old = with("", "<xmp:Label xml:lang=\"en\">a</xmp:Label>");
+    assert_eq!(look(&old, &after, &[set(LABEL, "b")]), WRONG);
+    assert_eq!(look(&old, &none, &[remove(LABEL)]), WRONG);
+
+    // Any form may be removed, but a text goes only where a text was.
+    for old in [
+        "<rdf:Bag><rdf:li>a</rdf:li><rdf:li><rdf:Seq/></rdf:li></rdf:Bag>",
+        "<rdf:Alt><rdf:li xml:lang=\"en\">a</rdf:li><rdf:li>b</rdf:li></rdf:Alt>",
+        "<rdf:Description e:a=\"1\"><e:b e:c=\"2\"/></rdf:Description>",
+    ] {
+        let old = with("", &format!("<xmp:Label>{old}</xmp:Label>"));
+        for change in [set(LABEL, "b"), give(LABEL, &new_text)] {
+            assert_eq!(look(&old, &after, &[change]), WRONG, "{old}");
+        }
+        assert_eq!(look(&old, &none, &[remove(LABEL)]), Ok(()), "{old}");
+    }
+    // Every form there is, all in one namespace.
+    let (forms, _) = FORMS.split_once("<k").unwrap();
+    let old = with("", &forms.replace("e:", "xmp:"));
+    let names: Vec<_> = ('a'..='j').map(|name| format!("xmp:{name}")).collect();
+    assert_eq!(read(&old).properties().len(), names.len());
+    let removals: Vec<_> = names.iter().map(|name| remove(name)).collect();
+    assert_eq!(look(&old, &none, &removals), Ok(()));
+}
+
+/// The same for what is inside a value, also what is replaced or taken away there.
+#[test]
+fn the_old_texts_in_a_value_are_texts() {
+    let item = |text: &str| format!("<rdf:li>{text}</rdf:li>");
+    let bag = |items: &str| format!("<rdf:Bag>{items}</rdf:Bag>");
+    let given = list(&["a", "c"]);
+    let answer_for = |old: &str| {
+        let old = bag(&format!("{}{old}", item("a")));
+        answer(
+            KEYWORDS,
+            Some(&old),
+            &bag(&(item("a") + &item("c"))),
+            &given,
+        )
+    };
+    for right in ["", &item("b"), &item(""), "<rdf:li/>"] {
+        assert_eq!(answer_for(right), Ok(()), "{right}");
+    }
+    for wrong in [
+        item("b<!-- b -->"),
+        item("<![CDATA[b]]>"),
+        item("b<e:b/>"),
+        item(&bag("")),
+        "<rdf:li e:a=\"1\"/>".into(),
+        "<rdf:li rdf:parseType=\"Resource\"><e:a>1</e:a></rdf:li>".into(),
+    ] {
+        assert_eq!(answer_for(&wrong), WRONG, "{wrong}");
+    }
+
+    let language =
+        |language: &str, text: &str| format!("<rdf:li xml:lang=\"{language}\">{text}</rdf:li>");
+    let alt = |items: &str| format!("<rdf:Alt>{items}</rdf:Alt>");
+    let title = "Iptc4xmpExt:AOTitle";
+    let creator = "Iptc4xmpExt:AOCreator";
+    let source = "Iptc4xmpExt:AOSource";
+    // One language is given: another goes in a field, and stays at the top.
+    let given = languages(&[("sv", "b")]);
+    let art = NewValue::Structures(vec![entry(
+        Some(0),
+        vec![
+            field(title, languages(&[("sv", "b")])),
+            field(source, text("b")),
+        ],
+    )]);
+    let artwork = |title_is: &str, more: &str, source_is: &str| {
+        bag(&format!(
+            "<rdf:li rdf:parseType=\"Resource\"><{title}>{title_is}</{title}>{more}\
+             <{source}>{source_is}</{source}></rdf:li>"
+        ))
+    };
+    let new_title = alt(&language("sv", "b"));
+    let in_field = |old: &str| answer(ARTWORK, Some(old), &artwork(&new_title, "", "b"), &art);
+    let two = alt(&(language("sv", "a") + &language("en", "a")));
+    let known = |inner: &str| format!("<{creator}>{inner}</{creator}>");
+    let right = artwork(&two, &known(&bag(&item("a"))), "a");
+    assert_eq!(in_field(&right), Ok(()));
+    for wrong in [
+        // The field's old languages, replaced or taken away.
+        artwork(&alt(&language("sv", "a<!-- b -->")), "", "a"),
+        artwork(
+            &alt(&(language("sv", "a") + &language("en", "<![CDATA[a]]>"))),
+            "",
+            "a",
+        ),
+        artwork(&alt(&(language("sv", "a") + &item("a"))), "", "a"),
+        artwork(&bag(&item("a")), "", "a"),
+        artwork("a", "", "a"),
+        // The field's old text.
+        artwork(&two, "", "a<!-- b -->"),
+        artwork(&two, "", "<e:b/>"),
+        artwork(&two, "", &bag("")),
+        // A field and an entry that go.
+        artwork(&two, &known("<!-- b -->"), "a"),
+        artwork(&two, "", "a").replace("</rdf:Bag>", "<rdf:li>a<!-- b --></rdf:li></rdf:Bag>"),
+    ] {
+        assert_eq!(in_field(&wrong), WRONG, "{wrong}");
+    }
+    let at_top = |old: &str, new: &str| answer(TITLE, Some(old), new, &given);
+    assert_eq!(at_top(&alt(&language("sv", "a")), &new_title), Ok(()));
+    for wrong in ["a<!-- b -->", "<![CDATA[a]]>", "<e:b/>"] {
+        assert_eq!(at_top(&alt(&language("sv", wrong)), &new_title), WRONG);
+    }
+}
+
 /// Everything the writing can do with these files, with the second look at each result.
 #[test]
 fn right_results_are_not_stopped() {
