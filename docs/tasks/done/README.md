@@ -688,3 +688,6 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T689](T689-mark-written-images.md) | Mark Written Images in the window Positions Written: marks exactly the images that got a position and that the tab shows, for Remove Position (ADR 0028 L7, L7-Q1, L7-Q50, L7-Q51, L7-Q54, L7-Q55) |
 | [T697](T697-the-librarys-drawing-in-its-own-file.md) | ADR 0034 Q-Z10 step 1: the library's drawing out of `main.rs`, in `library_view.rs` |
 | [T698](T698-the-info-panels-drawing-in-its-own-file.md) | ADR 0034 Q-Z10 step 2: the inspector's drawing out of `main.rs`, in `inspector_view.rs` |
+| [T699](T699-each-run-keeps-its-summary.md) | ADR 0028 L7-Q56–L7-Q58: each run of Match GPX Track keeps its summary, and follows a renamed folder |
+| [T700](T700-a-mended-gpx-file-is-read-again.md) | ADR 0028 L7-Q59: a refused GPX file added again is read again |
+| [T701](T701-one-write-at-a-time-in-every-spelling.md) | One write at a time to a file, in whatever letter case its folder is spelled |
