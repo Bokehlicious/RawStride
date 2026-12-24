@@ -765,10 +765,16 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q37 | An image that is another one, or has another capture time, than when the window read it | The capture time is checked again right before the write. If it has changed nothing is written, and the image is in the error list. The cost: such an image has to be matched again |
 | L7-Q38 | Two RAW files with one name and different types (`TN1.ARW`, `TN1.NEF`) | Both are left out and counted in the window, as Adjust Capture Time leaves them out (ADR 0020 C3-Q16), since they share one sidecar (ADR 0007 Q8). RAW+JPEG is not concerned. The cost: such pairs get no position from a track |
 | L7-Q39 | The write in two tasks | Yes: first the write to one image, tested on real files, then the run with Stop. Still one hand check |
+| L7-Q40 | L7-Q38's pairs in a catalog tab, which holds only the hits | RawStride looks for the other RAW file on the disk when the window opens. If a folder cannot be read, its RAW files are left out and counted. The cost: the window can be a little slower, with a network disk for example |
+| L7-Q41 | The write while RawStride is minimised | It goes on |
+| L7-Q42 | Where the progress is seen | In Tasks, with Stop, and in the status line: "Writing positions: 12 of 82", since Tasks is not seen in the preview or with the columns hidden |
+| L7-Q43 | Unsaved edits in the metadata window for an image that gets its position meanwhile | Accepted as a known limit: a later save of Location Created can put the old position back there. The position that RawStride uses first stays right |
+| L7-Q44 | The text when the program is closed during the write | "40 images were not reached when positions were written, and are unchanged."; for an image where it is not known: "TN1.ARW: the position may or may not have been written." |
+| L7-Q45 | The write button in two tasks | Yes: first the RAW pairs and the texts at exit, then the button, the row in Tasks and the pins. Still one hand check |
 
 L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's, L7-Q23–L7-Q26 from T680's, L7-Q27–L7-Q29 from T681's, L7-Q30 from the owner's question about the map (owner,
 2026-12-23), L7-Q31–L7-Q35 from T682's cold read, L7-Q36 from T683's review and L7-Q37–L7-Q39
-from T684's cold read (owner, 2026-12-24).
+from T684's cold read (owner, 2026-12-24). L7-Q40–L7-Q45 come from T686's cold read (owner, 2026-12-24).
 
 L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
 for images on both sides of a clock change is not needed with L7-Q5 as changed.

@@ -1,6 +1,6 @@
 # ADR 0028 L7: the chain
 
-The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q36 §4.17;
+The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q45 §4.17;
 the owner, 2026-12-23). Written by the reviewer, 2026-12-23, the last task's lines first.
 
 **The two parts approved by the owner, 2026-12-23** (L7-Q2, L7-Q3): L7a writes nothing, L7b writes; one
@@ -129,7 +129,22 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      that has begun; it only leaves out those not begun.
    - Never two batches at once. Closing the program works as Stop (L7-Q12).
    - Chain review, split (L7-Q17, L7-Q39): **4a-1** (T684, done) the write to one image; **4a-2** (T685, done) the run in
-     `rawstride`, its Stop and its answers; **4b** (T686) the button and the row in Tasks.
+     `rawstride`, its Stop and its answers; **4b** the button and the row in Tasks.
+   - **4b in two (L7-Q45).** **4b-1** (T686): the RAW files that share a sidecar, the texts at exit, `catalog_rating_known`. **4b-2**, from T686's first
+     draft and its cold read:
+     - *The button* can be pressed when `match_gpx_write_text` gives a number; never by input from the file dialog's time, nor in the frame of
+       Escape or Cancel. The images written are those of the same `MatchResult` as the counts and the map.
+     - *The start:* `refuse_writes`, then `start_matched_run`, in a free function that takes `&mut impl MetadataSubmit`, as `start_position_batch_on`: `Loupe` holds the
+       real worker. Started, the window closes; refused, it stays, with `write_running_text` in the status line and a repaint, since that line is drawn first.
+     - *Tasks:* "Writing positions: {answered} of {total}", the thin bar and Stop; after Stop only "Stopping…". An action of its own: `TaskAction::Stop` is the
+       import's. The same text in the status line of both views (L7-Q42), as `capture_batch_status`.
+     - *Repaint* while it goes on, and `follow_metadata` in `App::logic` while the window is hidden (L7-Q41); today only for a folder's delete.
+     - *Pins:* a map of its own; a pin moves at its image's own answer, to the numbers of the edit. The last answers are handled before the map is cleared.
+     - *The end:* `take_matched_run_done` in every frame; failures and notices go into Tasks' error list. The notices' texts in `batch_written` are taken out and shared.
+     - "Apply to {n} Marked" greyed with `WaitForWrites`. The positions a map waits for are read after the run, as for Set Position for Marked. The `allow(dead_code)`
+       is removed. The change log's line. L7-Q43 into `known-limits.md`.
+     - Tests: in a frame `follow_metadata` sends to the real worker once fewer than six are unanswered; a template's batch that starts while the window is open; a run that ends at once since
+       the worker has stopped; Stop while an import runs; an image left as it was keeps its pin.
    - T684's cold read, 4a-2:
      - `ImageToWrite` carries the `ImageTime` the window read. Six decimals, the altitude in metres with one; no
        minus sign on a value that rounds to zero.
