@@ -130,7 +130,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - Never two batches at once. Closing the program works as Stop (L7-Q12).
    - Chain review, split (L7-Q17, L7-Q39): **4a-1** (T684, done) the write to one image; **4a-2** (T685, done) the run in
      `rawstride`, its Stop and its answers; **4b** the button and the row in Tasks.
-   - **4b in two (L7-Q45).** **4b-1** (T686, done): the RAW files that share a sidecar, the texts at exit, `catalog_rating_known`. **4b-2** (T687), from T686's first
+   - **4b in two (L7-Q45).** **4b-1** (T686, done): the RAW files that share a sidecar, the texts at exit, `catalog_rating_known`. **4b-2** (T687, done), from T686's first
      draft and its cold read:
      - *The button* can be pressed when `match_gpx_write_text` gives a number; never by input from the file dialog's time, nor in the frame of
        Escape or Cancel. The images written are those of the same `MatchResult` as the counts and the map.
@@ -182,7 +182,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - Chain review, 4b: the window closes only when the batch has started; refused, it stays with its files.
    - Altitude is written when the box is ticked and the track has one; an altitude that belonged to a
      replaced position is never kept (L5-Q7).
-5. **Afterwards** (L7-Q1). A summary with written, failed and not reached, and Mark Written Images.
+5. **Afterwards** (T688; L7-Q1). A summary with written, failed and not reached, and Mark Written Images.
    - Exactly the images written are marked, never one that was left as it was, since Remove Position
      acts on the marked ones.
    - It is right also when the tab has been changed, filtered or reloaded meanwhile.
