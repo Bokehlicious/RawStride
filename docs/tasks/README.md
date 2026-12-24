@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T684](T684-the-gpx-write-with-stop.md) | L7: the write of a GPX run, with Stop | Blocked |
+| [T684](T684-the-write-of-a-matched-position.md) | L7: the write of a matched position to one image | Open |
 
 ## Writing a task (owner and reviewer)
 

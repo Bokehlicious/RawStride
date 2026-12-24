@@ -762,9 +762,13 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q34 | The window's width | Wide from the start: about 900 points, or 90 % of the program window |
 | L7-Q35 | The map in two tasks | Yes: first the map with the track, then the images on it. Still one hand check |
 | L7-Q36 | A pin under the map's buttons | When the map shows all of the track it leaves room for the buttons at the left, so that nothing is under them. The cost: the track is drawn a little smaller. When the user has moved the map a pin can be under them, as in the Map view |
+| L7-Q37 | An image that is another one, or has another capture time, than when the window read it | The capture time is checked again right before the write. If it has changed nothing is written, and the image is in the error list. The cost: such an image has to be matched again |
+| L7-Q38 | Two RAW files with one name and different types (`TN1.ARW`, `TN1.NEF`) | Both are left out and counted in the window, as Adjust Capture Time leaves them out (ADR 0020 C3-Q16), since they share one sidecar (ADR 0007 Q8). RAW+JPEG is not concerned. The cost: such pairs get no position from a track |
+| L7-Q39 | The write in two tasks | Yes: first the write to one image, tested on real files, then the run with Stop. Still one hand check |
 
 L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's, L7-Q23–L7-Q26 from T680's, L7-Q27–L7-Q29 from T681's, L7-Q30 from the owner's question about the map (owner,
-2026-12-23), L7-Q31–L7-Q35 from T682's cold read and L7-Q36 from T683's review (owner, 2026-12-24).
+2026-12-23), L7-Q31–L7-Q35 from T682's cold read L7-Q36 from T683's review and L7-Q37–L7-Q39
+from T684's cold read (owner, 2026-12-24).
 
 L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
 for images on both sides of a clock change is not needed with L7-Q5 as changed.

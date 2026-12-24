@@ -128,8 +128,24 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      position since the window counted keeps it. A RAW file is never changed. Stop never breaks a write
      that has begun; it only leaves out those not begun.
    - Never two batches at once. Closing the program works as Stop (L7-Q12).
-   - Chain review, split (L7-Q17): **4a** (T684) the batch in the metadata layer, its Stop and its answers;
-     **4b** the button and the row in Tasks.
+   - Chain review, split (L7-Q17, L7-Q39): **4a-1** (T684) the write to one image; **4a-2** the run in
+     `rawstride`, its Stop and its answers; **4b** the button and the row in Tasks.
+   - T684's cold read, 4a-2:
+     - `ImageToWrite` carries the `ImageTime` the window read. Six decimals, the altitude in metres with one; no
+       minus sign on a value that rounds to zero.
+     - The run has a slot of its own, as the capture batch, not `editor.batch`, where `save_edits` would drop the
+       metadata window's save without a word. An image whose position that save sets or removes before its turn is
+       not sent, and is left as it was.
+     - `is_pending`, `write_pending` and `for_each_pending_write` know its images until they are answered or not
+       reached, so that moves, deletes, folder changes and Open in wait.
+     - At most six unanswered writes. Answers can come in another order than sent. One failure stops nothing else.
+     - *Failed* says whether the file is certainly unchanged, was replaced, is under its backup's name, or is not
+       known (sent, but the worker stopped). `Unchanged` is never counted as written.
+     - Closing the program stops the run first; one done but not taken is counted too, and the number not reached
+       is given apart. A file still unanswered after the wait may or may not have been written.
+   - T684's cold read, 4b: two RAW files of one name are left out and counted in the window (L7-Q38); repaint while the run
+     goes on; "Apply to {n} Marked" greyed; pins of its own (`start_batch_with_pins` clears the others'); the reads
+     that wait for a batch; the box at exit also when images were only not reached.
    - Chain review, 4a: one answer per image: written, left as it was, failed or not reached. A write that
      changed nothing is not "written"; today's batch counts it so.
    - Chain review, 4a: with the box ticked the check on the file keeps **any** position, also one closer
