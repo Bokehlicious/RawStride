@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T683](T683-the-images-on-the-windows-map.md) | L7: the images on the map in the Match GPX Track window | Blocked |
+| [T683](T683-the-images-on-the-windows-map.md) | L7: the images on the map in the Match GPX Track window | Open |
 
 ## Writing a task (owner and reviewer)
 
