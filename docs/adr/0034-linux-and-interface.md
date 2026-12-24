@@ -17,7 +17,7 @@
     first.
 - **Decided by the owner, 2026-12-24:** steps 1 and 2 of splitting `main.rs` (Q-Z10: the
   library and the inspector) are made now, although no step needs them; Tasks waits for ADR
-  0028 L7's hand check.
+  0028 L7's hand check. Done the same day (T697, T698).
 - Date: 2026-11-30
 - Android: **taken out of this ADR by the owner on 2026-11-30** ("to think about in peace"). The
   notes made so far are kept in `docs/tasks/backlog.md` ("An Android version"); nothing here

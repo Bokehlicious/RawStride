@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T697](T697-the-librarys-drawing-in-its-own-file.md) | The library's drawing in a file of its own | Ready for review |
-| [T698](T698-the-info-panels-drawing-in-its-own-file.md) | The inspector's drawing in a file of its own | Ready for review |
+| – | None open: L7 awaits the owner's hand check, with a look at the library and the inspector (T697, T698) | – |
 
 ## Writing a task (owner and reviewer)
 
