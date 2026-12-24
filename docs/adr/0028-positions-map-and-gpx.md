@@ -761,9 +761,10 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q33 | A small program window | The map is never lower than about 200 points; then the content scrolls, and the write button and Cancel are always seen |
 | L7-Q34 | The window's width | Wide from the start: about 900 points, or 90 % of the program window |
 | L7-Q35 | The map in two tasks | Yes: first the map with the track, then the images on it. Still one hand check |
+| L7-Q36 | A pin under the map's buttons | When the map shows all of the track it leaves room for the buttons at the left, so that nothing is under them. The cost: the track is drawn a little smaller. When the user has moved the map a pin can be under them, as in the Map view |
 
 L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's, L7-Q23–L7-Q26 from T680's, L7-Q27–L7-Q29 from T681's, L7-Q30 from the owner's question about the map (owner,
-2026-12-23), L7-Q31–L7-Q35 from T682's cold read (owner, 2026-12-24).
+2026-12-23), L7-Q31–L7-Q35 from T682's cold read and L7-Q36 from T683's review (owner, 2026-12-24).
 
 L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
 for images on both sides of a clock change is not needed with L7-Q5 as changed.
