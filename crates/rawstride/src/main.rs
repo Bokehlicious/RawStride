@@ -52142,6 +52142,7 @@ mod tests {
                             None => 7.0,
                             Some(2..10) => 12.0,
                             Some(10..100) => 15.0,
+                            Some(100..) => 18.0,
                             _ => panic!("{number:?}"),
                         };
                         assert_eq!(circle.radius, if yellow { radius + 3.0 } else { radius });
@@ -52192,6 +52193,12 @@ mod tests {
                     let button = number("Write ", [" Image", " Images"]);
                     // In a low window the line can be scrolled away, and then it is not drawn.
                     let low = height < 600.0;
+                    // In the frame that brings the map the window can reach below the program
+                    // window: its place was made for its size before. Then Cancel is not drawn.
+                    let whole = shapes[title..].iter().any(|shape| {
+                        matches!(&shape.shape,
+                            egui::Shape::Text(text) if text.galley.text() == "Cancel")
+                    });
                     if button.is_some() && !low {
                         assert_eq!(line, button);
                     }
@@ -52199,7 +52206,10 @@ mod tests {
                     match line.or(button) {
                         Some(number) if all_shown => assert_eq!(images, number),
                         Some(number) => assert!(images <= number, "{images} of {number}"),
-                        None => assert!(images == 0 || low, "{images} without the line"),
+                        None => {
+                            let counted = images == 0 || low || !whole;
+                            assert!(counted, "{images} without the line");
+                        }
                     }
                 }
 
@@ -52788,6 +52798,145 @@ mod tests {
                     let lines = track_lines(&shapes);
                     let pin = image_pins(&shapes)[0].at;
                     assert!(distance_to(&lines[0], pin) > 5.0);
+                }
+
+                /// The right edge of the map's widest button, from the map's left edge.
+                fn buttons_end(shapes: &[egui::epaint::ClippedShape]) -> f32 {
+                    let map = gpx_map_rect(shapes).unwrap();
+                    let from = title_shape(shapes).unwrap();
+                    let ends =
+                        ["+", "−", "Show All"].map(|button| {
+                            let text = shapes[from..].iter().rposition(|shape| {
+                                matches!(&shape.shape,
+                                egui::Shape::Text(text) if text.galley.text() == button)
+                            });
+                            let text = from + text.unwrap_or_else(|| panic!("no {button}"));
+                            let egui::Shape::Text(label) = &shapes[text].shape else {
+                                unreachable!()
+                            };
+                            let label = label.visual_bounding_rect();
+                            // The button's surface is drawn before its text.
+                            let surface = shapes[from..text].iter().rev().find_map(|shape| {
+                                match &shape.shape {
+                                    egui::Shape::Rect(rect) if rect.rect.contains_rect(label) => {
+                                        Some(rect.visual_bounding_rect())
+                                    }
+                                    _ => None,
+                                }
+                            });
+                            let surface = surface.unwrap();
+                            assert!(map.contains_rect(surface) && surface.width() < 200.0);
+                            surface.right() - map.left()
+                        });
+                    ends.into_iter().fold(0.0, f32::max)
+                }
+
+                /// The drawn line, from the map's upper left corner.
+                fn line_on_map(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Vec2> {
+                    let map = gpx_map_rect(shapes).unwrap();
+                    let lines = track_lines(shapes).concat();
+                    lines.into_iter().map(|point| point - map.min).collect()
+                }
+
+                #[test]
+                fn all_of_the_track_and_its_pins_are_beside_the_maps_buttons() {
+                    let later = GPX_AUTUMN - 3_600 - (DAY + 8 * 3_600);
+                    // The westernmost point is high up on the map, or low down.
+                    for (index, (west, east, own_style, size)) in [
+                        (58.0, 56.0, true, (1280.0, 720.0)),
+                        (56.0, 58.0, true, (1280.0, 720.0)),
+                        (58.0, 56.0, true, (700.0, 560.0)),
+                        (58.0, 56.0, false, (1280.0, 720.0)),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let mut seen = Vec::new();
+                        for count in [0, 1, 100] {
+                            let what = format!("{index}, {count} images");
+                            // Without a position there is one image outside the track.
+                            let held = match count {
+                                0 => vec![taken(8, 0, UTC)],
+                                _ => vec![uncertain(0); count],
+                            };
+                            let name = format!("gpx-pin-room-{index}-{count}");
+                            let (mut window, mut reads) = open_holding(&name, &[], &held);
+                            if own_style {
+                                use_program_style(&mut window);
+                            }
+                            (window.width, window.height) = size;
+                            settled(&mut window);
+                            let road = [(30, west, 10.0), (90, east, 25.0), (150, east, 40.0)];
+                            let road = road.map(|(time, lat, lon)| (time + later, lat, lon));
+                            add(&mut window, &["day.gpx"]);
+                            quiet(&mut window);
+                            reads.answer("day.gpx", Ok(file_of(&[&road])));
+                            let shapes = quiet_until(&mut window, &reads, "the map", |_, s| {
+                                gpx_map_rect(s).is_some()
+                            });
+                            // Right in the first frame.
+                            let first = line_on_map(&shapes);
+                            wait_for_tracks(&mut window, &reads);
+                            let shapes = settled(&mut window);
+                            let line = line_on_map(&shapes);
+                            for (a, b) in first.iter().zip(&line) {
+                                assert!((*a - *b).length() < 0.05, "{what}: {first:?} {line:?}");
+                            }
+
+                            let map = gpx_map_rect(&shapes).unwrap();
+                            let end = buttons_end(&shapes);
+                            let begins = line[0].x;
+                            // The largest pin is 21 points and half of its ring.
+                            assert!(begins >= end + 22.0, "{what}: {begins} {end}");
+                            assert!(begins < end + 30.0, "{what}: {begins} {end}");
+                            let right = map.width() - line[2].x;
+                            assert!((right - 30.0).abs() < 0.1, "{what}: {right}");
+                            let pins = image_pins(&shapes);
+                            assert_eq!(images_on(&pins), count, "{what}");
+                            if let Some(pin) = pins.first() {
+                                assert!(pin.yellow && pins.len() == 1, "{what}: {pins:?}");
+                                let at = pin.at - map.min;
+                                assert!((at - line[0]).length() < 0.05, "{what}: {pins:?}");
+                            }
+                            seen.push((line, gpx_view(&mut window)));
+
+                            // Moved by the user, the pin can be under the buttons.
+                            let from = map.center_bottom() - egui::vec2(0.0, 20.0);
+                            drag(&mut window, from, egui::vec2(-60.0, 0.0));
+                            let moved = gpx_view(&mut window);
+                            let shapes = settled(&mut window);
+                            assert!((line_on_map(&shapes)[0].x - begins + 60.0).abs() < 0.05);
+                            window.click_text(KEEP);
+                            assert_eq!(gpx_view(&mut window), moved, "{what}");
+                        }
+                        // The same with images and without.
+                        assert_eq!(seen[0], seen[1]);
+                        assert_eq!(seen[0], seen[2]);
+                    }
+                }
+
+                #[test]
+                fn a_narrow_track_is_in_the_middle_and_the_worlds_edge_stops_the_room() {
+                    let held = [taken(8, 0, UTC)];
+                    let (mut window, mut reads) = open_holding("gpx-pin-room-edge", &[], &held);
+                    let narrow = file_of(&[&[(30, 20.0, 40.0), (90, 24.0, 41.0)]]);
+                    use_track(&mut window, &mut reads, "narrow.gpx", narrow);
+                    let shapes = settled(&mut window);
+                    let line = line_on_map(&shapes);
+                    let map = gpx_map_rect(&shapes).unwrap();
+                    let middle = line[0].x.midpoint(line[1].x);
+                    assert!((middle - map.width() / 2.0).abs() < 0.05, "{line:?}");
+
+                    // Beside the world's western edge the map cannot be moved further aside.
+                    remove(&mut window, "narrow.gpx");
+                    settled(&mut window);
+                    let edge = file_of(&[&[(30, 58.0, -179.0), (90, 56.0, -140.0)]]);
+                    use_track(&mut window, &mut reads, "edge.gpx", edge);
+                    let shapes = settled(&mut window);
+                    let view = gpx_view(&mut window);
+                    let world = view.to_screen(rawstride_map::WorldPoint { x: 0.0, y: 0.5 });
+                    assert!(world[0].abs() < 1e-6, "{world:?}");
+                    assert_pins(&mut window, &shapes, &[((58.0, -179.0), 1, false)]);
                 }
             }
         }

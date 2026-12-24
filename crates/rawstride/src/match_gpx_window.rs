@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rawstride::computer_zone::OffsetAt;
 use rawstride::map_draw::{
-    StreetMap, map_controls, open_copyright_page, paint_image_pins, paint_track,
+    StreetMap, map_controls, map_controls_room, open_copyright_page, paint_image_pins, paint_track,
 };
 use rawstride::match_gpx::{ImageList, LONGEST_GAP_MINUTES, MatchGpx, ZoneChoice, typed_gap};
 use rawstride::match_gpx_map::GpxMap;
@@ -367,6 +367,7 @@ impl MatchGpxWindow {
         fixed_scope(ui, "match-gpx-track-map", |ui| {
             let (id, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
             let (width, height) = (f64::from(rect.width()), f64::from(rect.height()));
+            self.map.set_left_room(map_controls_room(ui).into());
             let Some(view) = self.map.view(width, height, look.max_zoom) else {
                 return;
             };

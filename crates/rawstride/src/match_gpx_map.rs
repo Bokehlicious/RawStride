@@ -78,6 +78,8 @@ pub struct GpxMap {
     tracks: Vec<Vec<TrackPoint>>,
     /// `None` without a track.
     bounds: Option<Bounds>,
+    /// How far from the map's left edge the track begins at least when all of it is shown.
+    left_room: f64,
     /// Where the user left the map; `None` while it shows all of the track.
     kept: Option<KeptView>,
     thinned: Option<Thinned>,
@@ -178,6 +180,12 @@ impl GpxMap {
         self.bounds.is_some()
     }
 
+    /// Leaves `room` points at the left of the track for the map's buttons while all of it is shown
+    /// (L7-Q36).
+    pub fn set_left_room(&mut self, room: f64) {
+        self.left_room = room;
+    }
+
     /// What a map of `width` × `height` points shows; `None` without a track or without room.
     pub fn view(&self, width: f64, height: f64, max_zoom: f64) -> Option<MapView> {
         let bounds = self.bounds?;
@@ -186,8 +194,16 @@ impl GpxMap {
             view.centre = kept.centre;
             view.zoom = kept.zoom.min(max_zoom);
         } else {
+            let left = self.left_room.max(TRACK_MARGIN);
+            // Fitted in the part of the map that is left, with the same margin on its four sides.
+            view.width = (width - left + TRACK_MARGIN).max(1.0);
             view.fit(bounds.min, bounds.max, TRACK_MARGIN);
             view.zoom = view.zoom.min(LOCATION_STREET_ZOOM);
+            // In the middle of the whole map, moved aside only as far as the buttons need.
+            let size = view.world_size();
+            let begins = (width - (bounds.max.x - bounds.min.x) * size) / 2.0;
+            view.centre = bounds.centre();
+            view.centre.x -= (left - begins).max(0.0) / size;
         }
         // Keeps the centre inside the world at this zoom.
         view.set_size(width, height);

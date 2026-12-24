@@ -1079,6 +1079,23 @@ pub fn paint_placing_line(
 /// How far inside the map's top left corner its controls are drawn.
 const CONTROLS_INSET: f32 = 8.0;
 
+/// How far from the map's left edge the centre of a pin of any size is beside the controls, not
+/// under them. Measured from their texts, so that it is known before they are drawn.
+pub fn map_controls_room(ui: &Ui) -> f32 {
+    let text_width = [zoom_in_text(), zoom_out_text(), show_all_places_text()]
+        .into_iter()
+        .map(|text| {
+            let text = egui::WidgetText::from(text);
+            let wrap = Some(egui::TextWrapMode::Extend);
+            let galley = text.into_galley(ui, wrap, f32::INFINITY, egui::TextStyle::Button);
+            galley.size().x
+        })
+        .fold(0.0, f32::max);
+    let controls = CONTROLS_INSET + text_width + 2.0 * ui.spacing().button_padding.x;
+    // The ring is half outside the radius; the rest keeps the pin from touching them.
+    controls + MapPinStyle::Current.radius(u32::MAX) + 4.0
+}
+
 /// Draws the controls above the map and reports a click on Show All, and the column the controls
 /// take (T595: the placing line is drawn beside it).
 pub fn map_controls(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) -> (bool, Rect) {
