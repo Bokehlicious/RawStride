@@ -71,7 +71,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      ExifTool reads the same values from it as from its own write of the same change (in `check.ps1`, which has
      ExifTool), and its listing of everything else is unchanged.
 
-   - The split: **2a** (T693, done 2026-12-24) single values and a new sidecar; **2b** (T694) lists, languages and
+   - The split: **2a** (T693, done 2026-12-24) single values and a new sidecar; **2b** (T694, done 2026-12-24) lists, languages and
      structures.
    - Chain review, 2b: a structure's fields that RawStride does not know are kept (Q-E31). Today they
      are left out by the reading (`build_struct`, `read.rs`) and lost when the structure is written, for example
@@ -102,7 +102,8 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      does not know follow the right one. RawStride's own values have no such number today. This task decides how it is found, and says
      what happens when it cannot be told.
      Every field that the reading could not understand, or that was not edited, is given as kept (T694's cold read): else a wrong date in an
-     artwork goes when its title is changed.
+     artwork goes when its title is changed. This also holds for a known field that is empty in the file, such as
+     `CiAdrExtadr=""`.
    - Dates, numbers, `True`/`False` and the vocabulary codes are written in XMP's form, not in the form
      ExifTool shows (ADR 0032 §4, "ExifTool's value forms").
 4. **RawStride writes the copy** (`safe_write.rs`: the inner seam, a writer and a verifier; `settings.rs`).
@@ -147,6 +148,9 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    temporary folder, and lists where the two writers differ (Q-E29).
    From T692: it also counts the sidecars the engine refuses, by reason. Some sound but unusual frames are refused, for
    example one `xpacket` line without the other or an outermost `x:xapmeta`; how common they are matters for H9.
+   From T694: so are, when that property is changed, an empty `<dc:subject/>`, a `dc:title` that is plain text, a list of
+   places with an empty `<rdf:li/>` (`OtherForm`), and a structure written as attributes that is to get a list or a
+   text in languages (`AttributeField`). ExifTool writes those.
 
    Then an independent code review (the safe write is changed), with the owner's yes, and the owner's hand
    check on copies: a rating, a label, a rotation, a title and keywords, a corrected capture time and a
