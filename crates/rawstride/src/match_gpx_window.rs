@@ -1,11 +1,13 @@
 //! The Match GPX Track window (ADR 0028 L7): the GPX files, the images, the choices and how many
-//! images get a position, with the tracks on a map. It writes nothing.
+//! images get a position, with the tracks and those images on a map. It writes nothing.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rawstride::computer_zone::OffsetAt;
-use rawstride::map_draw::{StreetMap, map_controls, open_copyright_page, paint_track};
+use rawstride::map_draw::{
+    StreetMap, map_controls, open_copyright_page, paint_image_pins, paint_track,
+};
 use rawstride::match_gpx::{ImageList, LONGEST_GAP_MINUTES, MatchGpx, ZoneChoice, typed_gap};
 use rawstride::match_gpx_map::GpxMap;
 use rawstride::{
@@ -159,10 +161,23 @@ impl MatchGpxWindow {
                         // The files' times are drawn already.
                         ctx.request_repaint();
                     }
+                    // The map, the counts and the button are all from this one result: another
+                    // call could take in a file's answer between them.
+                    let result = self.gpx.result();
+                    let has_track = self.map.take_in(&result);
+                    let lines = match_gpx_count_lines(
+                        result.counts,
+                        result.without_tracks,
+                        result.calculating,
+                    );
+                    let write = match_gpx_write_text(result.counts);
                     let height = (screen.height() * MAP_PART_OF_HEIGHT).max(LEAST_MAP_HEIGHT);
-                    self.draw_map(ui, height, from_dialog, &mut look);
+                    self.draw_map(ui, has_track, height, from_dialog, &mut look);
                     ui.add_space(PANEL_ROW_SPACING);
-                    (asked, self.draw_counts(ui))
+                    for line in lines {
+                        ui.label(line);
+                    }
+                    (asked, write)
                 })
                 .inner;
             ui.add_space(PANEL_ROW_SPACING);
@@ -330,9 +345,16 @@ impl MatchGpxWindow {
         }
     }
 
-    /// The map with the tracks, only while there is one. Input `from_dialog` leaves it as it is.
-    fn draw_map(&mut self, ui: &mut egui::Ui, height: f32, from_dialog: bool, look: &mut MapLook) {
-        let shown = self.map.set_files(self.gpx.files());
+    /// The map with the tracks and the images, `shown` only while there is a track. Input
+    /// `from_dialog` leaves it as it is.
+    fn draw_map(
+        &mut self,
+        ui: &mut egui::Ui,
+        shown: bool,
+        height: f32,
+        from_dialog: bool,
+        look: &mut MapLook,
+    ) {
         if self.map_shown != shown {
             // The street map's tiles are asked for from the next frame on.
             self.map_shown = shown;
@@ -372,6 +394,8 @@ impl MatchGpxWindow {
             let tiles = look.street.paint_window(&painter, rect, drawn, look.theme);
             let longest_gap = self.gpx.choices().longest_gap;
             paint_track(&painter, rect, &self.map.pieces(longest_gap, &drawn));
+            // They take no input: it goes to the map under them.
+            paint_image_pins(&painter, rect, &self.map.pins(&drawn), look.theme);
             let (show_all, _) = map_controls(ui, rect, true, &mut changed);
             let link = look.street.window_notes(ui, rect, &tiles, look.theme);
             if from_dialog {
@@ -392,16 +416,6 @@ impl MatchGpxWindow {
         });
     }
 
-    /// The lines of the counts. Gives the text of the button that writes, from the same result.
-    fn draw_counts(&mut self, ui: &mut egui::Ui) -> String {
-        let result = self.gpx.result();
-        for line in match_gpx_count_lines(result.counts, result.without_tracks, result.calculating)
-        {
-            ui.label(line);
-        }
-        match_gpx_write_text(result.counts)
-    }
-
     #[cfg(test)]
     pub fn map(&self) -> &GpxMap {
         &self.map
@@ -410,6 +424,13 @@ impl MatchGpxWindow {
     #[cfg(test)]
     pub fn size(&self) -> egui::Vec2 {
         self.size
+    }
+
+    /// The positions of the images to be written, and which of them are to be checked.
+    #[cfg(test)]
+    pub fn places(&mut self) -> Vec<(rawstride_map::LatLon, bool)> {
+        let images = self.gpx.result().to_write();
+        images.map(|i| (i.position, i.in_clock_change)).collect()
     }
 
     /// The altitudes of the images to be written, which the window does not show.

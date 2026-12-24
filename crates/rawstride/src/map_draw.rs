@@ -10,8 +10,9 @@ use egui::{
     Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, pos2, vec2,
 };
 use rawstride_map::{
-    ClusterItem, LatLon, Layer, MAX_LATITUDE, MapData, MapView, SOURCE_A_MAX_ZOOM, Scene, TileId,
-    TileSource, TileTheme, WorldPoint, built_in, scene, tile_zoom, tiles_in_view, to_world,
+    ClusterIndex, ClusterItem, LatLon, Layer, MAX_LATITUDE, MapData, MapView, SOURCE_A_MAX_ZOOM,
+    Scene, TileId, TileSource, TileTheme, WorldPoint, built_in, scene, tile_zoom, tiles_in_view,
+    to_world,
 };
 
 use crate::map_text::{
@@ -20,7 +21,7 @@ use crate::map_text::{
     zoom_out_hover, zoom_out_text,
 };
 use crate::map_tiles::{MapTiles, TileAnswer, TileImage, TileStatus, TileUse};
-use crate::match_gpx_map::{TRACK_WIDTH, TrackPiece};
+use crate::match_gpx_map::{ImagePin, TRACK_WIDTH, TrackPiece};
 use crate::shell::SMALL_TEXT_SIZE;
 use crate::shell_text::map_cluster_count_text;
 use crate::thumb_buttons::{ThumbButton, button_rect};
@@ -810,16 +811,44 @@ pub fn paint_track(painter: &Painter, rect: Rect, pieces: &[TrackPiece]) {
     }
 }
 
+/// Paints the `pins` of the images that get a position on the map in `rect`, in their order. The
+/// yellow of the Map view's current image marks those to be checked (ADR 0028 L7-Q31).
+pub fn paint_image_pins(painter: &Painter, rect: Rect, pins: &[ImagePin], theme: Theme) {
+    let ring = map_colours(theme).ring;
+    for &ImagePin {
+        at: [x, y],
+        count,
+        to_check,
+    } in pins
+    {
+        let style = if to_check {
+            MapPinStyle::Current
+        } else {
+            MapPinStyle::Plain
+        };
+        paint_pin(
+            painter,
+            rect.min + vec2(x as f32, y as f32),
+            count,
+            style,
+            ring,
+        );
+    }
+}
+
+/// The pins of `index` that are seen in `view`, also in part.
+pub(crate) fn pins_in_view(view: &MapView, index: &ClusterIndex) -> Vec<ClusterItem> {
+    let min = view.to_world_point([-PIN_MARGIN, -PIN_MARGIN]);
+    let max = view.to_world_point([view.width + PIN_MARGIN, view.height + PIN_MARGIN]);
+    index.query(view.zoom, min, max)
+}
+
 fn drawn_pins(
     rect: Rect,
     view: MapView,
     built: &BuiltClusters,
 ) -> impl DoubleEndedIterator<Item = (ClusterItem, Pos2)> {
-    let min = view.to_world_point([-PIN_MARGIN, -PIN_MARGIN]);
-    let max = view.to_world_point([view.width + PIN_MARGIN, view.height + PIN_MARGIN]);
-    built
-        .index
-        .query(view.zoom, min, max)
+    pins_in_view(&view, &built.index)
         .into_iter()
         .map(move |pin| {
             let [x, y] = view.to_screen(pin.position);
@@ -855,21 +884,25 @@ pub fn paint_pins(
     let ring = map_colours(theme).ring;
     for (pin, pos) in drawn_pins(rect, view, built) {
         let (style, marked) = selection.style(built, pin);
-        let (fill, text) = style.colours();
-        let radius = style.radius(pin.count);
         if let Some(outer) = outer_ring(style, marked) {
-            painter.circle_stroke(pos, radius + 2.0, outer);
+            painter.circle_stroke(pos, style.radius(pin.count) + 2.0, outer);
         }
-        painter.circle(pos, radius, fill, Stroke::new(2.0, ring));
-        if pin.count > 1 {
-            painter.text(
-                pos,
-                Align2::CENTER_CENTER,
-                map_cluster_count_text(pin.count),
-                FontId::proportional(LABEL_SIZE),
-                text,
-            );
-        }
+        paint_pin(painter, pos, pin.count, style, ring);
+    }
+}
+
+/// A pin for `count` images, with their number when there are several.
+fn paint_pin(painter: &Painter, pos: Pos2, count: u32, style: MapPinStyle, ring: Color32) {
+    let (fill, text) = style.colours();
+    painter.circle(pos, style.radius(count), fill, Stroke::new(2.0, ring));
+    if count > 1 {
+        painter.text(
+            pos,
+            Align2::CENTER_CENTER,
+            map_cluster_count_text(count),
+            FontId::proportional(LABEL_SIZE),
+            text,
+        );
     }
 }
 
@@ -1081,7 +1114,7 @@ pub fn map_controls(ui: &mut Ui, rect: Rect, enabled: bool, view: &mut MapView) 
 mod tests {
     use super::*;
     use crate::{MapPin, NON_TEXT_CONTRAST, TEXT_CONTRAST, THEMES, contrast_ratio};
-    use rawstride_map::{ClusterIndex, WorldPoint};
+    use rawstride_map::WorldPoint;
 
     fn clusters(positions: &[WorldPoint]) -> BuiltClusters {
         BuiltClusters {

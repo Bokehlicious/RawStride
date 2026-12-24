@@ -1,15 +1,18 @@
-//! The map of the Match GPX Track window (ADR 0028 L7): the line of its tracks and the map's view.
+//! The map of the Match GPX Track window (ADR 0028 L7): the line of its tracks, the pins of the
+//! images that get a position, and the map's view.
 //! The input and the drawing are the window's.
 
 use std::fmt;
 use std::time::Duration;
 
 use rawstride_map::{
-    GpxTime, GpxTrack, MapView, WorldPoint, clip_line, simplify_line, tile_zoom, to_world,
+    ClusterIndex, GpxTime, GpxTrack, LatLon, MapView, WorldPoint, clip_line, simplify_line,
+    tile_zoom, to_world,
 };
 
 use crate::KeptView;
-use crate::map_draw::LOCATION_STREET_ZOOM;
+use crate::map_draw::{LOCATION_STREET_ZOOM, pins_in_view};
+use crate::match_gpx::MatchResult;
 use crate::match_gpx_files::{GpxState, ListedGpx};
 
 /// The room between the track and the map's edges, in points.
@@ -29,6 +32,23 @@ const OUTSIDE: f64 = 10.0;
 pub enum TrackPiece {
     Line(Vec<[f64; 2]>),
     Dot([f64; 2]),
+}
+
+/// A pin for one image to be written, or for several with their number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImagePin {
+    /// In points from the map's upper left corner.
+    pub at: [f64; 2],
+    pub count: u32,
+    /// One of the images at least was taken in the hour of a clock change (L7-Q31).
+    pub to_check: bool,
+}
+
+/// What is seen on the map of an image to be written.
+#[derive(Clone, Copy, PartialEq)]
+struct PlacedImage {
+    position: LatLon,
+    to_check: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -61,8 +81,14 @@ pub struct GpxMap {
     /// Where the user left the map; `None` while it shows all of the track.
     kept: Option<KeptView>,
     thinned: Option<Thinned>,
+    /// The images to be written, in the list's order.
+    images: Vec<PlacedImage>,
+    /// `images` grouped as the Map view's pins, by their places in the list.
+    groups: Option<ClusterIndex>,
     #[cfg(test)]
     times_thinned: usize,
+    #[cfg(test)]
+    times_grouped: usize,
 }
 
 impl fmt::Debug for GpxMap {
@@ -75,9 +101,63 @@ impl fmt::Debug for GpxMap {
 }
 
 impl GpxMap {
-    /// Takes the tracks of the usable files. False when there is none: then the view is forgotten
-    /// too.
-    pub fn set_files(&mut self, files: &[ListedGpx]) -> bool {
+    /// Takes the tracks and the images to be written, both from one result. False when there is no
+    /// track: then the view is forgotten too.
+    pub fn take_in(&mut self, result: &MatchResult) -> bool {
+        self.set_images(result);
+        self.set_files(result.files)
+    }
+
+    /// Groups the images only when one, its place or its colour is another than before.
+    fn set_images(&mut self, result: &MatchResult) {
+        let images = || {
+            result.to_write().map(|image| PlacedImage {
+                position: image.position,
+                to_check: image.in_clock_change,
+            })
+        };
+        if images().eq(self.images.iter().copied()) {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.times_grouped += 1;
+        }
+        self.images = images().collect();
+        // Leaves out a place that is no number, and keeps the numbers of the others.
+        const NOWHERE: WorldPoint = WorldPoint {
+            x: f64::NAN,
+            y: f64::NAN,
+        };
+        let places = self.images.iter().map(|image| to_world(image.position));
+        let places: Vec<_> = places.map(|place| place.unwrap_or(NOWHERE)).collect();
+        self.groups = ClusterIndex::build(&places, &|| false);
+    }
+
+    /// The pins seen in `view`, those to be checked last, so that none is under another.
+    pub fn pins(&self, view: &MapView) -> Vec<ImagePin> {
+        let Some(groups) = &self.groups else {
+            return Vec::new();
+        };
+        let to_check = |image: u32| {
+            let image = self.images.get(image as usize);
+            image.is_some_and(|image| image.to_check)
+        };
+        let mut pins: Vec<_> = pins_in_view(view, groups)
+            .into_iter()
+            .map(|pin| ImagePin {
+                at: view.to_screen(pin.position),
+                count: pin.count,
+                to_check: groups.members(pin.key).into_iter().any(to_check),
+            })
+            .collect();
+        // The sort is stable.
+        pins.sort_by_key(|pin| pin.to_check);
+        pins
+    }
+
+    /// Takes the tracks of the usable files. False when there is none.
+    fn set_files(&mut self, files: &[ListedGpx]) -> bool {
         let usable = || {
             files.iter().filter_map(|file| match &file.state {
                 GpxState::Usable(usable) => Some((file.id(), usable)),
@@ -290,9 +370,17 @@ fn over_the_edge(a: WorldPoint, b: WorldPoint) -> Option<(WorldPoint, WorldPoint
 
 #[cfg(test)]
 mod tests {
-    use rawstride_map::{GpxPoint, LatLon};
+    use std::path::Path;
+
+    use rawstride_map::GpxPoint;
+    use rawstride_metadata::{ImagePosition, ImageTime, ImageZone, TimeAndPosition};
 
     use super::*;
+    use crate::computer_zone::ZoneAtTime;
+    use crate::match_gpx::{
+        GivenImage, ImageList, ImageStatus, MatchChoices, MatchGpx, ZoneChoice,
+    };
+    use crate::match_gpx_files::tests::{gpx, point, threads};
 
     /// A bent track with a point each minute.
     fn map() -> GpxMap {
@@ -364,5 +452,112 @@ mod tests {
         for [x, y] in line {
             assert!((-10.1..=890.1).contains(x) && (-10.1..=298.1).contains(y));
         }
+    }
+
+    /// The images "a", "b" and "c", with "a" marked, and a track all of 2026-07-15 UTC.
+    fn calculation() -> MatchGpx {
+        let given = |name: &str| GivenImage {
+            path: name.into(),
+            absolute: Path::new("/disk").join(name),
+            status: ImageStatus::Writable,
+        };
+        // The hour 02 is in a clock change.
+        let zone = |time: &ImageTime| {
+            Some(ZoneAtTime {
+                minutes: 120,
+                in_clock_change: time.hour == 2,
+            })
+        };
+        let (read, wake, threads) = threads();
+        let shown = ["a", "b", "c"].map(given).to_vec();
+        let mut calculation =
+            MatchGpx::start(vec![given("a")], shown, Box::new(zone), wake, read).unwrap();
+        calculation.set_choices(MatchChoices {
+            list: ImageList::Shown,
+            ..calculation.choices()
+        });
+        let minutes = (0..=1_440).map(|minute| {
+            let lat = f64::from(minute) / 60.0;
+            point(1_784_073_600 + i64::from(minute) * 60, lat, Some(12.0))
+        });
+        calculation.add_file("a.gpx".into());
+        threads.next_read().answer(Ok(gpx(minutes.collect())));
+        while calculation.result().calculating {
+            threads.wait("the tracks");
+        }
+        calculation
+    }
+
+    fn read(calculation: &mut MatchGpx, name: &str, hour: u8, zone: ImageZone) {
+        let held = TimeAndPosition {
+            capture_time: Some(ImageTime {
+                year: 2026,
+                month: 7,
+                day: 15,
+                hour,
+                minute: 0,
+                second: 0,
+                nanosecond: 0,
+                zone,
+            }),
+            position: ImagePosition::Missing,
+        };
+        calculation.add_read(vec![(Path::new("/disk").join(name), Ok(held))]);
+    }
+
+    #[test]
+    fn the_images_are_grouped_again_only_for_another_image_place_or_colour() {
+        let mut calculation = calculation();
+        let mut map = GpxMap::default();
+        let mut grouped = |calculation: &mut MatchGpx| {
+            assert!(map.take_in(&calculation.result()));
+            // Drawn, moved and zoomed.
+            let mut view = map.view(880.0, 288.0, 12.0).unwrap();
+            let pins = map.pins(&view);
+            view.zoom += 1.5;
+            view.pan_by(40.0, -20.0);
+            map.pins(&view);
+            let images: u32 = pins.iter().map(|pin| pin.count).sum();
+            let to_check = pins.iter().filter(|pin| pin.to_check).count();
+            (map.times_grouped, images, to_check)
+        };
+        let choose = |calculation: &mut MatchGpx, change: fn(&mut MatchChoices)| {
+            let mut choices = calculation.choices();
+            change(&mut choices);
+            calculation.set_choices(choices);
+        };
+        assert_eq!(grouped(&mut calculation), (0, 0, 0));
+        read(&mut calculation, "a", 6, ImageZone::Minutes(0));
+        read(&mut calculation, "b", 2, ImageZone::Missing);
+        for _ in 0..3 {
+            assert_eq!(grouped(&mut calculation), (1, 2, 1));
+        }
+        choose(&mut calculation, |choices| choices.write_altitude = false);
+        assert_eq!(
+            calculation.result().to_write().next().unwrap().altitude,
+            None
+        );
+        assert_eq!(grouped(&mut calculation), (1, 2, 1));
+        choose(&mut calculation, |choices| {
+            choices.longest_gap = Duration::from_secs(600);
+        });
+        assert_eq!(grouped(&mut calculation), (1, 2, 1));
+        // An image more.
+        read(&mut calculation, "c", 12, ImageZone::Minutes(0));
+        assert_eq!(grouped(&mut calculation), (2, 3, 1));
+        // Only another colour.
+        choose(&mut calculation, |choices| {
+            choices.zone = ZoneChoice::Minutes(120);
+        });
+        assert_eq!(grouped(&mut calculation), (3, 3, 0));
+        // Only another place.
+        choose(&mut calculation, |choices| {
+            choices.zone = ZoneChoice::Minutes(-120);
+        });
+        assert_eq!(grouped(&mut calculation), (4, 3, 0));
+        // Two images fewer.
+        choose(&mut calculation, |choices| choices.list = ImageList::Marked);
+        assert_eq!(grouped(&mut calculation), (5, 1, 0));
+        assert_eq!(grouped(&mut calculation), (5, 1, 0));
     }
 }

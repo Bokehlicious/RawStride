@@ -42331,6 +42331,7 @@ mod tests {
                         ..
                     } = self;
                     *time += 1.0 / 60.0;
+                    let all_shown = match_gpx_track::shows_all_of_the_track(loupe);
                     events.insert(0, egui::Event::ModifiersChanged(modifiers));
                     let mut commands = Vec::new();
                     let mut output = ctx.run_ui(
@@ -42379,6 +42380,8 @@ mod tests {
                     loupe.end_map_frame();
                     *output_commands = output.platform_output.commands;
                     output.textures_delta.clear();
+                    let all_shown = all_shown && match_gpx_track::shows_all_of_the_track(loupe);
+                    match_gpx_track::assert_pins_add_up(&output.shapes, all_shown, *height);
                     output.shapes
                 }
 
@@ -50404,9 +50407,9 @@ mod tests {
                         let gets = line("1 image gets a position.", "3 images get a position.");
                         let clock = line(
                             "1 image was taken in the hour of a clock change: check it on the \
-                             map.",
+                             map (yellow).",
                             "3 images were taken in the hour of a clock change: check them on \
-                             the map.",
+                             the map (yellow).",
                         );
                         let replaced = line(
                             "1 of them has a position that is replaced.",
@@ -51186,6 +51189,7 @@ mod tests {
                         time: Some(window.time),
                         ..Default::default()
                     };
+                    let all_shown = shows_all_of_the_track(&window.loupe);
                     let MapWindow { ctx, loupe, .. } = window;
                     let mut output = ctx.run_ui(input, |ui| {
                         loupe.follow_map_tiles(ui.ctx());
@@ -51193,6 +51197,8 @@ mod tests {
                     });
                     loupe.end_map_frame();
                     output.textures_delta.clear();
+                    let all_shown = all_shown && shows_all_of_the_track(&window.loupe);
+                    assert_pins_add_up(&output.shapes, all_shown, window.height);
                     output.shapes
                 }
 
@@ -52083,6 +52089,705 @@ mod tests {
                     window.ctx.memory_mut(|memory| memory.request_focus(gap));
                     assert_eq!(gpx_map_rect(&settled(&mut window)), None);
                     assert_eq!(focused(&window), Some(gap));
+                }
+
+                // ---------- the images on the map (T683) ----------
+
+                /// A pin on the window's map.
+                #[derive(Clone, Copy, Debug)]
+                struct Pin {
+                    /// Its number among the frame's shapes.
+                    shape: usize,
+                    at: egui::Pos2,
+                    count: u32,
+                    yellow: bool,
+                }
+
+                fn title_shape(shapes: &[egui::epaint::ClippedShape]) -> Option<usize> {
+                    shapes.iter().rposition(|shape| {
+                        matches!(&shape.shape,
+                            egui::Shape::Text(text) if text.galley.text() == TITLE)
+                    })
+                }
+
+                /// The pins of the window's map in their order, each a plain or a yellow one of
+                /// the Map view with the size and the number of its count.
+                fn image_pins(shapes: &[egui::epaint::ClippedShape]) -> Vec<Pin> {
+                    let Some(title) = title_shape(shapes) else {
+                        return Vec::new();
+                    };
+                    let map = gpx_map_rect(shapes);
+                    let mut pins = Vec::new();
+                    for (index, shape) in shapes.iter().enumerate().skip(title) {
+                        let egui::Shape::Circle(circle) = &shape.shape else {
+                            continue;
+                        };
+                        if circle.stroke.width != 2.0 {
+                            continue;
+                        }
+                        assert_eq!(circle.stroke.color, map_colours(Theme::Dark).ring);
+                        let clip = shape.clip_rect;
+                        assert!(map.expect("the map").contains_rect(clip) || !clip.is_positive());
+                        let yellow = circle.fill == egui::Color32::from_rgb(0xf0, 0xc0, 0x40);
+                        assert!(yellow || circle.fill == egui::Color32::from_gray(0xf4));
+                        let number = shapes.get(index + 1).and_then(|next| match &next.shape {
+                            egui::Shape::Text(text)
+                                if text.visual_bounding_rect().contains(circle.center) =>
+                            {
+                                text.galley.text().parse().ok()
+                            }
+                            _ => None,
+                        });
+                        let radius = match number {
+                            None => 7.0,
+                            Some(2..10) => 12.0,
+                            Some(10..100) => 15.0,
+                            _ => panic!("{number:?}"),
+                        };
+                        assert_eq!(circle.radius, if yellow { radius + 3.0 } else { radius });
+                        pins.push(Pin {
+                            shape: index,
+                            at: circle.center,
+                            count: number.unwrap_or(1),
+                            yellow,
+                        });
+                    }
+                    pins
+                }
+
+                fn images_on(pins: &[Pin]) -> usize {
+                    pins.iter().map(|pin| pin.count as usize).sum()
+                }
+
+                /// The map shows all of the track, since the user has not moved it.
+                pub(super) fn shows_all_of_the_track(loupe: &Loupe) -> bool {
+                    let dialog = loupe.match_gpx.as_ref();
+                    dialog.is_some_and(|dialog| {
+                        format!("{:?}", dialog.window.map()).contains("kept: None")
+                    })
+                }
+
+                /// For every frame that a test in this module draws: the images on the pins are as
+                /// many as the frame's line and its button say, and none without them. With only a
+                /// part of the track shown they can be fewer.
+                pub(super) fn assert_pins_add_up(
+                    shapes: &[egui::epaint::ClippedShape],
+                    all_shown: bool,
+                    height: f32,
+                ) {
+                    let Some(title) = title_shape(shapes) else {
+                        return;
+                    };
+                    let number = |before: &str, afters: [&str; 2]| {
+                        shapes[title..].iter().find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text) => {
+                                let text = text.galley.text().strip_prefix(before)?;
+                                let ends = afters.iter().find_map(|end| text.strip_suffix(end));
+                                ends?.parse::<usize>().ok()
+                            }
+                            _ => None,
+                        })
+                    };
+                    let line = number("", [" image gets a position.", " images get a position."]);
+                    let button = number("Write ", [" Image", " Images"]);
+                    // In a low window the line can be scrolled away, and then it is not drawn.
+                    let low = height < 600.0;
+                    if button.is_some() && !low {
+                        assert_eq!(line, button);
+                    }
+                    let images = images_on(&image_pins(shapes));
+                    match line.or(button) {
+                        Some(number) if all_shown => assert_eq!(images, number),
+                        Some(number) => assert!(images <= number, "{images} of {number}"),
+                        None => assert!(images == 0 || low, "{images} without the line"),
+                    }
+                }
+
+                /// The frame's pins are `expected`, each a place with its number of images and
+                /// whether it is yellow, and these are the images to be written.
+                fn assert_pins(
+                    window: &mut MapWindow,
+                    shapes: &[egui::epaint::ClippedShape],
+                    expected: &[((f64, f64), u32, bool)],
+                ) {
+                    let view = view_to(window, shapes, SOURCE_A_MAX_ZOOM);
+                    let pins = image_pins(shapes);
+                    let dialog = window.loupe.match_gpx.as_mut().unwrap();
+                    let to_write = dialog.window.places();
+                    let what = || format!("{pins:?}, to write {to_write:?}, not {expected:?}");
+                    assert_eq!(pins.len(), expected.len(), "{}", what());
+                    assert_eq!(images_on(&pins), to_write.len(), "{}", what());
+                    for &((lat, lon), count, yellow) in expected {
+                        let there: Vec<_> = to_write
+                            .iter()
+                            .filter(|(at, _)| (at.lat - lat).hypot(at.lon - lon) < 1e-9)
+                            .collect();
+                        assert_eq!(there.len(), count as usize, "{}", what());
+                        assert_eq!(there.iter().any(|image| image.1), yellow, "{}", what());
+                        let place = place_in(&view, shapes, (lat, lon));
+                        let found = pins.iter().filter(|pin| {
+                            pin.at.distance(place) < 0.05
+                                && (pin.count, pin.yellow) == (count, yellow)
+                        });
+                        assert_eq!(found.count(), 1, "{}", what());
+                    }
+                }
+
+                /// A track from 08:00 UTC: an image taken half a minute after `minute` is at
+                /// `spot(minute)`, far enough from the others for a pin of its own.
+                const ROAD: [(i64, f64, f64); 5] = [
+                    (0, 20.0, 40.0),
+                    (60, 20.2, 40.2),
+                    (120, 20.0, 40.4),
+                    (180, 20.2, 40.6),
+                    (240, 20.0, 40.8),
+                ];
+
+                fn spot(minute: u8) -> (f64, f64) {
+                    (20.1, 40.1 + 0.2 * f64::from(minute))
+                }
+
+                /// `ROAD` from 00:00 UTC on 2026-10-25, the hour that comes first as 02 in
+                /// `gpx_zone`.
+                fn autumn_road() -> GpxFile {
+                    let later = GPX_AUTUMN - 3_600 - (DAY + 8 * 3_600);
+                    file_of(&[&ROAD.map(|(seconds, lat, lon)| (seconds + later, lat, lon))])
+                }
+
+                /// Taken in `autumn_road`, in the hour of the clock change.
+                fn uncertain(minute: u8) -> TimeAndPosition {
+                    taken_on(10, 25, 2, minute, NO_ZONE)
+                }
+
+                /// Taken at the same time, with a zone of its own.
+                fn certain(minute: u8) -> TimeAndPosition {
+                    taken_on(10, 25, 0, minute, UTC)
+                }
+
+                #[test]
+                fn each_image_to_be_written_is_on_a_pin_at_its_position() {
+                    let one = [taken(8, 2, UTC)];
+                    let several = [3, 0, 1, 1, 1].map(|minute| taken(8, minute, UTC));
+                    let twelve = [taken(8, 1, UTC); 12];
+                    for (name, held, expected) in [
+                        ("gpx-pin-one", &one[..], &[(spot(2), 1, false)][..]),
+                        (
+                            "gpx-pin-several",
+                            &several,
+                            &[
+                                (spot(0), 1, false),
+                                (spot(1), 3, false),
+                                (spot(3), 1, false),
+                            ],
+                        ),
+                        ("gpx-pin-twelve", &twelve, &[(spot(1), 12, false)]),
+                    ] {
+                        let (mut window, mut reads) = open_holding(name, &[], held);
+                        use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                        let shapes = settled(&mut window);
+                        assert_pins(&mut window, &shapes, expected);
+
+                        // Over the line and under the buttons.
+                        let pins = image_pins(&shapes);
+                        let red = egui::epaint::ColorMode::Solid(TRACK_COLOUR);
+                        let line = shapes.iter().rposition(|shape| {
+                            matches!(&shape.shape,
+                                egui::Shape::Path(path) if path.stroke.color == red)
+                        });
+                        assert!(pins.iter().all(|pin| pin.shape > line.unwrap()));
+                        for button in ["+", "−", "Show All"] {
+                            let text = shapes.iter().rposition(|shape| {
+                                matches!(&shape.shape,
+                                    egui::Shape::Text(text) if text.galley.text() == button)
+                            });
+                            assert!(pins.iter().all(|pin| pin.shape < text.unwrap()));
+                        }
+                    }
+                }
+
+                #[test]
+                fn an_image_left_out_for_any_reason_has_no_pin() {
+                    let mut timeless = taken(8, 1, UTC);
+                    timeless.capture_time = None;
+                    let mut placed = taken(8, 1, UTC);
+                    placed.position = CAMERA;
+                    let mut window = MapWindow::new("gpx-pin-reasons");
+                    let mut files = window.photos(8);
+                    files.push(window.dir.join("drawing.png"));
+                    std::fs::copy(&files[0], &files[8]).unwrap();
+                    let folder = window.dir.clone();
+                    let tabs = &mut window.loupe.tabs;
+                    tabs.open_in_active(folder, files.clone(), 0).unwrap();
+                    window.loupe.active_changed(false);
+                    let mut reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[]);
+                    let held = [
+                        timeless,
+                        placed,
+                        taken(8, 1, ImageZone::Unreadable),
+                        // In the gap from 08:04 to 09:00, and outside the track.
+                        taken(8, 30, UTC),
+                        taken(20, 0, UTC),
+                    ];
+                    let held: Vec<_> = files.iter().zip(held).collect();
+                    answer_holding(&mut window, &mut worker, &held);
+                    answer(&mut window, &mut worker, &[(&files[5], Err("unreadable"))]);
+                    // The seventh is not read yet.
+                    let track = [&ROAD[..], &[(3_600, 20.0, 41.0), (3_660, 20.2, 41.2)]].concat();
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&track]));
+                    let shapes = settled(&mut window);
+                    let lines = [
+                        "1 image skipped: it is an export, or its file type is not supported.",
+                        "1 image skipped: its metadata could not be read.",
+                        "1 image already has a position.",
+                        "1 image is outside the track.",
+                        "1 image is in too long a gap in the track.",
+                        "1 image has no capture time.",
+                        "1 image has a time zone that cannot be used.",
+                    ];
+                    assert_eq!(counts(&shapes).0, lines);
+                    assert_eq!(track_lines(&shapes).len(), 2);
+                    assert_pins(&mut window, &shapes, &[]);
+                    // The last one gets a position, alone.
+                    let good = [(&files[7], taken(8, 3, UTC))];
+                    answer_holding(&mut window, &mut worker, &good);
+                    let shapes = settled(&mut window);
+                    assert_pins(&mut window, &shapes, &[(spot(3), 1, false)]);
+                }
+
+                #[test]
+                fn an_offline_and_a_missing_image_have_no_pin() {
+                    let mut window = MapWindow::new("gpx-pin-catalog");
+                    open_offline_catalog(&mut window, 40.0, false);
+                    let connected = window.paths[0].clone();
+                    let mut reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[]);
+                    let held = [(&connected, taken(8, 1, UTC))];
+                    answer_holding(&mut window, &mut worker, &held);
+                    finish(&mut window, &mut worker);
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    let shapes = settled(&mut window);
+                    let offline = "1 image skipped: its disk is not connected.";
+                    assert_eq!(counts(&shapes).0, ["1 image gets a position.", offline]);
+                    assert_pins(&mut window, &shapes, &[(spot(1), 1, false)]);
+                    window.click_text("Cancel");
+
+                    std::fs::remove_file(&connected).unwrap();
+                    let tab = window.loupe.tabs.active_mut().unwrap();
+                    tab.catalog.as_mut().unwrap().missing.insert(connected);
+                    open_on(&mut window, &mut FakeSubmit::new([]));
+                    settled(&mut window);
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    let shapes = settled(&mut window);
+                    let missing = "1 image skipped: its file was not found.";
+                    assert_eq!(counts(&shapes).0, [offline, missing]);
+                    assert_pins(&mut window, &shapes, &[]);
+                }
+
+                #[test]
+                fn the_pins_are_right_in_the_very_frame_that_changes_them() {
+                    let mut placed = taken(8, 2, UTC);
+                    placed.position = CAMERA;
+                    // The second is at 08:01 UTC in the computer's zone, the last in a gap of ten
+                    // minutes, half of it and 30 seconds after its start.
+                    let held = [
+                        taken(8, 0, UTC),
+                        taken(10, 1, NO_ZONE),
+                        placed,
+                        taken(8, 9, UTC),
+                    ];
+                    let track = [&ROAD[..], &[(840, 20.0, 41.0)]].concat();
+                    let in_gap = (20.0, 40.91);
+                    let (mut window, mut reads) = open_holding("gpx-pin-frame", &[0], &held);
+
+                    // The file's answer: the first frame with the line has the pin too.
+                    add(&mut window, &["day.gpx"]);
+                    assert!(image_pins(&settled(&mut window)).is_empty());
+                    reads.answer("day.gpx", Ok(file_of(&[&track])));
+                    let shapes = quiet_until(&mut window, &reads, "the counts", |_, shapes| {
+                        visible_menu_label(shapes, "1 image gets a position.").is_some()
+                    });
+                    assert_pins(&mut window, &shapes, &[(spot(0), 1, false)]);
+
+                    // The list.
+                    let all = text_place(&mut window, "All 4 shown");
+                    let shapes = window.frame(click_events(all));
+                    let two = [(spot(0), 1, false), (spot(1), 1, false)];
+                    assert_pins(&mut window, &shapes, &two);
+
+                    // The zone: a minute later and a minute earlier.
+                    let place = zone_place(&mut window);
+                    window.click(place);
+                    let shapes = window.frame(typed("+01:59"));
+                    let later = [(spot(0), 1, false), (spot(2), 1, false)];
+                    assert_pins(&mut window, &shapes, &later);
+                    window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::COMMAND);
+                    let shapes = window.frame(typed("+02:01"));
+                    assert_pins(&mut window, &shapes, &[(spot(0), 2, false)]);
+                    // Not understood.
+                    let shapes = window.frame(typed("x"));
+                    assert_pins(&mut window, &shapes, &[(spot(0), 1, false)]);
+                    window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::COMMAND);
+                    let shapes = window.frame(typed("+02:00"));
+                    assert_pins(&mut window, &shapes, &two);
+
+                    // The box, both ways.
+                    let keep = text_place(&mut window, KEEP);
+                    let shapes = window.frame(click_events(keep));
+                    let three = [two[0], two[1], (spot(2), 1, false)];
+                    assert_pins(&mut window, &shapes, &three);
+                    window.time += 1.0;
+                    let keep = text_place(&mut window, KEEP);
+                    let shapes = window.frame(click_events(keep));
+                    assert_pins(&mut window, &shapes, &two);
+
+                    // The gap, while it is typed.
+                    let place = gap_place(&mut window);
+                    window.click(place);
+                    window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::COMMAND);
+                    let shapes = window.frame(typed("10"));
+                    let with_gap = [two[0], two[1], (in_gap, 1, false)];
+                    assert_pins(&mut window, &shapes, &with_gap);
+                    window.key_with_modifiers(egui::Key::A, false, egui::Modifiers::COMMAND);
+                    let shapes = window.frame(typed("9"));
+                    assert_pins(&mut window, &shapes, &two);
+                }
+
+                #[test]
+                fn without_the_file_no_pin_is_left_in_the_first_frame() {
+                    let held = [taken(8, 0, UTC), taken(9, 1, UTC)];
+                    let (mut window, mut reads) = open_holding("gpx-pin-remove", &[], &held);
+                    use_track(&mut window, &mut reads, "one.gpx", file_of(&[&ROAD]));
+                    let hour_later = ROAD.map(|(time, lat, lon)| (time + 3_600, lat, lon));
+                    use_track(&mut window, &mut reads, "two.gpx", file_of(&[&hour_later]));
+                    let two = [(spot(0), 1, false), (spot(1), 1, false)];
+                    let shapes = settled(&mut window);
+                    assert_pins(&mut window, &shapes, &two);
+
+                    // One of the two: its row, its line and its pin together.
+                    let button = text_place(&mut window, "Remove");
+                    window.time += 1.0;
+                    let shapes = window.frame(click_events(button));
+                    assert!(visible_menu_label(&shapes, "one.gpx").is_some());
+                    assert_eq!(
+                        (image_pins(&shapes).len(), track_lines(&shapes).len()),
+                        (2, 2)
+                    );
+                    let shapes = window.frame(vec![]);
+                    assert!(visible_menu_label(&shapes, "one.gpx").is_none());
+                    assert_eq!(track_lines(&shapes).len(), 1);
+                    // The tracks can be ready already.
+                    assert!(image_pins(&shapes).len() < 2);
+                    wait_for_tracks(&mut window, &reads);
+                    let shapes = settled(&mut window);
+                    assert_pins(&mut window, &shapes, &two[1..]);
+
+                    // The last one, with the map.
+                    let button = text_place(&mut window, "Remove");
+                    window.time += 1.0;
+                    let shapes = window.frame(click_events(button));
+                    assert_eq!(image_pins(&shapes).len(), 1);
+                    let shapes = window.frame(vec![]);
+                    assert!(gpx_map_rect(&shapes).is_none() && image_pins(&shapes).is_empty());
+                    assert_eq!(
+                        counts(&shapes),
+                        (vec![NO_TRACK.into()], "Write Images".into())
+                    );
+                }
+
+                #[test]
+                fn the_images_read_so_far_are_there_and_none_while_calculating() {
+                    let mut window = MapWindow::new("gpx-pin-reading");
+                    let files = window.photos(3);
+                    let mut reads = Reads::of(&mut window);
+                    let mut worker = open(&mut window, &[]);
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    let shapes = settled(&mut window);
+                    let fitted = gpx_view(&mut window);
+                    assert_pins(&mut window, &shapes, &[]);
+                    let all = [2, 0, 1].map(|minute| (spot(minute), 1, false));
+                    for (index, minute) in [2, 0, 1].into_iter().enumerate() {
+                        let held = [(&files[index], taken(8, minute, UTC))];
+                        answer_holding(&mut window, &mut worker, &held);
+                        // The frame that takes the answer in.
+                        let shapes = window.frame(vec![]);
+                        assert_pins(&mut window, &shapes, &all[..=index]);
+                        let reading = format!("Reading metadata: {} of 3", index + 1);
+                        assert_eq!(visible_menu_label(&shapes, &reading).is_some(), index < 2);
+                        assert_eq!(gpx_view(&mut window), fitted);
+                    }
+                    finish(&mut window, &mut worker);
+
+                    add(&mut window, &["more.gpx"]);
+                    let shapes = settled(&mut window);
+                    assert!(visible_menu_label(&shapes, CALCULATING).is_some());
+                    assert_eq!(track_lines(&shapes).len(), 1);
+                    assert_pins(&mut window, &shapes, &[]);
+                    // The other file has no other place for them.
+                    reads.answer("more.gpx", Err(GpxError::Damaged));
+                    wait_for_tracks(&mut window, &reads);
+                    let shapes = settled(&mut window);
+                    assert_pins(&mut window, &shapes, &all);
+                }
+
+                #[test]
+                fn the_tabs_own_positions_marks_and_current_image_are_not_seen() {
+                    let mut window = MapWindow::new("gpx-pin-tab");
+                    let mut reads = Reads::of(&mut window);
+                    // Inside the track's part of the world.
+                    window.fill_positions(&[Some((20.05, 40.3)), Some((20.05, 40.7))]);
+                    window.key(egui::Key::T, false);
+                    frames_until(&mut window, "both pins", |_, shapes| {
+                        pin_centres(shapes).len() == 2
+                    });
+                    // The first is the tab's current image.
+                    let files = window.paths.clone();
+                    let mut worker = open(&mut window, &[0, 1]);
+                    let held = [taken(8, 0, UTC), taken(8, 1, UTC)];
+                    let held: Vec<_> = files.iter().zip(held).collect();
+                    answer_holding(&mut window, &mut worker, &held);
+                    finish(&mut window, &mut worker);
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    let shapes = settled(&mut window);
+                    let behind = title_shape(&shapes).unwrap();
+                    assert!(!pin_centres(&shapes[..behind]).is_empty());
+                    let two = [(spot(0), 1, false), (spot(1), 1, false)];
+                    assert_pins(&mut window, &shapes, &two);
+                }
+
+                #[test]
+                fn an_image_of_the_clock_changes_hour_makes_its_pin_yellow_until_the_zone_is_known()
+                {
+                    let held = [
+                        uncertain(0),
+                        certain(1),
+                        certain(3),
+                        uncertain(3),
+                        certain(3),
+                    ];
+                    let (mut window, mut reads) = open_holding("gpx-pin-yellow", &[], &held);
+                    use_track(&mut window, &mut reads, "day.gpx", autumn_road());
+                    let shapes = settled(&mut window);
+                    let yellow = [(spot(0), 1, true), (spot(1), 1, false), (spot(3), 3, true)];
+                    assert_pins(&mut window, &shapes, &yellow);
+                    let line = "2 images were taken in the hour of a clock change: check them on \
+                                the map (yellow).";
+                    assert_eq!(counts(&shapes).0, ["5 images get a position.", line]);
+
+                    // All on one pin, at the mean of their places.
+                    let zoomed_out = |window: &mut MapWindow, yellow: bool| {
+                        for _ in 0..4 {
+                            window.click_text("−");
+                        }
+                        let shapes = settled(window);
+                        let view = gpx_view(window);
+                        let dialog = window.loupe.match_gpx.as_mut().unwrap();
+                        let mut mean = [0.0; 2];
+                        for (position, _) in dialog.window.places() {
+                            let place = rawstride_map::to_world(position).unwrap();
+                            let [x, y] = view.to_screen(place);
+                            mean = [mean[0] + x / 5.0, mean[1] + y / 5.0];
+                        }
+                        let mean = egui::vec2(mean[0] as f32, mean[1] as f32);
+                        let mean = gpx_map_rect(&shapes).unwrap().min + mean;
+                        let pins = image_pins(&shapes);
+                        assert_eq!(pins.len(), 1, "{pins:?}");
+                        assert_eq!((pins[0].count, pins[0].yellow), (5, yellow));
+                        assert!(pins[0].at.distance(mean) < 0.05, "{pins:?} {mean:?}");
+                        window.click_text("Show All");
+                    };
+                    zoomed_out(&mut window, true);
+
+                    // The same places with the zone chosen, in the frame that brings it.
+                    let place = zone_place(&mut window);
+                    window.click(place);
+                    let shapes = window.frame(typed("+02:00"));
+                    let plain = yellow.map(|(place, count, _)| (place, count, false));
+                    assert_pins(&mut window, &shapes, &plain);
+                    assert_eq!(counts(&shapes).0, ["5 images get a position."]);
+                    zoomed_out(&mut window, false);
+                }
+
+                #[test]
+                fn a_yellow_pin_is_never_under_a_plain_one() {
+                    // About 7 points apart at the street map's closest zoom, 2 metres.
+                    let road = [
+                        (0, 20.0, 40.0),
+                        (60, 20.0, 40.000_02),
+                        (120, 20.0, 40.000_04),
+                    ];
+                    let later = GPX_AUTUMN - 3_600 - (DAY + 8 * 3_600);
+                    let road = road.map(|(seconds, lat, lon)| (seconds + later, lat, lon));
+                    for (name, held) in [
+                        ("gpx-pin-first", [uncertain(0), certain(1)]),
+                        ("gpx-pin-last", [certain(1), uncertain(0)]),
+                    ] {
+                        let (mut window, mut reads) = open_holding(name, &[], &held);
+                        use_street(&mut window);
+                        use_track(&mut window, &mut reads, "day.gpx", file_of(&[&road]));
+                        let pins = image_pins(&settled(&mut window));
+                        assert_eq!(pins.len(), 1);
+                        assert_eq!((pins[0].count, pins[0].yellow), (2, true));
+                        for _ in 0..6 {
+                            window.click_text("+");
+                        }
+                        let shapes = settled(&mut window);
+                        let view = view_to(&window, &shapes, 19.0);
+                        assert_eq!(view.zoom, 19.0);
+                        let pins = image_pins(&shapes);
+                        let [plain, yellow] = pins.as_slice() else {
+                            panic!("{pins:?}");
+                        };
+                        assert!(!plain.yellow && yellow.yellow, "{pins:?}");
+                        for (pin, lon) in [(yellow, 40.000_01), (plain, 40.000_03)] {
+                            let place = place_in(&view, &shapes, (20.0, lon));
+                            assert!(pin.at.distance(place) < 0.05, "{pins:?} {place:?}");
+                        }
+                        assert!(plain.at.distance(yellow.at) < 10.0);
+                    }
+                }
+
+                #[test]
+                fn the_images_never_move_the_view() {
+                    let mut placed = taken(8, 2, UTC);
+                    placed.position = CAMERA;
+                    let held = [taken(8, 0, UTC), placed, taken(8, 3, UTC)];
+                    for moved in [false, true] {
+                        let mut window = MapWindow::new(&format!("gpx-pin-view-{moved}"));
+                        let files = window.photos(3);
+                        let mut reads = Reads::of(&mut window);
+                        let mut worker = open(&mut window, &[0]);
+                        use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                        let shapes = settled(&mut window);
+                        if moved {
+                            let from = gpx_map_rect(&shapes).unwrap().center();
+                            drag(&mut window, from, egui::vec2(-60.0, 30.0));
+                        } else {
+                            let ends = ROAD.map(|(_, lat, lon)| (lat, lon));
+                            assert_fits(&mut window, &ends);
+                        }
+                        let view = gpx_view(&mut window);
+                        for (file, held) in files.iter().zip(held) {
+                            answer_holding(&mut window, &mut worker, &[(file, held)]);
+                            assert_eq!(gpx_view(&mut window), view);
+                        }
+                        finish(&mut window, &mut worker);
+                        let images =
+                            |window: &mut MapWindow| images_on(&image_pins(&settled(window)));
+                        assert_eq!(images(&mut window), 1);
+                        for (text, number) in [("All 3 shown", 2), (KEEP, 3), (KEEP, 2)] {
+                            window.click_text(text);
+                            assert_eq!(images(&mut window), number, "{text}");
+                            assert_eq!(gpx_view(&mut window), view, "{text}");
+                        }
+                    }
+                }
+
+                #[test]
+                fn a_pin_takes_no_click_no_drag_no_wheel_and_shows_nothing_on_hover() {
+                    let held = [taken(8, 1, UTC), taken(8, 2, UTC), taken(8, 2, UTC)];
+                    let (mut window, mut reads) = open_holding("gpx-pin-input", &[2], &held);
+                    use_track(&mut window, &mut reads, "day.gpx", file_of(&[&ROAD]));
+                    window.click_text("All 3 shown");
+                    let state = |window: &mut MapWindow| {
+                        let shapes = settled(window);
+                        let texts: Vec<_> = shapes
+                            .iter()
+                            .filter_map(|shape| match &shape.shape {
+                                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                                _ => None,
+                            })
+                            .collect();
+                        let tab = window.tab();
+                        (texts, tab.current, marked(window), focused(window))
+                    };
+                    let shapes = settled(&mut window);
+                    let pins = image_pins(&shapes);
+                    assert_eq!(pins.iter().map(|pin| pin.count).collect::<Vec<_>>(), [1, 2]);
+                    // Beside the pins and the line, for what the map itself does.
+                    let beside =
+                        gpx_map_rect(&shapes).unwrap().center_bottom() - egui::vec2(0.0, 12.0);
+                    window.click(beside);
+                    let before = state(&mut window);
+                    let view = gpx_view(&mut window);
+                    for pin in &pins {
+                        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary]
+                        {
+                            for clicks in [1, 2] {
+                                window.click_button(pin.at, egui::Modifiers::NONE, clicks, button);
+                                assert_eq!(state(&mut window), before);
+                                assert_eq!(gpx_view(&mut window), view);
+                            }
+                        }
+                        // The pointer rests on it. After a click egui shows no hover text until
+                        // the pointer has moved.
+                        for at in [beside, pin.at] {
+                            window.time += 1.0;
+                            window.frame(vec![egui::Event::PointerMoved(at)]);
+                        }
+                        for _ in 0..200 {
+                            window.frame(vec![]);
+                        }
+                        assert_eq!(state(&mut window), before);
+                        let cursor = window.ctx.output(|output| output.cursor_icon);
+                        assert_eq!(cursor, egui::CursorIcon::Default);
+                    }
+
+                    let by = egui::vec2(50.0, -30.0);
+                    drag(&mut window, pins[1].at, by);
+                    let after = image_pins(&settled(&mut window));
+                    for (after, pin) in after.iter().zip(&pins) {
+                        assert!(after.at.distance(pin.at + by) < 0.05, "{after:?} {pin:?}");
+                    }
+                    let moved = gpx_view(&mut window);
+                    assert_eq!(moved.zoom, view.zoom);
+
+                    // The pin under the pointer stays there.
+                    whole_wheel(&mut window, after[1].at, 120.0);
+                    let zoomed = gpx_view(&mut window);
+                    assert!((zoomed.zoom - moved.zoom - 1.2).abs() < 0.01, "{zoomed:?}");
+                    let pins = image_pins(&settled(&mut window));
+                    let same = |pin: &&Pin| pin.at.distance(after[1].at) < 0.1 && pin.count == 2;
+                    assert_eq!(pins.iter().filter(same).count(), 1, "{pins:?}");
+                    assert!(is_open(&window));
+                }
+
+                #[test]
+                fn a_pin_is_at_the_maps_edge_and_beside_the_line_where_its_position_is() {
+                    let held = [0, 1, 2].map(|minute| taken(8, minute, UTC));
+                    let (mut window, mut reads) = open_holding("gpx-pin-edge", &[], &held);
+                    // The images are at the last three points.
+                    let file = file_of(&[&[
+                        (0, 10.0, 170.0),
+                        (30, 10.0, 180.0),
+                        (90, 10.0, -180.0),
+                        (150, 89.0, -100.0),
+                    ]]);
+                    use_track(&mut window, &mut reads, "day.gpx", file);
+                    let shapes = settled(&mut window);
+                    let expected = [(10.0, 180.0), (10.0, -180.0), (89.0, -100.0)];
+                    assert_pins(&mut window, &shapes, &expected.map(|at| (at, 1, false)));
+                    let view = gpx_view(&mut window);
+                    let world = |x, y| {
+                        let [x, y] = view.to_screen(rawstride_map::WorldPoint { x, y });
+                        gpx_map_rect(&shapes).unwrap().min + egui::vec2(x as f32, y as f32)
+                    };
+                    let (min, max) = (world(0.0, 0.0), world(1.0, 1.0));
+                    let mut at: Vec<_> = image_pins(&shapes).iter().map(|pin| pin.at).collect();
+                    at.sort_by(|a, b| a.x.total_cmp(&b.x));
+                    assert!((at[0].x - min.x).abs() < 0.05 && (at[2].x - max.x).abs() < 0.05);
+                    assert!((at[1].y - min.y).abs() < 0.05, "{at:?} {min:?}");
+
+                    // Half way in degrees, which is not on the map's straight line.
+                    remove(&mut window, "day.gpx");
+                    settled(&mut window);
+                    let far = file_of(&[&[(0, 0.0, 0.0), (60, 80.0, 60.0)]]);
+                    use_track(&mut window, &mut reads, "far.gpx", far);
+                    let shapes = settled(&mut window);
+                    assert_pins(&mut window, &shapes, &[((40.0, 30.0), 1, false)]);
+                    let lines = track_lines(&shapes);
+                    let pin = image_pins(&shapes)[0].at;
+                    assert!(distance_to(&lines[0], pin) > 5.0);
                 }
             }
         }

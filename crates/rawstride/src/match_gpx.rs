@@ -138,6 +138,8 @@ pub struct ImageToWrite<'a> {
     pub altitude: Option<f64>,
     /// The image has a position, one that cannot be used included.
     pub replaces: bool,
+    /// The computer's zone is used in an hour that a clock change repeats or skips (L7-Q19).
+    pub in_clock_change: bool,
 }
 
 /// The numbers for the chosen list.
@@ -175,6 +177,8 @@ pub struct MatchResult<'a> {
     /// No GPX file is there, or every one is refused.
     pub without_tracks: bool,
     pub counts: &'a MatchCounts,
+    /// The GPX files as they were for this result.
+    pub files: &'a [ListedGpx],
     list: &'a [usize],
     images: &'a [Image],
 }
@@ -203,6 +207,7 @@ impl<'a> MatchResult<'a> {
                 position: found.position,
                 altitude: found.altitude,
                 replaces: image.has_position(),
+                in_clock_change: found.in_clock_change,
             })
         })
     }
@@ -446,6 +451,7 @@ impl MatchGpx {
             calculating: self.files.calculating(),
             without_tracks: self.files.without_tracks(),
             counts: &self.counts,
+            files: self.files.listed(),
             list: self.list(self.choices.list),
             images: &self.images,
         }
@@ -1196,13 +1202,22 @@ mod tests {
             ("another hour", at(12, 0, ImageZone::Missing)),
             ("placed", holds(missing, CAMERA)),
         ]);
-        assert_eq!(window.state.result().counts.in_clock_change, 0);
+        let in_change = |window: &mut Window| {
+            let result = window.state.result();
+            let images = result.to_write().filter(|image| image.in_clock_change);
+            let names: Vec<_> = images
+                .map(|i| i.path.to_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(result.counts.in_clock_change, names.len());
+            names
+        };
+        assert_eq!(in_change(&mut window), [""; 0]);
         window.use_file("a.gpx", all_day());
-        assert_eq!(window.state.result().counts.in_clock_change, 1);
+        assert_eq!(in_change(&mut window), ["in it"]);
         window.choose(|choices| choices.keep_positions = false);
-        assert_eq!(window.state.result().counts.in_clock_change, 2);
+        assert_eq!(in_change(&mut window), ["in it", "placed"]);
         window.choose(|choices| choices.zone = ZoneChoice::Minutes(120));
-        assert_eq!(window.state.result().counts.in_clock_change, 0);
+        assert_eq!(in_change(&mut window), [""; 0]);
     }
 
     #[test]

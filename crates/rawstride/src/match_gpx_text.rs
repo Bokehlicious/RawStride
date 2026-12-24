@@ -266,11 +266,13 @@ fn match_gpx_replaced_text(count: usize) -> Option<String> {
 fn match_gpx_clock_change_text(count: usize) -> Option<String> {
     match count {
         0 => None,
-        1 => {
-            Some("1 image was taken in the hour of a clock change: check it on the map.".to_owned())
-        }
+        1 => Some(
+            "1 image was taken in the hour of a clock change: check it on the map (yellow)."
+                .to_owned(),
+        ),
         _ => Some(format!(
-            "{count} images were taken in the hour of a clock change: check them on the map."
+            "{count} images were taken in the hour of a clock change: check them on the map \
+             (yellow)."
         )),
     }
 }
@@ -562,7 +564,7 @@ mod tests {
             [
                 "1 image gets a position.",
                 "1 of them has a position that is replaced.",
-                "1 image was taken in the hour of a clock change: check it on the map.",
+                "1 image was taken in the hour of a clock change: check it on the map (yellow).",
             ]
         );
         (counts.to_write, counts.replaced, counts.in_clock_change) = (7, 3, 2);
@@ -585,7 +587,8 @@ mod tests {
             [
                 "7 images get a position.",
                 "3 of them have a position that is replaced.",
-                "2 images were taken in the hour of a clock change: check them on the map.",
+                "2 images were taken in the hour of a clock change: check them on the map \
+                 (yellow).",
                 "2 images skipped: their disk is not connected.",
                 "2 images skipped: their files were not found.",
                 "2 images skipped: they are exports, or their file type is not supported.",
