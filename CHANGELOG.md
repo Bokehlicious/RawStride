@@ -72,7 +72,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   working; Tasks and the status line show how far it is, and Stop in Tasks ends it. When it is
   done, a window says how many images got a position, how many were left as they were and which ones
   failed; if you have gone to another tab, it waits until you are back. An image that could not be
-  written is listed in Tasks too.
+  written is listed in Tasks too. Mark Written Images in that window marks exactly the images that
+  got a position, so that Remove Position can take it away from them again; those that the tab does
+  not show, for example because of a filter, are not marked, and the window says how many they are.
 
 ### Changed
 

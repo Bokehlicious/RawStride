@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T689](T689-mark-written-images.md) | L7: Mark Written Images | Open |
+| [T689](T689-mark-written-images.md) | L7: Mark Written Images | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

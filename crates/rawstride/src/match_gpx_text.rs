@@ -377,6 +377,8 @@ pub fn match_gpx_not_known_text(file: &str) -> String {
 pub enum MatchGpxSummaryText {
     Title,
     Ok,
+    /// The button that marks the images that got a position (L7-Q1, T689).
+    MarkWritten,
     /// The status line when the run ends while another tab is the active one (L7-Q49).
     InItsTab,
 }
@@ -385,6 +387,7 @@ pub fn match_gpx_summary_text(text: MatchGpxSummaryText) -> &'static str {
     match text {
         MatchGpxSummaryText::Title => "Positions Written",
         MatchGpxSummaryText::Ok => "OK",
+        MatchGpxSummaryText::MarkWritten => "Mark Written Images",
         MatchGpxSummaryText::InItsTab => {
             "Positions written. The summary is shown in the tab they were written from."
         }
@@ -395,6 +398,11 @@ pub fn match_gpx_summary_text(text: MatchGpxSummaryText) -> &'static str {
 #[derive(Clone, Copy, Debug)]
 pub enum MatchGpxSummaryLine {
     GotPosition,
+    /// Of those that got one: not in the tab's shown images (L7-Q50). It follows `GotPosition`,
+    /// which "them" are.
+    NotShown,
+    /// Of those that will be marked: hidden from the map's filmstrip by a box under it (L7-Q50).
+    NotInStrip,
     KeptPosition,
     ChangedInWindow,
     NotReached,
@@ -417,6 +425,14 @@ pub fn match_gpx_summary_line(line: MatchGpxSummaryLine, count: usize) -> Option
     Some(match line {
         Line::GotPosition if one => "1 image got a position.".to_owned(),
         Line::GotPosition => format!("{count} images got a position."),
+        Line::NotShown if one => {
+            "1 of them is not shown in the tab now and will not be marked.".to_owned()
+        }
+        Line::NotShown => {
+            format!("{count} of them are not shown in the tab now and will not be marked.")
+        }
+        Line::NotInStrip if one => "1 of them is not shown in the filmstrip.".to_owned(),
+        Line::NotInStrip => format!("{count} of them are not shown in the filmstrip."),
         Line::KeptPosition if one => "1 image kept the position it had.".to_owned(),
         Line::KeptPosition => format!("{count} images kept the position they had."),
         Line::ChangedInWindow if one => {
@@ -430,7 +446,9 @@ pub fn match_gpx_summary_line(line: MatchGpxSummaryLine, count: usize) -> Option
         Line::Failed if one => "1 image failed:".to_owned(),
         Line::Failed => format!("{count} images failed:"),
         Line::MoreFailed => format!("and {count} more"),
-        Line::MayHavePosition => format!("{count} of them may have got the position."),
+        Line::MayHavePosition => {
+            format!("{count} of them may have got the position and will not be marked.")
+        }
     })
 }
 

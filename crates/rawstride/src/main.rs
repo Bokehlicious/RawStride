@@ -18338,12 +18338,9 @@ impl Loupe {
         // The remaining steps follow, after an undo too (T639 point 2); a change, not its undo,
         // becomes a step of its own (point 1).
         self.moves.undo.folder_moved(old, new);
-        // The tab is known by its folder, so the summary that waits for it follows too (T688).
-        if let Some(tab) = self.matched_summary.as_mut().and_then(|s| s.tab.as_mut())
-            && let Some(folder) = &tab.folder
-            && let Some(followed) = rawstride::followed_path(folder, old, new)
-        {
-            tab.folder = Some(followed);
+        // The summary of Match GPX Track knows its tab and images by path (T688, T689).
+        if let Some(summary) = &mut self.matched_summary {
+            summary.folder_moved(old, new);
         }
         if undo.is_none() {
             self.moves.undo.push_folder(rawstride::FolderStep {
@@ -21143,11 +21140,19 @@ impl Loupe {
         })
     }
 
-    /// How many of `images`, resolved paths, the filmstrip under the map does not hold because a
-    /// box under it hides them (ADR 0018 B-Q19, T662). 0 when no box is ticked, when that
-    /// filmstrip is not shown, and for Delete Rejected Images. When the filmstrip's paths cannot
-    /// be resolved every image counts as not shown.
+    /// `hidden_from_strip` for a delete's confirmation (ADR 0018 B-Q19, T662): 0 for Delete
+    /// Rejected Images.
     fn images_not_in_strip(&self, images: &[PathBuf]) -> usize {
+        if self.delete_rejected {
+            return 0;
+        }
+        self.hidden_from_strip(images)
+    }
+
+    /// How many of `images`, resolved paths, the filmstrip under the map does not hold because a
+    /// box under it hides them. 0 when no box is ticked and when that filmstrip is not shown. When
+    /// the filmstrip's paths cannot be resolved every image counts as not shown.
+    fn hidden_from_strip(&self, images: &[PathBuf]) -> usize {
         let Some(tab) = self.tabs.active().filter(|tab| {
             tab.mode == ViewMode::Grid
                 && tab.map.shown
@@ -21155,7 +21160,7 @@ impl Loupe {
         }) else {
             return 0;
         };
-        if !self.map_strip_shown || self.delete_rejected {
+        if !self.map_strip_shown {
             return 0;
         }
         let list = strip_list(tab);
@@ -22561,18 +22566,92 @@ impl Loupe {
             self.draw_matched_summary(ctx);
         } else if let Some(summary) = &mut self.matched_summary {
             summary.ok_button = None;
+            summary.mark_button = None;
+            summary.forget_tab();
         }
     }
 
-    /// The summary of Match GPX Track (ADR 0028 L7, T688), an `egui::Modal` as the capture-time
-    /// summary: its lines, scrolling when long, and OK, focused when the window first appears.
-    /// OK, Escape or a click outside closes it. A key pressed in its first frame does not: egui
-    /// gives Escape only to a modal that was on top in the frame before.
-    fn draw_matched_summary(&mut self, ctx: &egui::Context) {
-        let Some(summary) = &mut self.matched_summary else {
+    /// Whether the list of `tab`, the active one, is what it will be when nothing more happens
+    /// (ADR 0028 L7, T689). In a folder tab not while a star or label filter waits for ratings,
+    /// unless their read failed, since the list then stays empty, nor while a metadata filter's
+    /// values are read; in a catalog tab not while a new order or query waits for its answer,
+    /// which clears the marks.
+    fn list_known(&self, tab: &Tab) -> bool {
+        if let Some(search) = &tab.catalog {
+            return self.pending_catalog_sort(search).is_none();
+        }
+        let ratings_known = !tab.filter.is_active()
+            || self.metadata.read_error().is_some()
+            || self.ratings_read && tab.unread.is_empty();
+        ratings_known
+            && self
+                .tab_search_counts(tab)
+                .is_none_or(|counts| counts.done >= counts.total)
+    }
+
+    /// Mark Written Images (ADR 0028 L7-Q1, T689): `files`, in display order, become the marked
+    /// images, also when it is one, and the first of them the current one, seen in the contact
+    /// sheet or the map, where Remove Position acts on the marked. Nothing is written.
+    fn mark_written_images(&mut self, files: &[usize]) {
+        let Some(tab) = self.tabs.active_mut() else {
             return;
         };
+        let previous = tab.current;
+        // Not `Tab::click_group`, which marks nothing for one image.
+        tab.current = tab
+            .selection
+            .click_group(files, false, &tab.visible, previous);
+        tab.cancel_pending_current_after_move(previous);
+        if self.in_preview() {
+            self.exposure.pick_event(PickEvent::Escape);
+            self.close_compare();
+            self.scroll_request = self.switch_mode(ViewMode::Grid);
+        } else {
+            self.scroll_request = self.tabs.active().and_then(Tab::position);
+        }
+        self.clear_map_strip_follow();
+    }
+
+    /// Finds what the summary says of its tab's images and what its button marks, as the tab is
+    /// in this frame.
+    fn follow_summary_tab(&self, ctx: &egui::Context, summary: &mut MatchedSummary) {
+        let tab = summary.own_active_tab(&self.tabs);
+        let Some(tab) = tab.filter(|_| summary.any_written()) else {
+            summary.forget_tab();
+            return;
+        };
+        if !self.list_known(tab) {
+            summary.forget_tab();
+            // The button can be pressed as soon as the list is known, also without input.
+            ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
+            return;
+        }
+        let cwd = std::env::current_dir().ok();
+        summary.follow_tab(tab, cwd.as_deref());
+        let drawn = tab.mode == ViewMode::Grid && tab.map.shown && self.map_strip_shown;
+        summary.follow_strip(tab, drawn, |files| {
+            let images = files.iter().filter_map(|&index| tab.files.path(index));
+            resolve_paths(images).map_or(files.len(), |images| self.hidden_from_strip(&images))
+        });
+    }
+
+    /// The summary of Match GPX Track (ADR 0028 L7, T688), an `egui::Modal` as the capture-time
+    /// summary: its lines, scrolling when long, Mark Written Images when an image was written
+    /// (T689), and OK, focused when the window first appears. OK, Escape or a click outside closes
+    /// it, and so does Mark Written Images. A key pressed in its first frame does not: egui gives
+    /// Escape only to a modal that was on top in the frame before.
+    fn draw_matched_summary(&mut self, ctx: &egui::Context) {
+        let Some(mut summary) = self.matched_summary.take() else {
+            return;
+        };
+        self.follow_summary_tab(ctx, &mut summary);
         let first = summary.ok_button.is_none();
+        let any_written = summary.any_written();
+        let can_mark = !summary.to_mark().is_empty();
+        // Asked before it is drawn: greyed, it loses the focus there.
+        let mark_had_focus = summary
+            .mark_button
+            .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
         let lines = summary.lines();
         let screen = ctx.content_rect();
         let modal = egui::Modal::new(egui::Id::unique("match-gpx-summary")).show(ctx, |ui| {
@@ -22582,21 +22661,39 @@ impl Loupe {
             ui.add_space(PANEL_ROW_SPACING);
             summary_lines(ui, screen.height() * 0.6, lines);
             ui.add_space(PANEL_ROW_SPACING);
-            let ok = ui
-                .push_id("match-gpx-summary-ok", |ui| {
-                    ui.button(match_gpx_summary_text(MatchGpxSummaryText::Ok))
-                })
-                .inner;
-            if first {
-                ok.request_focus();
-            }
-            ok
+            ui.horizontal_wrapped(|ui| {
+                let mark = any_written.then(|| {
+                    let text = match_gpx_summary_text(MatchGpxSummaryText::MarkWritten);
+                    ui.push_id("match-gpx-summary-mark", |ui| {
+                        ui.add_enabled(can_mark, egui::Button::new(text))
+                    })
+                    .inner
+                });
+                let ok = ui
+                    .push_id("match-gpx-summary-ok", |ui| {
+                        ui.button(match_gpx_summary_text(MatchGpxSummaryText::Ok))
+                    })
+                    .inner;
+                if first || mark_had_focus && !can_mark {
+                    ok.request_focus();
+                }
+                (mark, ok)
+            })
+            .inner
         });
-        summary.ok_button = Some(modal.inner.id);
-        if modal.inner.clicked() || modal.should_close() {
-            self.matched_summary = None;
-            // A window that waited for this one.
+        let (mark, ok) = &modal.inner;
+        summary.ok_button = Some(ok.id);
+        summary.mark_button = mark.as_ref().map(|mark| mark.id);
+        let closed = ok.clicked() || modal.should_close();
+        let marked = !closed && mark.as_ref().is_some_and(egui::Response::clicked);
+        if marked {
+            self.mark_written_images(summary.to_mark());
+        }
+        if closed || marked {
+            // A window that waited for this one, and the marks.
             ctx.request_repaint();
+        } else {
+            self.matched_summary = Some(summary);
         }
     }
 
@@ -24110,10 +24207,13 @@ impl Loupe {
             // The summary of Match GPX Track takes every key in the same way (T688), once it has
             // been drawn: a key from before that belongs to what the user saw.
             if self.matched_summary_shown()
-                && let Some(ok) = self.matched_summary.as_ref().and_then(|s| s.ok_button)
+                && let Some(summary) = &self.matched_summary
+                && let Some(ok) = summary.ok_button
             {
-                let ok_focused = ctx.memory(|memory| memory.has_focus(ok));
-                if key == egui::Key::Escape || (key == egui::Key::Enter && !ok_focused) {
+                let button_focused = std::iter::once(ok)
+                    .chain(summary.mark_button)
+                    .any(|id| ctx.memory(|memory| memory.has_focus(id)));
+                if key == egui::Key::Escape || (key == egui::Key::Enter && !button_focused) {
                     self.matched_summary = None;
                 }
                 continue;
@@ -54803,7 +54903,8 @@ mod tests {
                         "2 images failed:",
                         &failures[0],
                         &failures[1],
-                        "1 of them may have got the position.",
+                        "1 of them may have got the position and will not be marked.",
+                        "Mark Written Images",
                         "OK",
                     ];
                     assert_eq!(texts[title + 1..], expected);
@@ -54815,7 +54916,7 @@ mod tests {
                                     && shown.galley.job.sections[0].format.color == error)
                         })
                     });
-                    assert_eq!(red, [false, false, true, true, true, false, false]);
+                    assert_eq!(red, [false, false, true, true, true, false, false, false]);
                     assert_eq!(window.loupe.message, None, "its tab is the active one");
                     let ok = window.loupe.matched_summary.as_ref().unwrap().ok_button;
                     assert!(ok.is_some() && focused(&window) == ok);
@@ -55630,10 +55731,743 @@ mod tests {
                         "1 image was not reached, and is unchanged.",
                         "1 image failed:",
                         "frame-2.jpg: the position may or may not have been written.",
-                        "1 of them may have got the position.",
+                        "1 of them may have got the position and will not be marked.",
                     ] {
                         assert!(shows(&shapes, text), "{text}: {:?}", shapes_text(&shapes));
                     }
+                    assert!(!shows(&shapes, MARK), "none was written");
+                }
+
+                // ---------- Mark Written Images (T689) ----------
+
+                const MARK: &str = "Mark Written Images";
+
+                fn written() -> MatchedOutcome {
+                    MatchedOutcome::Written {
+                        notices: Vec::new(),
+                    }
+                }
+
+                fn not_shown(count: usize) -> String {
+                    match count {
+                        1 => "1 of them is not shown in the tab now and will not be marked.".into(),
+                        _ => format!(
+                            "{count} of them are not shown in the tab now and will not be marked."
+                        ),
+                    }
+                }
+
+                fn not_in_strip(count: usize) -> String {
+                    match count {
+                        1 => "1 of them is not shown in the filmstrip.".into(),
+                        _ => format!("{count} of them are not shown in the filmstrip."),
+                    }
+                }
+
+                /// The run of the active tab has ended with these outcomes, and its summary is
+                /// seen.
+                fn summary_here(window: &mut MapWindow, outcomes: Vec<(PathBuf, MatchedOutcome)>) {
+                    let tab = window.loupe.tabs.active().map(MatchedTab::of);
+                    window.loupe.matched_summary = Some(MatchedSummary::new(outcomes, tab));
+                    assert_eq!(seen(window), [SUMMARY]);
+                }
+
+                fn all_written(window: &mut MapWindow, files: &[PathBuf]) {
+                    let outcomes = files.iter().map(|path| (path.clone(), written()));
+                    summary_here(window, outcomes.collect());
+                }
+
+                /// Whether the button can be pressed.
+                fn can_mark(window: &mut MapWindow) -> bool {
+                    window.frame(vec![]);
+                    let shapes = window.frame(vec![]);
+                    assert!(shows(&shapes, MARK), "{:?}", shapes_text(&shapes));
+                    let summary = window.loupe.matched_summary.as_ref().unwrap();
+                    let button = window.ctx.read_response(summary.mark_button.unwrap());
+                    button.unwrap().enabled()
+                }
+
+                /// The lines that say which of the written images are not seen.
+                fn unseen_lines(window: &mut MapWindow) -> Vec<String> {
+                    window.frame(vec![]);
+                    let mut texts = shapes_text(&window.frame(vec![]));
+                    texts.retain(|text| text.contains(" of them ") && text.contains("not shown"));
+                    texts
+                }
+
+                fn press_mark(window: &mut MapWindow) {
+                    assert!(can_mark(window));
+                    window.click_text(MARK);
+                    assert!(!kept(window));
+                }
+
+                /// Nothing can be marked and nothing is said of images not seen; a click on the
+                /// button does nothing.
+                fn assert_greyed(window: &mut MapWindow, why: &str) {
+                    let marks = marked(window);
+                    assert!(!can_mark(window), "{why}");
+                    assert_eq!(unseen_lines(window), [""; 0], "{why}");
+                    window.click_text(MARK);
+                    assert!(kept(window), "{why}");
+                    assert_eq!(marked(window), marks, "{why}");
+                }
+
+                /// The marked images' names, in display order.
+                fn marked_names(window: &MapWindow) -> Vec<String> {
+                    let files = &window.tab().files;
+                    let names = marked(window).into_iter().map(|index| {
+                        let name = files.file_name(index).unwrap();
+                        name.to_string_lossy().into_owned()
+                    });
+                    names.collect()
+                }
+
+                fn current_name(window: &MapWindow) -> String {
+                    let tab = window.tab();
+                    let name = tab.files.file_name(tab.current).unwrap();
+                    name.to_string_lossy().into_owned()
+                }
+
+                #[test]
+                fn exactly_the_written_images_are_marked_and_the_marks_from_before_are_gone() {
+                    let mut window = MapWindow::new("gpx-mark-kinds");
+                    let files = window.photos(6);
+                    let before = bytes(&files);
+                    mark_only(&mut window, &[0, 1, 5]);
+                    window.loupe.tabs.active_mut().unwrap().current = 5;
+                    let failed = MatchedOutcome::Failed {
+                        error: WriteError::Other("no answer".into()),
+                        file: FileAfterFailure::NotKnown,
+                    };
+                    let outcomes = [
+                        MatchedOutcome::LeftAsItWas,
+                        written(),
+                        MatchedOutcome::ChangedInWindow,
+                        MatchedOutcome::NotReached,
+                        written(),
+                        failed,
+                    ];
+                    let images = files.iter().cloned().zip(outcomes).collect();
+                    summary_here(&mut window, images);
+                    assert_eq!(unseen_lines(&mut window), [""; 0]);
+                    press_mark(&mut window);
+                    assert_eq!(marked(&window), [1, 4]);
+                    assert_eq!(window.tab().current, 1);
+                    assert_eq!(window.loupe.scroll_request, Some(1));
+                    assert!(!window.loupe.dialog_open());
+                    assert_eq!(seen(&mut window), [""; 0]);
+                    assert_eq!(window.loupe.metadata.pending_writes(), 0);
+                    assert!(!window.loupe.metadata.batch_running());
+                    assert_eq!(bytes(&files), before);
+                }
+
+                #[test]
+                fn one_written_image_is_marked_too() {
+                    let mut window = MapWindow::new("gpx-mark-one");
+                    let files = window.photos(3);
+                    mark_only(&mut window, &[0, 1]);
+                    let outcomes = vec![
+                        (files[0].clone(), MatchedOutcome::LeftAsItWas),
+                        (files[2].clone(), written()),
+                    ];
+                    summary_here(&mut window, outcomes);
+                    press_mark(&mut window);
+                    assert_eq!(window.tab().selection.count(), 1);
+                    assert_eq!((marked(&window), window.tab().current), (vec![2], 2));
+                }
+
+                fn only_names_with(window: &mut MapWindow, text: &str) {
+                    use rawstride::meta_filter::Condition;
+                    let row = Row::new(FilterField::FileName, Condition::Contains(text.into()));
+                    window.loupe.set_rows(vec![row.unwrap()]);
+                }
+
+                #[test]
+                fn a_filter_set_while_the_window_is_open_leaves_out_what_it_hides() {
+                    let mut window = MapWindow::new("gpx-mark-filter");
+                    let names = ["in-a.jpg", "in-b.jpg", "in-c-out-.jpg", "out-d.jpg"];
+                    let files = copies(&window, &names);
+                    open_folder_tab(&mut window, &files);
+                    window.fill_positions(&[None; 4]);
+                    all_written(&mut window, &files);
+                    assert_eq!(unseen_lines(&mut window), [""; 0]);
+                    only_names_with(&mut window, "in-");
+                    assert_eq!(unseen_lines(&mut window), [not_shown(1)]);
+                    only_names_with(&mut window, "out-");
+                    assert_eq!(unseen_lines(&mut window), [not_shown(2)]);
+                    // The line stands after the images that got a position.
+                    let texts = shapes_text(&window.frame(vec![]));
+                    let got = texts.iter().rposition(|t| t == "4 images got a position.");
+                    assert_eq!(texts[got.unwrap() + 1], not_shown(2));
+                    // None is shown: greyed, and the line says so.
+                    only_names_with(&mut window, "neither");
+                    assert!(!can_mark(&mut window));
+                    assert_eq!(unseen_lines(&mut window), [not_shown(4)]);
+                    window.click_text(MARK);
+                    assert!(kept(&window));
+                    only_names_with(&mut window, "out-");
+                    press_mark(&mut window);
+                    assert_eq!(marked_names(&window), names[2..]);
+                    assert_eq!(current_name(&window), names[2]);
+                    // Those hidden were never marked.
+                    window.loupe.set_rows(Vec::new());
+                    assert_eq!(marked_names(&window), names[2..]);
+                }
+
+                #[test]
+                fn the_right_images_are_marked_after_the_list_has_changed() {
+                    let names = |indexes: &[usize]| {
+                        let names = indexes.iter().map(|index| format!("frame-{index}.jpg"));
+                        names.collect::<Vec<_>>()
+                    };
+                    type Change = fn(&mut MapWindow, &[PathBuf]);
+                    let relist = |window: &mut MapWindow| {
+                        let (ctx, dir) = (window.ctx.clone(), window.dir.clone());
+                        let errors = window.loupe.relist_tabs(&ctx, &[dir]);
+                        assert!(errors.is_empty());
+                    };
+                    let changes: [(&str, Change, &[usize]); 4] = [
+                        (
+                            "reload",
+                            |window, _| {
+                                let ctx = window.ctx.clone();
+                                window.loupe.reload_active_tab(&ctx);
+                            },
+                            &[0, 2, 3],
+                        ),
+                        (
+                            "sort",
+                            |window, _| window.loupe.settings.shell.sort.descending = true,
+                            &[3, 2, 0],
+                        ),
+                        (
+                            "moved",
+                            |window, files| {
+                                let other = window.dir.join("other");
+                                std::fs::create_dir(&other).unwrap();
+                                std::fs::rename(&files[0], other.join("frame-0.jpg")).unwrap();
+                            },
+                            &[2, 3],
+                        ),
+                        (
+                            "deleted",
+                            |_, files| std::fs::remove_file(&files[2]).unwrap(),
+                            &[0, 3],
+                        ),
+                    ];
+                    for (what, change, left) in changes {
+                        let mut window = MapWindow::new(&format!("gpx-mark-{what}"));
+                        let files = window.photos(4);
+                        let written = [&files[0], &files[2], &files[3]].map(PathBuf::clone);
+                        all_written(&mut window, &written);
+                        change(&mut window, &files);
+                        if left.len() < 3 {
+                            relist(&mut window);
+                        }
+                        let unseen = (left.len() < 3).then(|| not_shown(1));
+                        assert_eq!(unseen_lines(&mut window), Vec::from_iter(unseen), "{what}");
+                        press_mark(&mut window);
+                        assert_eq!(marked_names(&window), names(left), "{what}");
+                        assert_eq!(current_name(&window), names(left)[0], "{what}");
+                    }
+                }
+
+                /// As `the_summary_waits_for_its_tab_when_the_folder_is_renamed`: the images have
+                /// new paths too.
+                #[cfg(windows)]
+                #[test]
+                fn the_images_are_marked_after_their_folder_is_renamed() {
+                    let mut window = MapWindow::new("gpx-mark-rename");
+                    let old = window.dir.join("Before");
+                    let files = copies(&window, &["Before/a.jpg", "Before/b.jpg"]);
+                    let tabs = &mut window.loupe.tabs;
+                    tabs.open_in_active(old.clone(), files.clone(), 0).unwrap();
+                    window.loupe.load_activated_tab();
+                    all_written(&mut window, &files);
+                    let new = window.dir.join("After");
+                    std::fs::rename(&old, &new).unwrap();
+                    let action = rawstride_metadata::FolderAction::Rename("After".into());
+                    let ctx = window.ctx.clone();
+                    let loupe = &mut window.loupe;
+                    loupe.folder_succeeded(&ctx, &old, &new, &action, None);
+                    assert_eq!(window.tab().folder, Some(new));
+                    assert_eq!(unseen_lines(&mut window), [""; 0]);
+                    press_mark(&mut window);
+                    assert_eq!(marked_names(&window), ["a.jpg", "b.jpg"]);
+                }
+
+                fn three_stars() -> Filter {
+                    Filter {
+                        stars: StarFilter::Stars(3),
+                        ..Filter::default()
+                    }
+                }
+
+                /// The ratings of the folder's images are being read, by a worker that answers
+                /// only when told.
+                fn read_ratings(window: &mut MapWindow, files: &[PathBuf]) -> FakeSubmit {
+                    let mut worker = FakeSubmit::new([Ok(7)]);
+                    let loupe = &mut window.loupe;
+                    let sent = loupe.metadata.begin_load(files.to_vec(), &mut worker);
+                    assert_eq!(sent.unwrap(), files);
+                    loupe.ratings_read = false;
+                    loupe.last_ratings_ready = false;
+                    loupe.refilter_active(None);
+                    worker
+                }
+
+                /// The images of `rated` have three stars, the others none.
+                fn answer_ratings(
+                    window: &mut MapWindow,
+                    worker: &mut FakeSubmit,
+                    rated: Result<&[&PathBuf], &str>,
+                ) {
+                    let three = rawstride_metadata::Rating {
+                        stars: Some(3),
+                        label: None,
+                    };
+                    let result = rated.map(|rated| {
+                        let rated = rated.iter().map(|path| ((*path).clone(), three.clone()));
+                        rated.collect()
+                    });
+                    worker.events.push_back(WorkerEvent::RatingsRead {
+                        id: 7,
+                        result: result.map_err(str::to_owned),
+                        orientations: Default::default(),
+                        capture_times: Default::default(),
+                        preserved_names: Default::default(),
+                    });
+                    window.loupe.metadata.poll(worker);
+                }
+
+                #[test]
+                fn while_a_filter_waits_for_the_ratings_the_button_is_greyed() {
+                    let mut window = MapWindow::new("gpx-mark-ratings");
+                    let files = window.photos(4);
+                    window.loupe.set_filter(three_stars());
+                    let mut worker = read_ratings(&mut window, &files);
+                    all_written(&mut window, &files[..3]);
+                    assert_greyed(&mut window, "the ratings are not read");
+                    let rated = [&files[0], &files[2], &files[3]];
+                    answer_ratings(&mut window, &mut worker, Ok(&rated));
+                    assert_eq!(unseen_lines(&mut window), [not_shown(1)]);
+                    press_mark(&mut window);
+                    assert_eq!(marked(&window), [0, 2]);
+                }
+
+                #[test]
+                fn after_a_read_error_the_list_is_known_and_empty() {
+                    let mut window = MapWindow::new("gpx-mark-read-error");
+                    let files = window.photos(3);
+                    window.loupe.set_filter(three_stars());
+                    let mut worker = read_ratings(&mut window, &files);
+                    all_written(&mut window, &files);
+                    assert_greyed(&mut window, "the ratings are not read");
+                    answer_ratings(&mut window, &mut worker, Err("gone"));
+                    assert_eq!(unseen_lines(&mut window), [not_shown(3)]);
+                    assert!(!can_mark(&mut window));
+                    // Without the filter the ratings say nothing.
+                    window.loupe.set_filter(Filter::default());
+                    press_mark(&mut window);
+                    assert_eq!(marked(&window), [0, 1, 2]);
+                }
+
+                #[test]
+                fn without_a_star_or_label_filter_unread_ratings_do_not_grey_the_button() {
+                    let mut window = MapWindow::new("gpx-mark-no-filter");
+                    let files = window.photos(3);
+                    let _worker = read_ratings(&mut window, &files[..2]);
+                    window.loupe.tabs.active_mut().unwrap().unread = vec![files[2].clone()];
+                    all_written(&mut window, &files);
+                    assert!(!window.loupe.ratings_read);
+                    assert_eq!(window.tab().unread.len(), 1);
+                    press_mark(&mut window);
+                    assert_eq!(marked(&window), [0, 1, 2]);
+                }
+
+                #[test]
+                fn while_a_filter_waits_for_a_new_images_rating_the_button_is_greyed() {
+                    let mut window = MapWindow::new("gpx-mark-unread");
+                    let files = window.photos(3);
+                    window.loupe.set_filter(three_stars());
+                    // The last one was found in the folder afterwards.
+                    let mut worker = read_ratings(&mut window, &files[..2]);
+                    let tab = window.loupe.tabs.active_mut().unwrap();
+                    tab.mark_unread(&files[2..]);
+                    answer_ratings(&mut window, &mut worker, Ok(&[&files[0]]));
+                    all_written(&mut window, &files);
+                    assert!(window.loupe.ratings_read);
+                    assert_eq!(window.tab().visible, [0]);
+                    assert_greyed(&mut window, "one rating is not read");
+                    let mut worker = read_ratings(&mut window, &files);
+                    answer_ratings(&mut window, &mut worker, Ok(&[&files[0], &files[2]]));
+                    assert_eq!(unseen_lines(&mut window), [not_shown(1)]);
+                    assert!(window.tab().unread.is_empty());
+                    press_mark(&mut window);
+                    assert_eq!(marked(&window), [0, 2]);
+                }
+
+                #[test]
+                fn while_a_filter_waits_for_metadata_the_button_is_greyed() {
+                    use rawstride::meta_filter::Condition;
+                    let mut window = MapWindow::new("gpx-mark-values");
+                    let files = window.photos(3);
+                    // Being read, so no read of the program's own is sent.
+                    let tab = window.loupe.tabs.active_mut().unwrap();
+                    tab.filter_values.mark_in_flight(&files);
+                    let row = Row::new(FilterField::City, Condition::Is("Paris".into()));
+                    window.loupe.set_rows(vec![row.unwrap()]);
+                    all_written(&mut window, &files);
+                    assert_greyed(&mut window, "no value is read");
+                    for (index, path) in files.iter().enumerate() {
+                        assert_greyed(&mut window, "not all values are read");
+                        let paris = (index > 0).then(|| "Paris".to_owned()).into_iter();
+                        let values = FilterValues {
+                            city: paris.collect(),
+                            ..Default::default()
+                        };
+                        let tab = window.loupe.tabs.active_mut().unwrap();
+                        tab.filter_values.record_iptc(path, Ok(&values));
+                        window.loupe.refilter_active(None);
+                    }
+                    assert_eq!(unseen_lines(&mut window), [not_shown(1)]);
+                    press_mark(&mut window);
+                    assert_eq!(marked(&window), [1, 2]);
+                }
+
+                /// The delay to the next frame that drawing the summary alone asks for.
+                fn summary_delay(window: &mut MapWindow) -> Duration {
+                    let MapWindow { ctx, loupe, .. } = window;
+                    let mut delay = Duration::ZERO;
+                    // egui asks for frames of its own until all has settled.
+                    for _ in 0..6 {
+                        let mut output =
+                            ctx.run_ui(Default::default(), |ui| loupe.draw_summaries(ui.ctx()));
+                        output.textures_delta.clear();
+                        delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                    }
+                    delay
+                }
+
+                #[test]
+                fn a_frame_is_asked_for_until_the_list_is_known() {
+                    let mut window = MapWindow::new("gpx-mark-repaint");
+                    let files = window.photos(2);
+                    window.loupe.set_filter(three_stars());
+                    let mut worker = read_ratings(&mut window, &files);
+                    all_written(&mut window, &files);
+                    assert!(summary_delay(&mut window) <= crate::WINDOW_POLL_INTERVAL);
+                    answer_ratings(&mut window, &mut worker, Ok(&[&files[0]]));
+                    assert!(can_mark(&mut window));
+                    assert!(summary_delay(&mut window) > crate::WINDOW_POLL_INTERVAL);
+                }
+
+                #[test]
+                fn in_a_catalog_tab_the_button_waits_for_the_searchs_answer() {
+                    let mut window = MapWindow::new("gpx-mark-catalog");
+                    let files = window.paths.to_vec();
+                    open_catalog_tab(&mut window, Filter::default(), &files, &[]);
+                    all_written(&mut window, &files);
+                    assert!(can_mark(&mut window));
+                    window.loupe.refresh_catalog_tab();
+                    assert_greyed(&mut window, "the search is asked again");
+                    // The second image's disk is not connected any more.
+                    answer_catalog_query(&mut window, 40.0);
+                    window.loupe.catalog_query_dirty.clear();
+                    assert_eq!(window.tab().visible.len(), 2);
+                    assert_eq!(unseen_lines(&mut window), [not_shown(1)]);
+                    let first = index_of(&window, &files[0]);
+                    let tab = window.loupe.tabs.active_mut().unwrap();
+                    tab.current = tab.visible.iter().copied().find(|&i| i != first).unwrap();
+                    // An image that was to become the current one gives way to the click.
+                    tab.catalog.as_mut().unwrap().pending_current = Some(crate::HitKey {
+                        volume_key: "disk-b".into(),
+                        folder: "photos".into(),
+                        file_name: "b.jpg".into(),
+                    });
+                    press_mark(&mut window);
+                    assert_eq!(
+                        (marked(&window), window.tab().current),
+                        (vec![first], first)
+                    );
+                    let search = window.tab().catalog.as_ref().unwrap();
+                    assert!(search.pending_current.is_none());
+                }
+
+                /// L7-Q55: the answer would clear the marks.
+                #[test]
+                fn a_catalog_answer_held_back_by_a_compare_keeps_the_button_greyed() {
+                    let mut window = MapWindow::new("gpx-mark-held");
+                    let files = window.paths.to_vec();
+                    open_catalog_tab(&mut window, Filter::default(), &files, &[]);
+                    window.loupe.switch_mode(ViewMode::Loupe);
+                    window.frame(vec![]);
+                    window.loupe.open_compare();
+                    assert!(window.loupe.compare.is_some());
+                    all_written(&mut window, &files);
+                    window.loupe.refresh_catalog_tab();
+                    answer_catalog_query(&mut window, 40.0);
+                    window.loupe.catalog_query_dirty.clear();
+                    assert_eq!(window.loupe.catalog_query_deferred.len(), 1);
+                    assert_greyed(&mut window, "the answer is held back");
+                    window.loupe.close_compare();
+                    window.loupe.poll_catalog_queries();
+                    assert!(window.loupe.catalog_query_deferred.is_empty());
+                    press_mark(&mut window);
+                    assert_eq!(marked_names(&window), ["a.jpg"]);
+                }
+
+                #[test]
+                fn with_its_tab_gone_the_summary_marks_nothing_and_says_nothing_of_the_tab() {
+                    for other_folder in [true, false] {
+                        let mut window = MapWindow::new(&format!("gpx-mark-gone-{other_folder}"));
+                        let files = window.photos(2);
+                        let home = window.loupe.tabs.active_index();
+                        // One of them is not in the tab.
+                        let mut images = files.clone();
+                        images.push(window.dir.join("elsewhere.jpg"));
+                        open_other_tab(&mut window);
+                        activate(&mut window, home);
+                        all_written(&mut window, &images);
+                        assert_eq!(unseen_lines(&mut window), [not_shown(1)]);
+                        assert!(can_mark(&mut window));
+                        let button = focus_stop(&mut window, MARK);
+                        if other_folder {
+                            // The same images, under another folder's tab.
+                            let third = window.dir.join("third");
+                            let tabs = &mut window.loupe.tabs;
+                            tabs.open_in_active(third, files.clone(), 0).unwrap();
+                        } else {
+                            window.loupe.tab_action(crate::TabAction::Close);
+                        }
+                        // Greyed, the button gives the focus to OK.
+                        window.frame(vec![]);
+                        window.frame(vec![]);
+                        let ok = window.loupe.matched_summary.as_ref().unwrap().ok_button;
+                        assert!(ok.is_some() && focused(&window) == ok && ok != Some(button));
+                        assert_greyed(&mut window, "the tab is gone");
+                        assert_seen_and_closed(&mut window, "the tab is gone");
+                        assert_eq!(marked(&window), [0; 0]);
+                    }
+                }
+
+                #[test]
+                fn from_the_preview_the_marked_images_are_seen_in_the_contact_sheet() {
+                    for compare in [false, true] {
+                        let mut window = MapWindow::new(&format!("gpx-mark-preview-{compare}"));
+                        let files = window.photos(4);
+                        window.loupe.switch_mode(ViewMode::Loupe);
+                        window.frame(vec![]);
+                        if compare {
+                            window.loupe.open_compare();
+                        }
+                        assert_eq!(window.loupe.compare.is_some(), compare);
+                        window.loupe.exposure.picking = true;
+                        all_written(&mut window, &files[2..]);
+                        assert!(window.loupe.in_preview());
+                        window.loupe.scroll_request = None;
+                        press_mark(&mut window);
+                        assert_eq!(window.tab().mode, ViewMode::Grid);
+                        assert!(window.loupe.compare.is_none());
+                        assert!(!window.loupe.exposure.picking);
+                        assert_eq!(window.loupe.scroll_request, Some(2));
+                        window.frame(vec![]);
+                        assert_eq!((marked(&window), window.tab().current), (vec![2, 3], 2));
+                    }
+                }
+
+                #[test]
+                fn images_a_box_hides_from_the_maps_filmstrip_are_counted_and_marked() {
+                    let mut window = MapWindow::new("gpx-mark-strip");
+                    let names = ["in-0", "in-1", "in-2", "in-3", "in-4", "out-5"];
+                    let names = names.map(|name| format!("{name}.jpg"));
+                    let files = copies(&window, &names.each_ref().map(String::as_str));
+                    open_folder_tab(&mut window, &files);
+                    let place = |longitude| Some((0.0, longitude));
+                    let places = [10.0, 12.0].map(place);
+                    window.fill_positions(&[
+                        places[0],
+                        places[1],
+                        None,
+                        place(100.0),
+                        place(110.0),
+                        None,
+                    ]);
+                    only_names_with(&mut window, "in-");
+                    map_with_marked(&mut window, &[4]);
+                    // In the area: 0 and 1. The last one is hidden in the tab, whatever the boxes.
+                    let mut outcomes: Vec<_> =
+                        files.iter().map(|p| (p.clone(), written())).collect();
+                    outcomes[4].1 = MatchedOutcome::LeftAsItWas;
+                    summary_here(&mut window, outcomes);
+                    let boxes = |window: &mut MapWindow, without: bool, in_area: bool| {
+                        let map = &mut window.loupe.tabs.active_mut().unwrap().map;
+                        (map.only_without, map.only_in_area) = (without, in_area);
+                        unseen_lines(window)
+                    };
+                    let hidden = |count| [not_shown(1), not_in_strip(count)];
+                    assert_eq!(boxes(&mut window, false, false), [not_shown(1)]);
+                    assert_eq!(boxes(&mut window, true, false), hidden(3));
+                    assert_eq!(boxes(&mut window, false, true), hidden(2));
+                    // The map shows another place: images 3 and 4.
+                    window.set_view(100.0, 4.0);
+                    assert_eq!(unseen_lines(&mut window), hidden(3));
+                    // Too low for the filmstrip.
+                    let height = std::mem::replace(&mut window.height, 340.0);
+                    assert_eq!(unseen_lines(&mut window), [not_shown(1)]);
+                    assert!(!window.loupe.map_strip_shown);
+                    window.height = height;
+                    assert_eq!(unseen_lines(&mut window), hidden(3));
+                    // Left by a delete of rejected images, which has its own rule.
+                    window.loupe.delete_rejected = true;
+                    assert_eq!(boxes(&mut window, false, false), [not_shown(1)]);
+                    assert_eq!(boxes(&mut window, false, true), hidden(3));
+                    window.loupe.delete_rejected = false;
+                    // The contact sheet and the preview have no such boxes.
+                    window.loupe.tabs.active_mut().unwrap().map.shown = false;
+                    assert_eq!(unseen_lines(&mut window), [not_shown(1)]);
+                    window.loupe.tabs.active_mut().unwrap().map.shown = true;
+                    window.loupe.switch_mode(ViewMode::Loupe);
+                    assert_eq!(unseen_lines(&mut window), [not_shown(1)]);
+                    window.loupe.switch_mode(ViewMode::Grid);
+                    assert_eq!(unseen_lines(&mut window), hidden(3));
+
+                    window.loupe.tabs.active_mut().unwrap().current = 4;
+                    window.frame(vec![]);
+                    assert!(window.loupe.filmstrip_followed.is_some());
+                    press_mark(&mut window);
+                    // The filmstrip goes to the current image in the next frame.
+                    assert_eq!(window.loupe.filmstrip_followed, None);
+                    assert_eq!(
+                        (marked(&window), window.tab().current),
+                        (vec![0, 1, 2, 3], 0)
+                    );
+                    let map = &window.tab().map;
+                    assert!(map.shown && map.only_in_area);
+                }
+
+                /// The images got their positions in the files beforehand: no write goes out.
+                #[test]
+                fn remove_position_then_asks_for_exactly_the_marked_images() {
+                    let mut window = MapWindow::with_journal("gpx-mark-remove");
+                    window.show_location(Collapsed);
+                    let files = window.photos(3);
+                    for path in &files {
+                        add_position(path, 59.0, 18.0, false);
+                    }
+                    let before = bytes(&files);
+                    for written in [vec![0, 2], vec![1]] {
+                        mark_only(&mut window, &[]);
+                        let mut worker = run_here(&mut window, &files);
+                        for index in 0..files.len() {
+                            let answer = match written.contains(&index) {
+                                true => position_written(),
+                                false => left_as_it_was(),
+                            };
+                            answer_write(&mut window, &mut worker, index, answer);
+                        }
+                        assert_eq!(seen(&mut window), [SUMMARY]);
+                        press_mark(&mut window);
+                        assert_eq!(marked(&window), written);
+                        frames_until(&mut window, "Remove Position", |window, _| {
+                            window.loupe.command_enabled(Command::RemovePosition)
+                        });
+                        let ctx = window.ctx.clone();
+                        window.loupe.run_command(&ctx, Command::RemovePosition);
+                        frames_until(&mut window, "its question", |window, _| {
+                            let question = window.loupe.remove_question.as_ref();
+                            question.is_some_and(|question| {
+                                matches!(question.step, crate::RemoveStep::Asking { .. })
+                            })
+                        });
+                        let expected = written.iter().map(|&index| files[index].clone());
+                        assert_eq!(removed_paths(&window), Vec::from_iter(expected));
+                        window.key(egui::Key::Escape, false);
+                        assert!(window.loupe.remove_question.is_none());
+                    }
+                    assert_eq!(bytes(&files), before);
+                }
+
+                #[test]
+                fn tab_goes_between_the_two_buttons_and_enter_presses_the_focused_one() {
+                    let mut window = MapWindow::new("gpx-mark-keys");
+                    let files = window.photos(3);
+                    let buttons = |window: &MapWindow| {
+                        let summary = window.loupe.matched_summary.as_ref().unwrap();
+                        (summary.ok_button, summary.mark_button)
+                    };
+                    for (way, marks) in [
+                        ("Enter on the button", true),
+                        ("Space on the button", true),
+                        ("Escape on the button", false),
+                        ("Enter on OK", false),
+                        ("Enter without focus", false),
+                    ] {
+                        mark_only(&mut window, &[0]);
+                        window.loupe.tabs.active_mut().unwrap().current = 0;
+                        all_written(&mut window, &files[1..]);
+                        let (ok, button) = buttons(&window);
+                        assert!(button.is_some());
+                        assert_eq!(focused(&window), ok, "{way}");
+                        for next in [button, ok, button] {
+                            window.key(egui::Key::Tab, false);
+                            window.frame(vec![]);
+                            assert_eq!(focused(&window), next, "{way}");
+                        }
+                        // Other keys do nothing there either.
+                        window.key(egui::Key::X, false);
+                        window.key(egui::Key::Delete, false);
+                        assert!(kept(&window), "{way}");
+                        match way {
+                            "Enter on OK" => {
+                                window.key(egui::Key::Tab, false);
+                                window.frame(vec![]);
+                            }
+                            "Enter without focus" => {
+                                window.ctx.memory_mut(|memory| memory.stop_text_input());
+                                assert_eq!(focused(&window), None);
+                            }
+                            _ => {}
+                        }
+                        window.key(
+                            match way {
+                                "Space on the button" => egui::Key::Space,
+                                "Escape on the button" => egui::Key::Escape,
+                                _ => egui::Key::Enter,
+                            },
+                            false,
+                        );
+                        assert!(!kept(&window), "{way}");
+                        let expected = if marks { vec![1, 2] } else { vec![0] };
+                        assert_eq!(marked(&window), expected, "{way}");
+                        assert_eq!(window.tab().current, expected[0], "{way}");
+                    }
+                    // Greyed, it is not reached with Tab.
+                    let elsewhere = [window.dir.join("elsewhere.jpg")];
+                    all_written(&mut window, &elsewhere);
+                    assert!(!can_mark(&mut window));
+                    let (ok, _) = buttons(&window);
+                    window.key(egui::Key::Tab, false);
+                    window.frame(vec![]);
+                    assert_eq!(focused(&window), ok);
+                }
+
+                #[test]
+                fn hidden_and_shown_again_the_summary_has_the_focus_on_ok() {
+                    let mut window = MapWindow::new("gpx-mark-hidden");
+                    let files = window.photos(2);
+                    all_written(&mut window, &files);
+                    focus_stop(&mut window, MARK);
+                    window.loupe.settings_window = Some(window.loupe.settings.clone());
+                    assert_eq!(seen(&mut window), [""; 0]);
+                    let summary = window.loupe.matched_summary.as_ref().unwrap();
+                    assert_eq!((summary.ok_button, summary.mark_button), (None, None));
+                    window.loupe.settings_window = None;
+                    assert_eq!(seen(&mut window), [SUMMARY]);
+                    let ok = window.loupe.matched_summary.as_ref().unwrap().ok_button;
+                    assert_eq!(focused(&window), ok);
+                    press_mark(&mut window);
+                    assert_eq!(marked(&window), [0, 1]);
                 }
             }
         }

@@ -406,7 +406,7 @@ pub use tab_files::{
     CatalogEntry, CatalogFolder, CatalogIdentity, FileList, TabFiles, TooManyFiles,
 };
 pub use tabs::{
-    FolderTabsDeleted, FolderTabsMoved, LibraryMode, SortFollow, Tab, Tabs, ViewMode,
+    FolderTabsDeleted, FolderTabsMoved, LibraryMode, SortFollow, Tab, TabChange, Tabs, ViewMode,
     inside_lexically, same_absolute_folder, same_folder, same_folder_lexically,
 };
 pub use tasks::{
