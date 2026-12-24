@@ -774,11 +774,16 @@ L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, 
 | L7-Q46 | What is shown after Stop | No numbers, since the images not reached would count: "Stopping…" in Tasks and "Writing positions: stopping…" in the status line |
 | L7-Q47 | Where it is said that the write could not start | In the window, above its buttons, since it can cover the status line; the window stays with its GPX files |
 | L7-Q48 | Positions and IPTC values, which are not read for any tab while the positions are written, so that another folder's images are not on the map until then | Accepted as a known limit, as for Set Position for Marked |
+| L7-Q49 | The summary when another tab is the active one | The status line says that the positions are written, and the window is shown when the user goes back to the tab. If the tab is closed, the window is shown at once, with Mark Written Images greyed. The cost: the summary is seen a little later |
+| L7-Q50 | Written images that are not seen (L7-Q13) | Those not shown in the tab, by a filter or since they were moved or deleted, are not marked: "{n} of them are not shown in the tab now and will not be marked." Those that only a box under the map hides from its filmstrip are marked, and a line of its own says how many |
+| L7-Q51 | Failed images that may have got the position all the same | Not marked; a line says how many. The cost: the user checks them |
+| L7-Q52 | The window when all went well | It is shown then too, since Mark Written Images is only there. The cost: one more click on OK, and once closed the button cannot be had back |
+| L7-Q53 | The summary in two tasks | Yes: first the window with the numbers, then Mark Written Images. Still one hand check |
 
 L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's, L7-Q23–L7-Q26 from T680's, L7-Q27–L7-Q29 from T681's, L7-Q30 from the owner's question about the map (owner,
 2026-12-23), L7-Q31–L7-Q35 from T682's cold read, L7-Q36 from T683's review and L7-Q37–L7-Q39
 from T684's cold read (owner, 2026-12-24). L7-Q40–L7-Q45 come from T686's cold read and
-L7-Q46–L7-Q48 from T687's (owner, 2026-12-24).
+L7-Q46–L7-Q48 from T687's and L7-Q49–L7-Q53 from T688's (owner, 2026-12-24).
 
 L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
 for images on both sides of a clock change is not needed with L7-Q5 as changed.

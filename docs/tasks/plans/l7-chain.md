@@ -1,6 +1,6 @@
 # ADR 0028 L7: the chain
 
-The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q48 §4.17;
+The Match GPX Track window and its writing (ADR 0028 §2.4, the walkthrough §4.15, L7-Q1–L7-Q53 §4.17;
 the owner, 2026-12-23). Written by the reviewer, 2026-12-23, the last task's lines first.
 
 **The two parts approved by the owner, 2026-12-23** (L7-Q2, L7-Q3): L7a writes nothing, L7b writes; one
@@ -182,7 +182,7 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - Chain review, 4b: the window closes only when the batch has started; refused, it stays with its files.
    - Altitude is written when the box is ticked and the track has one; an altitude that belonged to a
      replaced position is never kept (L5-Q7).
-5. **Afterwards** (T688; L7-Q1). A summary with written, failed and not reached, and Mark Written Images.
+5. **Afterwards** (L7-Q1). A summary with written, failed and not reached, and Mark Written Images.
    - Exactly the images written are marked, never one that was left as it was, since Remove Position
      acts on the marked ones.
    - It is right also when the tab has been changed, filtered or reloaded meanwhile.
@@ -191,5 +191,13 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      contact sheet and the map, and only when the current one is among them. Greyed when the tab is gone.
    - Images hidden by a filter are not marked; the text says how many (L7-Q13).
    - Chain review: the summary waits for other open dialogs.
+   - **5 in two (L7-Q53).** **5a** (T688): the window with the numbers, and when it is shown. **5b**, from T688's first draft and its cold read:
+     - *The button* marks exactly the images whose outcome is `Written` and that are in the tab's `visible` when it is clicked; the marks there were go. One image alone is marked too: `Tab::click_group` clears the
+       marking for one. The first in display order becomes current, the list scrolls to it, the preview closes, and the window closes. `cancel_pending_current_after_move` as for other clicks.
+     - *Greyed* when the tab is gone, nothing was written, none of the written images is shown, or the tab's list is not known yet: a folder tab with a star or label filter shows nothing until its ratings are read
+       (`star_label_list`), and a catalog tab whose query is unanswered can lose its marks when the answer comes. Nothing is said of images not shown before that either. Decide then whether `catalog_answer_held` names the window.
+     - *Found* in one pass over the tab, by resolved path and `same_path_key`: `TabFiles::position` for each is quadratic, and `positions_in` compares exact paths. Offline ones are left out. Worked out again only when `Tab::change_value` changes.
+     - *The lines* of L7-Q50; the filmstrip's number as `images_not_in_strip`. That failed ones which may have the position are not marked (L7-Q51).
+     - Remove Position is then enabled and asks for exactly those; for one image only when its Location is read.
 
 Then the owner's hand check of both parts, after the walkthrough (§4.15).
