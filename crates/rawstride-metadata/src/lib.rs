@@ -122,8 +122,12 @@ pub enum WriteError {
     /// The running ExifTool is older than [`MIN_EXIFTOOL_VERSION`] or its version could not be
     /// read, so the worker refuses the write (D9; [`EXIFTOOL_TOO_OLD`] is its text; T118).
     ExifToolTooOld,
-    /// Anything else (ExifTool could not start or crashed, I/O); holds the error text.
+    /// Anything else (ExifTool could not start or crashed, I/O); holds the error text. The file
+    /// is unchanged.
     Other(String),
+    /// The write stopped in the middle and gave no answer of its own, so nobody knows whether the
+    /// file was changed (ADR 0028 L7-Q10); holds what is known of why.
+    Lost(String),
     /// The safe write (ADR 0007 §9) failed at `stage`; `original` says where the original is
     /// now, `reason` why the step failed (T91).
     NotSafe {
@@ -187,6 +191,7 @@ impl fmt::Display for WriteError {
             WriteError::NoJournal => f.write_str(NO_JOURNAL),
             WriteError::ExifToolTooOld => f.write_str(EXIFTOOL_TOO_OLD),
             WriteError::Other(m) => write!(f, "{m}"),
+            WriteError::Lost(m) => write!(f, "{m}; the file may have been changed"),
             WriteError::CaptureTimeChanged => EditError::CaptureTimeChanged.fmt(f),
             WriteError::NotSafe {
                 stage,
@@ -468,6 +473,14 @@ mod write_error_tests {
         );
         assert_eq!(crate::NO_JOURNAL, "the write journal could not be opened");
         assert_eq!(crate::EXIFTOOL_TOO_OLD, "ExifTool is older than 13.64");
+    }
+
+    #[test]
+    fn a_lost_write_says_that_the_file_may_have_been_changed() {
+        assert_eq!(
+            WriteError::Lost("the write stopped unexpectedly: a panic".into()).to_string(),
+            "the write stopped unexpectedly: a panic; the file may have been changed"
+        );
     }
 }
 

@@ -4211,6 +4211,8 @@ pub enum WriteReason {
     WorkerStopped,
     /// The image no longer has the capture time its position was matched by (ADR 0028 L7-Q37).
     CaptureTimeChanged,
+    /// The write stopped in the middle, and nobody knows whether the file was changed.
+    Lost,
 }
 
 /// The text of a write reason, each a whole sentence part from one template.
@@ -4236,6 +4238,9 @@ pub fn write_reason_text(reason: &WriteReason) -> String {
         WriteReason::WorkerStopped => "metadata writing has stopped".to_string(),
         WriteReason::CaptureTimeChanged => {
             "its capture time has changed since it was matched".to_string()
+        }
+        WriteReason::Lost => {
+            "the write stopped unexpectedly; the file may have been changed".to_string()
         }
     }
 }
@@ -6073,6 +6078,10 @@ mod tests {
             (
                 WriteReason::CaptureTimeChanged,
                 "its capture time has changed since it was matched",
+            ),
+            (
+                WriteReason::Lost,
+                "the write stopped unexpectedly; the file may have been changed",
             ),
         ];
         for (reason, expected) in reasons {

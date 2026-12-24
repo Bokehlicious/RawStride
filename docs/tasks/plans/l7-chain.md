@@ -149,6 +149,10 @@ at the given date, so it cannot suggest the zone of L7-Q5.
    - T685's cold read, 4b: `refuse_writes` before the start, as every other start in `main.rs`; refused, the window stays with its
      files. `catalog_rating_known` takes `is_pending` for a waiting rating: ask the ratings only. The text at exit for a write whose
      outcome is not known.
+   - T685's build, 4b: a metadata window with unsaved edits keeps the read its edits were made against (`read_arrived` in
+     `main.rs`). If the run writes that image meanwhile, a later save of Location Created puts the old position back there
+     (`keep_location_position`); the one in XMP, which is used first, stays. Other writes under an open form look the same. Decide
+     in 4b, or note it as a known limit.
    - T685's cold read, 5: a line for the images left out because their position was changed in the metadata window.
    - Chain review, 4a: one answer per image: written, left as it was, failed or not reached. A write that
      changed nothing is not "written"; today's batch counts it so.

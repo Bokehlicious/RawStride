@@ -1265,15 +1265,14 @@ impl WriteHeader {
     }
 
     /// The write's event from the pool's answer (T266): a too old ExifTool is
-    /// [`WriteError::ExifToolTooOld`], a failed start and a lost job [`WriteError::Other`] with
-    /// their text, as with the worker's own process.
+    /// [`WriteError::ExifToolTooOld`], a failed start [`WriteError::Other`] with its text, as with
+    /// the worker's own process. A lost job is [`WriteError::Lost`]: it may have changed the file.
     fn answered(self, answer: JobAnswer<Event>) -> Event {
         match answer {
             JobAnswer::Done(event) => event,
             JobAnswer::TooOld(_) => self.failed(WriteError::ExifToolTooOld),
-            JobAnswer::StartFailed(text) | JobAnswer::Lost(text) => {
-                self.failed(WriteError::Other(text))
-            }
+            JobAnswer::StartFailed(text) => self.failed(WriteError::Other(text)),
+            JobAnswer::Lost(text) => self.failed(WriteError::Lost(text)),
             // The worker never discards; said all the same rather than lost.
             JobAnswer::Discarded => {
                 self.failed(WriteError::Other("the write was not started".into()))
@@ -5060,6 +5059,59 @@ mod tests {
             assert!(!raw.exists() && !dop.exists());
             assert_eq!(check.released_for_move(), vec![raw]);
             assert!(check.released().is_empty());
+        }
+    }
+
+    /// Only a lost job may have changed its file; the others were never started.
+    #[test]
+    fn a_lost_job_is_told_from_one_that_never_started() {
+        let path = PathBuf::from("a.jpg");
+        let headers = [
+            WriteHeader::Rating {
+                id: 1,
+                path: path.clone(),
+                rating: Rating {
+                    stars: Some(1),
+                    label: None,
+                },
+            },
+            WriteHeader::Orientation {
+                id: 1,
+                path: path.clone(),
+                orientation: 6,
+            },
+            WriteHeader::CaptureTime {
+                id: 1,
+                path: path.clone(),
+                change: CaptureTimeChange {
+                    expected: "2026:07:15 12:00:00".into(),
+                    shift_seconds: 0,
+                    zone_minutes: None,
+                },
+            },
+            WriteHeader::Edits { id: 1, path },
+        ];
+        let text = || "the text".to_string();
+        for header in headers {
+            let error = |answer| match header.clone().answered(answer) {
+                Event::RatingWritten { result, .. } => result.err(),
+                Event::OrientationWritten { result, .. } => result.err(),
+                Event::CaptureTimeWritten { result, .. } => result.err(),
+                Event::EditsWritten { result, .. } => result.err(),
+                other => panic!("expected a write's answer, got {other:?}"),
+            };
+            assert_eq!(
+                error(JobAnswer::Lost(text())),
+                Some(WriteError::Lost(text()))
+            );
+            assert_eq!(
+                error(JobAnswer::StartFailed(text())),
+                Some(WriteError::Other(text()))
+            );
+            assert!(matches!(
+                error(JobAnswer::Discarded),
+                Some(WriteError::Other(_))
+            ));
         }
     }
 

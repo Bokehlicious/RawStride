@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T685](T685-the-gpx-run-with-stop.md) | L7: the run that writes the matched positions, with Stop | Open |
+| [T685](T685-the-gpx-run-with-stop.md) | L7: the run that writes the matched positions, with Stop | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

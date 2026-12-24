@@ -12,6 +12,7 @@ use std::time::Duration;
 use rawstride_map::{
     CaptureTime, GpxTime, LatLon, MatchOptions, MatchedPosition, NoPosition, TrackMatcher,
 };
+use rawstride_metadata::edit::{Edit, PositionEdit};
 use rawstride_metadata::{
     ImagePosition, ImageTime, ImageZone, TimeAndPosition, TimeAndPositionRead,
 };
@@ -140,6 +141,37 @@ pub struct ImageToWrite<'a> {
     pub replaces: bool,
     /// The computer's zone is used in an hour that a clock change repeats or skips (L7-Q19).
     pub in_clock_change: bool,
+    /// The capture time the window read, which the image must still have when it is written
+    /// (L7-Q37).
+    pub capture_time: ImageTime,
+    /// The box: an image that has a position when it is written is left as it is (L7-Q7).
+    pub keep_existing: bool,
+}
+
+impl ImageToWrite<'_> {
+    /// The image's write: its absolute path and the edit. Degrees with six decimals, as Set
+    /// Position for Marked writes them, and metres with one.
+    pub fn write(&self) -> (PathBuf, Edit) {
+        let edit = Edit::MatchedPosition {
+            position: PositionEdit {
+                latitude: decimal_text(self.position.lat, 6),
+                longitude: decimal_text(self.position.lon, 6),
+                altitude: self.altitude.map(|metres| decimal_text(metres, 1)),
+            },
+            capture_time: self.capture_time,
+            keep_existing: self.keep_existing,
+        };
+        (self.absolute.to_path_buf(), edit)
+    }
+}
+
+/// `value` with `decimals` decimals, without a minus sign when that rounds to zero.
+fn decimal_text(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    match text.strip_prefix('-') {
+        Some(zero) if zero.bytes().all(|digit| matches!(digit, b'0' | b'.')) => zero.to_owned(),
+        _ => text,
+    }
 }
 
 /// The numbers for the chosen list.
@@ -198,8 +230,9 @@ impl<'a> MatchResult<'a> {
     /// In the list's order.
     pub fn to_write(&self) -> impl Iterator<Item = ImageToWrite<'a>> + use<'a> {
         let images = self.images;
+        let keep_existing = self.choices.keep_positions;
         let listed = self.list.iter().filter_map(|&index| images.get(index));
-        listed.filter_map(|image| {
+        listed.filter_map(move |image| {
             let found = image.outcome.ok()?;
             Some(ImageToWrite {
                 path: &image.path,
@@ -208,6 +241,8 @@ impl<'a> MatchResult<'a> {
                 altitude: found.altitude,
                 replaces: image.has_position(),
                 in_clock_change: found.in_clock_change,
+                capture_time: found.capture_time,
+                keep_existing,
             })
         })
     }
@@ -235,6 +270,8 @@ struct Found {
     position: LatLon,
     altitude: Option<f64>,
     in_clock_change: bool,
+    /// As the image has it, with its own zone or none.
+    capture_time: ImageTime,
 }
 
 impl Image {
@@ -249,12 +286,13 @@ impl Image {
             if held.capture_time.is_some_and(|time| time.zone == ImageZone::Missing))
     }
 
-    /// The time to match, always with a zone, and whether a clock change makes the zone uncertain.
+    /// The time to match, always with a zone, then the image's own time as it was read, and
+    /// whether a clock change makes the zone uncertain.
     fn time_to_match(
         &self,
         choices: &MatchChoices,
         read_ended: bool,
-    ) -> Result<(CaptureTime, bool), NotWritten> {
+    ) -> Result<(CaptureTime, ImageTime, bool), NotWritten> {
         match self.status {
             ImageStatus::Writable => {}
             ImageStatus::NotConnected => return Err(NotWritten::NotConnected),
@@ -272,7 +310,8 @@ impl Image {
         if choices.keep_positions && self.has_position() {
             return Err(NotWritten::HasPosition);
         }
-        let time = held.capture_time.ok_or(NotWritten::NoCaptureTime)?;
+        let own_time = held.capture_time.ok_or(NotWritten::NoCaptureTime)?;
+        let time = own_time;
         let (zone, in_clock_change) = match (time.zone, choices.zone) {
             (ImageZone::Minutes(own), _) => (own, false),
             (ImageZone::Missing, ZoneChoice::Minutes(chosen)) => (chosen, false),
@@ -293,7 +332,7 @@ impl Image {
             nanos: time.nanosecond,
             zone_minutes: Some(zone),
         };
-        Ok((time, in_clock_change))
+        Ok((time, own_time, in_clock_change))
     }
 }
 
@@ -548,10 +587,10 @@ fn match_images(
             continue;
         };
         match image.time_to_match(&basis.choices, basis.read_ended) {
-            Ok((time, in_clock_change)) => {
+            Ok((time, own_time, in_clock_change)) => {
                 image.outcome = Err(NotWritten::NoTrack);
                 times.push(Some(time));
-                matched.push((index, in_clock_change));
+                matched.push((index, own_time, in_clock_change));
             }
             Err(reason) => image.outcome = Err(reason),
         }
@@ -569,7 +608,7 @@ fn match_images(
         .unwrap_or(&no_tracks)
         .match_images(&times, &options)
         .unwrap_or_default();
-    for ((index, in_clock_change), result) in matched.into_iter().zip(results) {
+    for ((index, capture_time, in_clock_change), result) in matched.into_iter().zip(results) {
         let Some(image) = images.get_mut(index) else {
             continue;
         };
@@ -580,6 +619,7 @@ fn match_images(
                     basis.choices.write_altitude && altitude.abs() <= MAX_ALTITUDE
                 }),
                 in_clock_change,
+                capture_time,
             }),
             Err(NoPosition::NoCaptureTime) => Err(NotWritten::NoCaptureTime),
             Err(NoPosition::ImpossibleZone) => Err(NotWritten::ImpossibleZone),
@@ -1244,6 +1284,91 @@ mod tests {
         window.choose(|choices| choices.write_altitude = false);
         assert_eq!(altitudes(&mut window), [None; 4]);
         assert!(!window.state.result().choices.write_altitude);
+    }
+
+    #[test]
+    fn the_write_has_the_time_that_was_read_and_what_the_box_says() {
+        let own = ImageTime {
+            nanosecond: 250_000_000,
+            ..clock(6, 0, ImageZone::Minutes(120))
+        };
+        let without_zone = clock(8, 0, ImageZone::Missing);
+        let mut window = Window::holding(&[
+            ("own zone", holds(Some(own), ImagePosition::Missing)),
+            ("no zone", holds(Some(without_zone), ImagePosition::Missing)),
+        ]);
+        window.use_file("a.gpx", all_day());
+        for (keep, altitude) in [(true, true), (false, false)] {
+            window.choose(|choices| {
+                choices.keep_positions = keep;
+                choices.write_altitude = altitude;
+            });
+            let result = window.state.result();
+            let writes: Vec<_> = result.to_write().map(|image| image.write()).collect();
+            // The computer's zone (+02:00) decides where the second is, but is not in its write.
+            let expected = [
+                ("own zone", "4.000069", own),
+                ("no zone", "6.000000", without_zone),
+            ];
+            let expected = expected.map(|(name, latitude, capture_time)| {
+                let edit = Edit::MatchedPosition {
+                    position: PositionEdit {
+                        latitude: latitude.into(),
+                        longitude: "18.000000".into(),
+                        altitude: altitude.then(|| "10.0".into()),
+                    },
+                    capture_time,
+                    keep_existing: keep,
+                };
+                (absolute(name), edit)
+            });
+            assert_eq!(writes, expected);
+        }
+    }
+
+    #[test]
+    fn a_written_number_has_its_decimals_and_no_minus_sign_on_zero() {
+        for (value, decimals, expected) in [
+            (59.123_456_7, 6, "59.123457"),
+            (-18.5, 6, "-18.500000"),
+            (-0.000_000_1, 6, "0.000000"),
+            (-0.0, 6, "0.000000"),
+            (-0.000_000_6, 6, "-0.000001"),
+            (-180.0, 6, "-180.000000"),
+            (-0.04, 1, "0.0"),
+            (-0.06, 1, "-0.1"),
+            (-10.0, 1, "-10.0"),
+            (123.45, 1, "123.5"),
+        ] {
+            assert_eq!(decimal_text(value, decimals), expected, "{value}");
+        }
+        let path = Path::new("a.jpg");
+        let image = ImageToWrite {
+            path,
+            absolute: path,
+            position: LatLon {
+                lat: -0.000_000_1,
+                lon: -0.000_000_1,
+            },
+            altitude: Some(-0.04),
+            replaces: false,
+            in_clock_change: false,
+            capture_time: clock(12, 0, UTC),
+            keep_existing: true,
+        };
+        let position = |image: ImageToWrite<'_>| match image.write().1 {
+            Edit::MatchedPosition { position, .. } => position,
+            other => panic!("{other:?}"),
+        };
+        let mut expected = PositionEdit {
+            latitude: "0.000000".into(),
+            longitude: "0.000000".into(),
+            altitude: Some("0.0".into()),
+        };
+        assert_eq!(position(image), expected);
+        expected.altitude = None;
+        let altitude = None;
+        assert_eq!(position(ImageToWrite { altitude, ..image }), expected);
     }
 
     #[test]

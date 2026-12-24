@@ -288,6 +288,9 @@ pub fn capture_error_text(name: &str, error: &WriteError) -> String {
         WriteError::Other(_) => {
             format!("{name}: not changed, the file's metadata could not be changed")
         }
+        WriteError::Lost(_) => {
+            format!("{name}: the write stopped unexpectedly; the file may have been changed")
+        }
         WriteError::NotSafe { original, .. } => match original {
             OriginalState::Intact => format!(
                 "{name}: not changed, the metadata could not be written safely; the file is unchanged"
@@ -741,6 +744,14 @@ mod tests {
                 assert!(!text.contains(&payload));
             }
         }
+    }
+
+    #[test]
+    fn a_lost_write_never_says_that_the_file_is_unchanged() {
+        assert_eq!(
+            capture_error_text("a.jpg", &WriteError::Lost("ExifTool".into())),
+            "a.jpg: the write stopped unexpectedly; the file may have been changed"
+        );
     }
 
     #[test]

@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 use rawstride::{
     CaptureTime, EditorText, OrientationStore, OrientationWriter, Preserved, RatingKey,
     RatingRefused, RatingStore, RatingWriter, UNSUPPORTED_TEXT, WriteReason, capture_error_text,
-    capture_report_text, editor_text, notice_text, path_resolution_error_text, status_text,
-    write_reason_text,
+    capture_report_text, editor_text, notice_text, path_resolution_error_text, same_path_key,
+    status_text, write_reason_text,
 };
 use rawstride_metadata::FilterValues;
-use rawstride_metadata::edit::Edit;
+use rawstride_metadata::edit::{Edit, EditReport};
 use rawstride_metadata::read::MetadataRead;
-use rawstride_metadata::safe_write::OriginalState;
+use rawstride_metadata::safe_write::{OriginalState, WriteReport};
 use rawstride_metadata::template_file::TemplateFile;
 use rawstride_metadata::write_plan::WriteNotice;
 use rawstride_metadata::{
@@ -476,6 +476,144 @@ impl CaptureBatch {
     }
 }
 
+/// Where a failed write of a matched position left the image's file (ADR 0028 L7-Q10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileAfterFailure {
+    /// Certainly unchanged.
+    Unchanged,
+    /// Written, but the final check failed; the earlier version is kept as a backup.
+    Replaced,
+    /// The original is under its backup's name, which the error holds.
+    AtBackup,
+    /// Sent, but no answer of its own came: the file may have been changed.
+    NotKnown,
+}
+
+impl From<&WriteError> for FileAfterFailure {
+    fn from(error: &WriteError) -> Self {
+        match error {
+            WriteError::NotSafe { original, .. } => match original {
+                OriginalState::Intact => Self::Unchanged,
+                OriginalState::AtBackup(_) => Self::AtBackup,
+                OriginalState::Replaced => Self::Replaced,
+            },
+            WriteError::Lost(_) => Self::NotKnown,
+            WriteError::ReadOnly
+            | WriteError::Locked
+            | WriteError::NotWritten(_)
+            | WriteError::NoJournal
+            | WriteError::ExifToolTooOld
+            | WriteError::CaptureTimeChanged
+            | WriteError::Other(_) => Self::Unchanged,
+        }
+    }
+}
+
+/// The answer for one image of a run that writes matched positions (ADR 0028 L7).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MatchedOutcome {
+    Written {
+        notices: Vec<WriteNotice>,
+    },
+    /// The write changed nothing (`WriteReport::Unchanged`).
+    LeftAsItWas,
+    /// Not sent: its position was changed in the metadata window before its turn.
+    ChangedInWindow,
+    Failed {
+        error: WriteError,
+        file: FileAfterFailure,
+    },
+    /// Not sent: the run was stopped before its turn.
+    NotReached,
+}
+
+impl MatchedOutcome {
+    fn of(result: Result<EditReport, WriteError>) -> Self {
+        match result {
+            Ok(EditReport { report, notices }) => match report {
+                WriteReport::Written { .. } => Self::Written { notices },
+                WriteReport::Unchanged => Self::LeftAsItWas,
+            },
+            Err(error) => Self::Failed {
+                file: FileAfterFailure::from(&error),
+                error,
+            },
+        }
+    }
+}
+
+/// Every image of a run that has ended, once and in the order given.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct MatchedRunDone {
+    pub outcomes: Vec<(PathBuf, MatchedOutcome)>,
+}
+
+/// How far the run that writes matched positions has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MatchedProgress {
+    /// The images that have their outcome, those left out or not reached among them.
+    pub answered: usize,
+    pub total: usize,
+    /// Stop was asked for; the writes already sent are still waited for.
+    pub stopping: bool,
+}
+
+struct MatchedRow {
+    path: PathBuf,
+    edit: Edit,
+    outcome: Option<MatchedOutcome>,
+}
+
+/// The run that writes the positions matched to a track (ADR 0028 L7), in a slot of its own beside
+/// the capture batch: in the editor's batch slot `save_edits` would drop the metadata window's
+/// save.
+struct MatchedRun {
+    /// In the order given, whatever order the answers come in.
+    rows: Vec<MatchedRow>,
+    /// The row of each path, by `same_path_key`.
+    by_key: HashMap<Vec<String>, usize>,
+    /// The first row whose turn has not come; no row from here on has been sent.
+    next_to_send: usize,
+    in_flight: HashMap<RequestId, usize>,
+    /// The rows that have an outcome.
+    answered: usize,
+    stopping: bool,
+}
+
+impl MatchedRun {
+    /// The only place an outcome is given, so that each image gets one.
+    fn answer(&mut self, index: usize, outcome: MatchedOutcome) {
+        if let Some(row) = self.rows.get_mut(index)
+            && row.outcome.is_none()
+        {
+            row.outcome = Some(outcome);
+            self.answered += 1;
+        }
+    }
+
+    /// Gives `outcome` to every row not sent, and sends no more.
+    fn end_unsent(&mut self, outcome: impl Fn() -> MatchedOutcome) {
+        for index in self.next_to_send..self.rows.len() {
+            self.answer(index, outcome());
+        }
+        self.next_to_send = self.rows.len();
+    }
+
+    fn unanswered(&self) -> impl Iterator<Item = &PathBuf> {
+        self.rows
+            .iter()
+            .filter(|row| row.outcome.is_none())
+            .map(|row| &row.path)
+    }
+
+    fn is_pending(&self, path: &Path) -> bool {
+        self.by_key
+            .get(&same_path_key(path))
+            .and_then(|&index| self.rows.get(index))
+            .is_some_and(|row| row.outcome.is_none())
+    }
+}
+
 /// The editor's write and the read after it (T105). One write at a time: the window is read-only
 /// while it runs.
 #[derive(Default)]
@@ -570,6 +708,9 @@ pub(crate) struct MetadataCache {
     capture_batch: Option<CaptureBatch>,
     capture_batch_done: Option<CaptureBatchDone>,
     capture_answers: Vec<CaptureAnswer>,
+    matched_run: Option<MatchedRun>,
+    /// The last matched run, until it is taken; no other starts before that.
+    matched_run_done: Option<MatchedRunDone>,
     pending_capture_rereads: VecDeque<PathBuf>,
     capture_rereads: HashMap<RequestId, PathBuf>,
     /// Which store's write failed last, so `failure_text` names the right kind (T237).
@@ -649,7 +790,8 @@ pub(crate) enum WrittenValue {
     Rating(Rating),
     Turn(u16),
     /// A successful write of the position batch's own edits (ADR 0028 L5-Q9, T593), not a
-    /// rating's or a turn's write of the same file.
+    /// rating's or a turn's write of the same file. Also a position that a matched run wrote
+    /// (L7), never one it left as it was.
     Position,
 }
 
@@ -1137,6 +1279,7 @@ impl MetadataCache {
         self.send_batch(worker);
         self.send_capture_rereads(worker);
         self.send_capture_batch(worker);
+        self.send_matched_run(worker);
         self.send_editor_reload(worker);
         self.send_window_read(worker);
         // The ratings before the rotations: a rating and a turn of the same frame are sent in
@@ -1420,6 +1563,7 @@ impl MetadataCache {
                     }
                     self.finish_batch();
                     self.stop_capture_batch(&message);
+                    self.fail_matched_run(&message);
                     let rereads = std::mem::take(&mut self.capture_rereads);
                     let waiting = std::mem::take(&mut self.pending_capture_rereads);
                     for path in rereads.into_values().chain(waiting) {
@@ -1593,6 +1737,11 @@ impl MetadataCache {
         }
         if let Some(batch) = &self.capture_batch {
             for path in batch.pending_counts.keys() {
+                visit(path);
+            }
+        }
+        if let Some(run) = &self.matched_run {
+            for path in run.unanswered() {
                 visit(path);
             }
         }
@@ -1835,7 +1984,9 @@ impl MetadataCache {
     }
 
     /// Sends the editor's edits of `path` (absolute) to the worker (T105). An error is the text
-    /// the window shows: the write could not be sent. Nothing is sent while a write runs.
+    /// the window shows: the write could not be sent. Nothing is sent while a write runs. A save
+    /// that is sent and changes the image's position takes the image out of the matched run, if
+    /// that has not sent it yet (ADR 0028 L7).
     pub fn save_edits(
         &mut self,
         path: &Path,
@@ -1845,9 +1996,15 @@ impl MetadataCache {
         if self.editor.writing.is_some() || self.editor.batch.is_some() {
             return Ok(());
         }
+        let changes_position = edits
+            .iter()
+            .any(|edit| matches!(edit, Edit::Position { .. }));
         match worker.write_edits(path.to_path_buf(), edits) {
             Ok(id) => {
                 self.editor.writing = Some((id, path.to_path_buf()));
+                if changes_position {
+                    self.position_changed_in_window(path);
+                }
                 Ok(())
             }
             Err(error) => Err(save_failed_text(path, submit_error(error))),
@@ -1957,9 +2114,154 @@ impl MetadataCache {
         self.send_batch(worker);
     }
 
-    /// Whether an editor, template or capture-time batch runs.
+    /// Whether an editor, template or capture-time batch or a matched run runs.
     pub fn batch_running(&self) -> bool {
-        self.editor.batch.is_some() || self.capture_batch.is_some()
+        self.editor.batch.is_some() || self.capture_batch.is_some() || self.matched_run.is_some()
+    }
+
+    /// Starts the run that writes the positions matched to a track (ADR 0028 L7): each of `images`
+    /// (absolute path, `Edit::MatchedPosition`) its own `write_edits`, in the order given, sent
+    /// here and from `poll` as `start_capture_batch` sends its rows. One failure stops nothing
+    /// else, and the editor's single write can run alongside. False, and nothing sent, for no
+    /// images, for a path given twice, while the last run has not been taken, and while the
+    /// editor's write or any batch runs.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn start_matched_run(
+        &mut self,
+        images: Vec<(PathBuf, Edit)>,
+        worker: &mut impl MetadataSubmit,
+    ) -> bool {
+        if images.is_empty()
+            || self.matched_run_done.is_some()
+            || self.editor.writing.is_some()
+            || self.batch_running()
+        {
+            return false;
+        }
+        let mut by_key = HashMap::with_capacity(images.len());
+        for (index, (path, _)) in images.iter().enumerate() {
+            if by_key.insert(same_path_key(path), index).is_some() {
+                return false;
+            }
+        }
+        self.matched_run = Some(MatchedRun {
+            rows: images
+                .into_iter()
+                .map(|(path, edit)| MatchedRow {
+                    path,
+                    edit,
+                    outcome: None,
+                })
+                .collect(),
+            by_key,
+            next_to_send: 0,
+            in_flight: HashMap::new(),
+            answered: 0,
+            stopping: false,
+        });
+        self.send_matched_run(worker);
+        true
+    }
+
+    /// Stop: the images of the matched run not sent yet are not reached, and the run ends when
+    /// those sent have answered. Does nothing without a run or when it is stopped already.
+    pub fn stop_matched_run(&mut self) {
+        if let Some(run) = self.matched_run.as_mut() {
+            run.stopping = true;
+            run.end_unsent(|| MatchedOutcome::NotReached);
+        }
+        self.finish_matched_run();
+    }
+
+    /// `None` while no matched run runs.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn matched_run_progress(&self) -> Option<MatchedProgress> {
+        self.matched_run.as_ref().map(|run| MatchedProgress {
+            answered: run.answered,
+            total: run.rows.len(),
+            stopping: run.stopping,
+        })
+    }
+
+    /// The matched run once every image has its outcome, taken once.
+    pub fn take_matched_run_done(&mut self) -> Option<MatchedRunDone> {
+        self.matched_run_done.take()
+    }
+
+    fn send_matched_run(&mut self, worker: &mut impl MetadataSubmit) {
+        let rereads = self.capture_rereads.len();
+        let Some(run) = self.matched_run.as_mut() else {
+            return;
+        };
+        while run.in_flight.len() + rereads < CAPTURE_IN_FLIGHT_LIMIT
+            && let Some(row) = run.rows.get(run.next_to_send)
+        {
+            let index = run.next_to_send;
+            // One with an outcome was left out (`position_changed_in_window`).
+            if row.outcome.is_none() {
+                match worker.write_edits(row.path.clone(), vec![row.edit.clone()]) {
+                    Ok(id) => {
+                        run.in_flight.insert(id, index);
+                    }
+                    Err(SubmitError::QueueFull) => break,
+                    Err(error) => {
+                        let error = WriteError::Other(submit_error(error));
+                        run.answer(index, MatchedOutcome::of(Err(error)));
+                    }
+                }
+            }
+            run.next_to_send += 1;
+        }
+        self.finish_matched_run();
+    }
+
+    /// The metadata window's save has been sent and changes the position of `path`: the matched
+    /// run leaves the image out, unless it has sent it already.
+    fn position_changed_in_window(&mut self, path: &Path) {
+        if let Some(run) = self.matched_run.as_mut()
+            && let Some(&index) = run.by_key.get(&same_path_key(path))
+            && index >= run.next_to_send
+        {
+            run.answer(index, MatchedOutcome::ChangedInWindow);
+        }
+        self.finish_matched_run();
+    }
+
+    /// The worker has stopped: no answer comes for the writes sent, so nobody knows whether they
+    /// changed their files; the others were never sent.
+    fn fail_matched_run(&mut self, message: &str) {
+        if let Some(run) = self.matched_run.as_mut() {
+            let failed = |file| MatchedOutcome::Failed {
+                error: WriteError::Other(message.to_owned()),
+                file,
+            };
+            for index in std::mem::take(&mut run.in_flight).into_values() {
+                run.answer(index, failed(FileAfterFailure::NotKnown));
+            }
+            run.end_unsent(|| failed(FileAfterFailure::Unchanged));
+        }
+        self.finish_matched_run();
+    }
+
+    fn finish_matched_run(&mut self) {
+        let done = |run: &mut MatchedRun| run.answered == run.rows.len();
+        if let Some(run) = self.matched_run.take_if(done) {
+            self.matched_run_done = Some(MatchedRunDone {
+                outcomes: run
+                    .rows
+                    .into_iter()
+                    .filter_map(|row| row.outcome.map(|outcome| (row.path, outcome)))
+                    .collect(),
+            });
+        }
+    }
+
+    /// The worker's answer to the matched run's write of the row `index`.
+    fn matched_answered(&mut self, index: usize, result: Result<EditReport, WriteError>) {
+        if let Some(run) = self.matched_run.as_mut() {
+            run.answer(index, MatchedOutcome::of(result));
+        }
+        self.finish_matched_run();
     }
 
     /// Sends these absolute paths and fixed capture-time changes in the given order, as the
@@ -2437,8 +2739,8 @@ impl MetadataCache {
         self.prune(|path| !deleted(path));
     }
 
-    /// Whether a rating, rotation or capture-time write for `path` (absolute) is queued or
-    /// unanswered, or a turn waits for its embedded value. Moves and deletes wait for it.
+    /// Whether a rating, rotation, capture-time or matched-position write for `path` (absolute) is
+    /// queued or unanswered, or a turn waits for its embedded value. Moves and deletes wait for it.
     pub(crate) fn is_pending(&self, path: &Path) -> bool {
         self.ratings.is_pending(path)
             || self.orientations.is_pending(path)
@@ -2447,13 +2749,17 @@ impl MetadataCache {
                 .capture_batch
                 .as_ref()
                 .is_some_and(|batch| batch.pending_counts.contains_key(path))
+            || self
+                .matched_run
+                .as_ref()
+                .is_some_and(|run| run.is_pending(path))
     }
 
     /// Whether a rating, rotation or metadata write of `path` (absolute) is waiting in the queue
     /// or running (ADR 0019 §2.4, T201, T237): a rating or rotation write or a turn waiting for
-    /// its embedded value or a capture-time write (`is_pending`), the editor's write in flight, or a
-    /// write of the running batch ("Apply to All Marked" or a template file, T302) not yet sent
-    /// or not yet answered. "Open in {name}" waits for it.
+    /// its embedded value or a capture-time or matched-position write (`is_pending`), the editor's
+    /// write in flight, or a write of the running batch ("Apply to All Marked" or a template file,
+    /// T302) not yet sent or not yet answered. "Open in {name}" waits for it.
     pub(crate) fn write_pending(&self, path: &Path) -> bool {
         self.is_pending(path)
             || self
@@ -2780,12 +3086,27 @@ impl MetadataCache {
                     batch.kind == BatchKind::Position
                         && batch.in_flight.iter().any(|(sent, _)| *sent == id)
                 });
+                // A matched run's own write, also told by the id. One that changed nothing
+                // succeeded but has written no position.
+                let matched = self
+                    .matched_run
+                    .as_mut()
+                    .and_then(|run| run.in_flight.remove(&id));
+                let position_written = match &result {
+                    Ok(answer) if matched.is_some() => {
+                        matches!(answer.report, WriteReport::Written { .. })
+                    }
+                    Ok(_) => position_batch,
+                    Err(_) => false,
+                };
                 self.written.push(WriteAnswer {
                     path: path.clone(),
                     succeeded: result.is_ok(),
-                    value: (position_batch && result.is_ok()).then_some(WrittenValue::Position),
+                    value: position_written.then_some(WrittenValue::Position),
                 });
-                if self
+                if let Some(index) = matched {
+                    self.matched_answered(index, result);
+                } else if self
                     .editor
                     .batch
                     .as_ref()
@@ -2857,6 +3178,9 @@ pub(crate) struct UnsavedRatings {
     pub failed: Vec<String>,
     /// File names of writes still pending when the wait ended.
     pub pending: Vec<String>,
+    /// How many images a stopped matched run never reached (ADR 0028 L7-Q12); their files are as
+    /// they were. Not yet part of `is_empty` and `lines`.
+    pub not_reached: usize,
 }
 
 impl UnsavedRatings {
@@ -2868,6 +3192,22 @@ impl UnsavedRatings {
     pub fn lines(&self) -> Vec<String> {
         self.failed.iter().chain(&self.pending).cloned().collect()
     }
+
+    /// Adds an image of a matched run; without an outcome its write is still unanswered.
+    fn add_matched(&mut self, path: &Path, outcome: Option<&MatchedOutcome>) {
+        match outcome {
+            None => self.pending.push(file_name(path)),
+            Some(MatchedOutcome::Failed { error, .. }) => self
+                .failed
+                .push(save_failed_text(path, write_error_text(error.clone()))),
+            Some(MatchedOutcome::NotReached) => self.not_reached += 1,
+            Some(
+                MatchedOutcome::Written { .. }
+                | MatchedOutcome::LeftAsItWas
+                | MatchedOutcome::ChangedInWindow,
+            ) => {}
+        }
+    }
 }
 
 /// Keeps sending and confirming rating and rotation writes and sending queued rows of editor,
@@ -2877,6 +3217,7 @@ impl UnsavedRatings {
 /// tested without real time. The turns that wait for their embedded value are not waited for
 /// (the reader's answers come through `main.rs`) but are listed as pending. The read of the Match
 /// GPX Track window is stopped first, since the writes can lie behind it in the worker's queue.
+/// So is a matched run (ADR 0028 L7-Q12): only its writes already sent are waited for.
 pub(crate) fn finish_pending_writes(
     cache: &mut MetadataCache,
     worker: &mut impl MetadataSubmit,
@@ -2884,6 +3225,7 @@ pub(crate) fn finish_pending_writes(
     mut sleep: impl FnMut(Duration),
 ) -> UnsavedRatings {
     cache.stop_times_read();
+    cache.stop_matched_run();
     let mut unsaved = UnsavedRatings::default();
     let waiting = |cache: &MetadataCache| {
         cache.pending_writes() > 0 || cache.editor_saving() || cache.batch_running()
@@ -2953,6 +3295,16 @@ pub(crate) fn finish_pending_writes(
             }
         }
     }
+    if let Some(done) = cache.take_matched_run_done() {
+        for (path, outcome) in &done.outcomes {
+            unsaved.add_matched(path, Some(outcome));
+        }
+    }
+    if let Some(run) = &cache.matched_run {
+        for row in &run.rows {
+            unsaved.add_matched(&row.path, row.outcome.as_ref());
+        }
+    }
     unsaved
 }
 
@@ -2983,6 +3335,7 @@ fn write_error_text(error: WriteError) -> String {
         // could not be read (ADR 0007 §11, D9, T101).
         WriteError::ExifToolTooOld => WriteReason::ExifToolTooOld,
         WriteError::CaptureTimeChanged => WriteReason::CaptureTimeChanged,
+        WriteError::Lost(_) => WriteReason::Lost,
         WriteError::Other(text) => return text,
         WriteError::NotSafe { original, .. } => match original {
             OriginalState::Intact => WriteReason::NotSafeIntact,
@@ -3112,8 +3465,8 @@ pub(crate) mod tests {
         capture_writes: Vec<(RequestId, PathBuf, CaptureTimeChange)>,
         /// When set, editor, template and capture-time writes share this limit of accepted writes.
         edits_capacity: Option<usize>,
-        /// When set, editor, template and capture-time writes and rating writes share this limit
-        /// of accepted writes (T392).
+        /// When set, editor, template and capture-time writes and rating and rotation writes share
+        /// this limit of accepted writes (T392).
         shared_capacity: Option<usize>,
         /// When true, editor, template and capture-time writes answer `Stopped`.
         edits_stopped: bool,
@@ -3877,7 +4230,8 @@ pub(crate) mod tests {
             let accepted = self.edits_writes.len()
                 + self.template_writes.len()
                 + self.capture_writes.len()
-                + self.write_attempts.len();
+                + self.write_attempts.len()
+                + self.orientation_writes.len();
             self.shared_capacity
                 .is_some_and(|capacity| accepted >= capacity)
         }
@@ -3915,6 +4269,9 @@ pub(crate) mod tests {
             path: PathBuf,
             orientation: u16,
         ) -> Result<RequestId, SubmitError> {
+            if self.shared_full() {
+                return Err(SubmitError::QueueFull);
+            }
             self.operations.push("write_orientation");
             self.orientation_writes.push((path.clone(), orientation));
             let id = self.next_write_id;
@@ -5047,6 +5404,14 @@ pub(crate) mod tests {
         assert_eq!(
             write_error_text(WriteError::CaptureTimeChanged),
             "its capture time has changed since it was matched"
+        );
+    }
+
+    #[test]
+    fn a_lost_write_never_says_that_the_file_is_unchanged() {
+        assert_eq!(
+            write_error_text(WriteError::Lost("a panic".into())),
+            "the write stopped unexpectedly; the file may have been changed"
         );
     }
 
@@ -10020,5 +10385,739 @@ pub(crate) mod tests {
         );
         assert_eq!(in_order.3, [(500, a)]);
         assert!(in_order.4);
+    }
+
+    // --- The run that writes matched positions (ADR 0028 L7, T685) ---
+
+    fn matched_edit(latitude: usize) -> Edit {
+        Edit::MatchedPosition {
+            position: rawstride_metadata::edit::PositionEdit {
+                latitude: format!("{latitude}.000000"),
+                longitude: "18.000000".to_owned(),
+                altitude: None,
+            },
+            capture_time: rawstride_metadata::ImageTime {
+                year: 2026,
+                month: 7,
+                day: 15,
+                hour: 12,
+                minute: 0,
+                second: 0,
+                nanosecond: 0,
+                zone: rawstride_metadata::ImageZone::Missing,
+            },
+            keep_existing: true,
+        }
+    }
+
+    /// `count` images of a run, each with an edit of its own.
+    fn matched_images(count: usize) -> Vec<(PathBuf, Edit)> {
+        (0..count)
+            .map(|index| {
+                let path = image_path(&format!("rawstride-matched-{index}.jpg"));
+                (path, matched_edit(index))
+            })
+            .collect()
+    }
+
+    fn started_run(count: usize, worker: &mut FakeSubmit) -> (MetadataCache, Vec<PathBuf>) {
+        let images = matched_images(count);
+        let paths = images.iter().map(|(path, _)| path.clone()).collect();
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_matched_run(images, worker));
+        (cache, paths)
+    }
+
+    fn position_written(notices: Vec<WriteNotice>) -> Result<EditReport, WriteError> {
+        Ok(EditReport {
+            report: WriteReport::Written {
+                target: image_path("rawstride-matched-target.xmp"),
+            },
+            notices,
+        })
+    }
+
+    fn written_outcome() -> MatchedOutcome {
+        MatchedOutcome::Written {
+            notices: Vec::new(),
+        }
+    }
+
+    fn failed_outcome(error: WriteError, file: FileAfterFailure) -> MatchedOutcome {
+        MatchedOutcome::Failed { error, file }
+    }
+
+    /// Queues the answer to the `index`th `write_edits` call.
+    fn queue_edits_answer(
+        worker: &mut FakeSubmit,
+        index: usize,
+        result: Result<EditReport, WriteError>,
+    ) {
+        let (id, path, _) = &worker.edits_writes[index];
+        let event = edits_written(*id, path, result);
+        worker.events.push_back(event);
+    }
+
+    fn sent_edits_paths(worker: &FakeSubmit) -> Vec<PathBuf> {
+        let writes = worker.edits_writes.iter();
+        writes.map(|(_, path, _)| path.clone()).collect()
+    }
+
+    /// The outcomes of the run that has ended, which must have each of `paths` once, in order.
+    fn taken_outcomes(cache: &mut MetadataCache, paths: &[PathBuf]) -> Vec<MatchedOutcome> {
+        assert!(!cache.batch_running());
+        assert_eq!(cache.matched_run_progress(), None);
+        let Some(done) = cache.take_matched_run_done() else {
+            panic!("the run has ended");
+        };
+        assert_eq!(cache.take_matched_run_done(), None, "taken once");
+        let (found, outcomes): (Vec<_>, Vec<_>) = done.outcomes.into_iter().unzip();
+        assert_eq!(found, paths);
+        outcomes
+    }
+
+    /// The same file for Windows, spelled another way.
+    fn other_spelling(path: &Path) -> PathBuf {
+        let other = PathBuf::from(path.to_string_lossy().to_uppercase());
+        assert_ne!(other, path);
+        other
+    }
+
+    fn for_each_pending(cache: &MetadataCache) -> Vec<PathBuf> {
+        let mut pending = Vec::new();
+        cache.for_each_pending_write(|path| pending.push(path.to_path_buf()));
+        pending
+    }
+
+    #[test]
+    fn a_matched_run_gives_each_image_its_own_answer_whatever_order_they_come_in() {
+        let images = matched_images(12);
+        let notices = vec![WriteNotice::DigestNotWritten];
+        let result = |index: usize| match index % 3 {
+            0 => position_written(notices.clone()),
+            1 => Ok(report(Vec::new())),
+            _ => Err(WriteError::NotWritten(format!("failure {index}"))),
+        };
+        let mut worker = FakeSubmit::new([]);
+        let (mut cache, paths) = started_run(12, &mut worker);
+        assert_eq!(sent_edits_paths(&worker), paths[..6]);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.edits_writes.len(), 6, "six unanswered at most");
+
+        let mut answered = Vec::new();
+        for index in [4, 0, 5] {
+            queue_edits_answer(&mut worker, index, result(index));
+            answered.push(index);
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(sent_edits_paths(&worker), paths[..9]);
+        while answered.len() < 12 {
+            assert_eq!(
+                cache.matched_run_progress(),
+                Some(MatchedProgress {
+                    answered: answered.len(),
+                    total: 12,
+                    stopping: false,
+                })
+            );
+            assert_eq!(cache.take_matched_run_done(), None);
+            let sent = worker.edits_writes.len();
+            assert_eq!(sent, (answered.len() + 6).min(12));
+            let newest = (0..sent).rev().find(|index| !answered.contains(index));
+            let Some(index) = newest else {
+                panic!("a sent image is unanswered");
+            };
+            queue_edits_answer(&mut worker, index, result(index));
+            answered.push(index);
+            assert!(cache.poll(&mut worker).is_empty());
+        }
+
+        let sent: Vec<_> = worker
+            .edits_writes
+            .iter()
+            .map(|(_, path, edits)| (path.clone(), edits.clone()))
+            .collect();
+        let expected: Vec<_> = images
+            .into_iter()
+            .map(|(path, edit)| (path, vec![edit]))
+            .collect();
+        assert_eq!(sent, expected);
+        let written = cache.take_written();
+        assert_eq!(written.len(), 12);
+        for (answer, index) in written.iter().zip(answered) {
+            assert_eq!(answer.path, paths[index]);
+            assert_eq!(answer.succeeded, index % 3 != 2);
+            let position = (index % 3 == 0).then_some(WrittenValue::Position);
+            assert_eq!(answer.value, position, "{index}");
+        }
+        for (index, outcome) in taken_outcomes(&mut cache, &paths).into_iter().enumerate() {
+            let expected = match index % 3 {
+                0 => MatchedOutcome::Written {
+                    notices: notices.clone(),
+                },
+                1 => MatchedOutcome::LeftAsItWas,
+                _ => failed_outcome(
+                    WriteError::NotWritten(format!("failure {index}")),
+                    FileAfterFailure::Unchanged,
+                ),
+            };
+            assert_eq!(outcome, expected, "{index}");
+        }
+    }
+
+    #[test]
+    fn no_matched_run_starts_without_images_with_one_twice_or_beside_another_write() {
+        let (a, b, _) = batch_images();
+        let run = || vec![(a.clone(), matched_edit(1)), (b.clone(), matched_edit(2))];
+        let mut worker = FakeSubmit::new([]);
+        let mut cache = MetadataCache::default();
+        assert!(!cache.start_matched_run(Vec::new(), &mut worker));
+        for twice in [a.clone(), other_spelling(&a)] {
+            let mut images = run();
+            images.push((twice, matched_edit(3)));
+            assert!(!cache.start_matched_run(images, &mut worker));
+        }
+        assert!(!cache.batch_running());
+        assert!(!cache.is_pending(&a));
+        assert!(worker.edits_writes.is_empty());
+
+        type Start = fn(&mut MetadataCache, &Path, &mut FakeSubmit) -> bool;
+        let others: [(&str, Start); 5] = [
+            ("the editor's write", |cache, path, worker| {
+                cache.save_edits(path, title_edits(), worker).is_ok()
+            }),
+            ("apply to all marked", |cache, path, worker| {
+                cache.start_batch(path, title_edits(), Vec::new(), worker)
+            }),
+            ("a template batch", |cache, path, worker| {
+                cache.start_template_batch(vec![path.to_owned()], headline_template(), worker)
+            }),
+            ("a position batch", |cache, path, worker| {
+                cache.start_position_batch(vec![(path.to_owned(), position_edits("30"))], worker)
+            }),
+            ("a capture-time batch", |cache, path, worker| {
+                cache.start_capture_batch(vec![(path.to_owned(), capture_change())], worker)
+            }),
+        ];
+        for (name, start) in others {
+            let mut worker = FakeSubmit::new([]);
+            let mut cache = MetadataCache::default();
+            assert!(start(&mut cache, &a, &mut worker), "{name}");
+            let sent = worker.edits_writes.len();
+            assert!(!cache.start_matched_run(run(), &mut worker), "{name}");
+            assert_eq!(worker.edits_writes.len(), sent, "{name}");
+            assert_eq!(cache.matched_run_progress(), None, "{name}");
+        }
+
+        // No batch, nor another run, starts beside it, and the position batch never shows it.
+        let mut worker = FakeSubmit::new([]);
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_matched_run(run(), &mut worker));
+        assert!(cache.batch_running());
+        for (name, start) in &others[1..] {
+            assert!(!start(&mut cache, &a, &mut worker), "{name}");
+        }
+        assert!(!cache.start_matched_run(matched_images(1), &mut worker));
+        assert_eq!(sent_edits_paths(&worker), [a.clone(), b.clone()]);
+        assert!(!cache.position_batch_running());
+        assert_eq!(cache.batch_progress(), None);
+        for index in [0, 1] {
+            queue_edits_answer(&mut worker, index, position_written(Vec::new()));
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!cache.batch_running());
+        assert_eq!(cache.take_position_batch_done(), None);
+        assert_eq!(cache.take_template_batch_done(), None);
+        assert!(cache.take_editor_events().is_empty());
+
+        // The done run is taken before another starts.
+        assert!(!cache.start_matched_run(matched_images(1), &mut worker));
+        assert_eq!(worker.edits_writes.len(), 2);
+        assert_eq!(
+            taken_outcomes(&mut cache, &[a.clone(), b.clone()]),
+            [written_outcome(), written_outcome()]
+        );
+        assert!(cache.start_matched_run(run(), &mut worker));
+        assert_eq!(worker.edits_writes.len(), 4);
+    }
+
+    #[test]
+    fn a_full_queue_holds_the_rest_of_a_matched_run_until_a_later_poll() {
+        let mut worker = FakeSubmit::new([]);
+        worker.edits_capacity = Some(2);
+        let (mut cache, paths) = started_run(4, &mut worker);
+        assert_eq!(sent_edits_paths(&worker), paths[..2]);
+        queue_edits_answer(&mut worker, 0, Err(WriteError::Locked));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.edits_writes.len(), 2);
+        assert!(cache.is_pending(&paths[2]), "waits, has not failed");
+        worker.edits_capacity = None;
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(sent_edits_paths(&worker), paths);
+    }
+
+    #[test]
+    fn sent_capture_rereads_count_against_a_matched_runs_limit() {
+        let mut worker = FakeSubmit::new([Ok(7), Ok(8)]);
+        let mut cache = MetadataCache::default();
+        let reread = image_path("rawstride-matched-reread.jpg");
+        cache.pending_capture_rereads = [reread.clone(), reread.clone(), reread.clone()].into();
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(cache.capture_rereads.len(), 2, "the third was refused");
+        assert!(cache.start_matched_run(matched_images(12), &mut worker));
+        assert_eq!(worker.edits_writes.len(), 4);
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.edits_writes.len(), 4);
+
+        for id in [7, 8] {
+            worker.events.push_back(WorkerEvent::RatingsRead {
+                id,
+                result: Ok(HashMap::new()),
+                orientations: HashMap::new(),
+                capture_times: HashMap::new(),
+                preserved_names: HashMap::new(),
+            });
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.capture_rereads.is_empty());
+        assert_eq!(worker.edits_writes.len(), 6);
+    }
+
+    #[test]
+    fn a_matched_run_leaves_room_for_a_rating_a_rotation_and_a_save() {
+        let other = image_path("rawstride-matched-room.ARW");
+        let start = |cache: &mut MetadataCache| {
+            let mut worker = FakeSubmit::new([]);
+            worker.shared_capacity = Some(7);
+            assert!(cache.start_matched_run(matched_images(12), &mut worker));
+            assert!(cache.poll(&mut worker).is_empty());
+            assert_eq!(worker.edits_writes.len(), 6);
+            worker
+        };
+
+        let mut cache = MetadataCache::default();
+        let mut worker = start(&mut cache);
+        assert!(cache.set_rating(&other, RatingKey::Stars(2)).is_ok());
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.write_attempts, std::slice::from_ref(&other));
+        assert_eq!(worker.edits_writes.len(), 6);
+
+        let mut cache = cache_with_orientation(&other, 1);
+        let mut worker = start(&mut cache);
+        let turned = cache.turn(std::slice::from_ref(&other), true);
+        assert_eq!(turned, Ok(Vec::new()));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.orientation_writes, [(other.clone(), 6)]);
+        assert_eq!(worker.edits_writes.len(), 6);
+
+        // The save's answer is the editor's, and the run goes on.
+        let mut cache = MetadataCache::default();
+        let mut worker = start(&mut cache);
+        assert_eq!(cache.save_edits(&other, title_edits(), &mut worker), Ok(()));
+        assert!(cache.editor_saving());
+        assert_eq!(worker.edits_writes.len(), 7);
+        assert_eq!(worker.edits_writes[6].1, other);
+        queue_edits_answer(&mut worker, 6, position_written(Vec::new()));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!cache.editor_saving());
+        assert_eq!(cache.take_written(), [answer(&other, true)]);
+        let progress = cache.matched_run_progress();
+        assert_eq!(progress.map(|run| (run.answered, run.total)), Some((0, 12)));
+    }
+
+    #[test]
+    fn a_matched_run_holds_its_images_until_each_has_its_outcome() {
+        let mut worker = FakeSubmit::new([]);
+        let (mut cache, paths) = started_run(9, &mut worker);
+        let assert_held = |cache: &MetadataCache, held: &[usize]| {
+            for (index, path) in paths.iter().enumerate() {
+                let expected = held.contains(&index);
+                assert_eq!(cache.is_pending(path), expected, "{index}");
+                assert_eq!(cache.is_pending(&other_spelling(path)), expected, "{index}");
+                assert_eq!(cache.write_pending(path), expected, "{index}");
+            }
+            let expected: Vec<_> = held.iter().map(|&index| paths[index].clone()).collect();
+            assert_eq!(for_each_pending(cache), expected);
+        };
+        assert_held(&cache, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
+
+        // One written, one failed; the next two are sent and still wait.
+        queue_edits_answer(&mut worker, 1, position_written(Vec::new()));
+        queue_edits_answer(&mut worker, 3, Err(WriteError::Locked));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.edits_writes.len(), 8);
+        assert_held(&cache, &[0, 2, 4, 5, 6, 7, 8]);
+
+        cache.stop_matched_run();
+        assert_held(&cache, &[0, 2, 4, 5, 6, 7]);
+        for index in [0, 2, 4, 5, 6, 7] {
+            queue_edits_answer(&mut worker, index, Ok(report(Vec::new())));
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_held(&cache, &[]);
+
+        // One left out for the metadata window's save is held by that save alone.
+        let mut worker = FakeSubmit::new([]);
+        let (mut cache, paths) = started_run(8, &mut worker);
+        let saved = cache.save_edits(&paths[7], position_edits("30"), &mut worker);
+        assert_eq!(saved, Ok(()));
+        assert!(!cache.is_pending(&paths[7]));
+        assert!(cache.write_pending(&paths[7]));
+        assert!(cache.is_pending(&paths[6]));
+        assert!(cache.write_pending(&paths[6]));
+    }
+
+    #[test]
+    fn a_save_that_changes_the_position_takes_the_image_out_of_a_matched_run() {
+        let removed = vec![Edit::Position {
+            position: None,
+            keep_other: false,
+        }];
+        let location = vec![Edit::Set {
+            property: "Iptc4xmpExt:LocationCreated".to_owned(),
+            field: None,
+            value: rawstride_metadata::value::Value::StructList(Vec::new()),
+        }];
+        let mut with_title = title_edits();
+        with_title.extend(position_edits("30"));
+        let same = Path::to_path_buf;
+        type Spelled = fn(&Path) -> PathBuf;
+        type Case = (&'static str, usize, Spelled, Vec<Edit>, bool, bool);
+        // The saved image, its edits, whether the queue takes the save, and whether the run
+        // leaves the image out. Images 0 to 5 are sent when the save comes.
+        let cases: [Case; 8] = [
+            ("set", 7, same, position_edits("30"), true, true),
+            ("set with others", 7, same, with_title, true, true),
+            ("removed", 7, same, removed, true, true),
+            (
+                "spelled",
+                7,
+                other_spelling,
+                position_edits("30"),
+                true,
+                true,
+            ),
+            ("refused", 7, same, position_edits("30"), false, false),
+            ("Location Created", 7, same, location, true, false),
+            ("another field", 7, same, title_edits(), true, false),
+            ("already sent", 5, same, position_edits("30"), true, false),
+        ];
+        for (name, saved, spelled, edits, room, left_out) in cases {
+            let mut worker = FakeSubmit::new([]);
+            let (mut cache, paths) = started_run(9, &mut worker);
+            worker.edits_capacity = (!room).then_some(6);
+            let result = cache.save_edits(&spelled(&paths[saved]), edits, &mut worker);
+            assert_eq!(result.is_ok(), room, "{name}");
+            worker.edits_capacity = None;
+            let save = room.then_some(6);
+            let progress = cache.matched_run_progress().map(|run| run.answered);
+            assert_eq!(progress, Some(usize::from(left_out)), "{name}");
+
+            // The save fails later; that changes nothing in the run.
+            for index in 0..6 {
+                queue_edits_answer(&mut worker, index, position_written(Vec::new()));
+            }
+            if let Some(save) = save {
+                queue_edits_answer(&mut worker, save, Err(WriteError::ReadOnly));
+            }
+            assert!(cache.poll(&mut worker).is_empty());
+            let first_new = 6 + usize::from(room);
+            let sent = sent_edits_paths(&worker)[first_new..].to_vec();
+            let expected: Vec<_> = (6..9)
+                .filter(|&index| !(left_out && index == saved))
+                .map(|index| paths[index].clone())
+                .collect();
+            assert_eq!(sent, expected, "{name}");
+            for index in first_new..worker.edits_writes.len() {
+                queue_edits_answer(&mut worker, index, position_written(Vec::new()));
+            }
+            assert!(cache.poll(&mut worker).is_empty());
+            for (index, outcome) in taken_outcomes(&mut cache, &paths).into_iter().enumerate() {
+                let expected = if left_out && index == saved {
+                    MatchedOutcome::ChangedInWindow
+                } else {
+                    written_outcome()
+                };
+                assert_eq!(outcome, expected, "{name}, {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_matched_run_ends_with_a_save_that_leaves_out_its_last_image() {
+        let mut worker = FakeSubmit::new([]);
+        worker.edits_capacity = Some(1);
+        let (mut cache, paths) = started_run(2, &mut worker);
+        queue_edits_answer(&mut worker, 0, position_written(Vec::new()));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(cache.batch_running());
+        worker.edits_capacity = None;
+        let saved = cache.save_edits(&paths[1], position_edits("30"), &mut worker);
+        assert_eq!(saved, Ok(()));
+        assert_eq!(
+            taken_outcomes(&mut cache, &paths),
+            [written_outcome(), MatchedOutcome::ChangedInWindow]
+        );
+    }
+
+    #[test]
+    fn stop_reaches_no_more_images_and_waits_for_those_sent() {
+        // Before the first answer, in the middle, and after the last was sent: how many answers
+        // came before Stop.
+        for before in [0, 2, 4] {
+            let mut worker = FakeSubmit::new([]);
+            let (mut cache, paths) = started_run(10, &mut worker);
+            for index in 0..before {
+                queue_edits_answer(&mut worker, index, position_written(Vec::new()));
+            }
+            assert!(cache.poll(&mut worker).is_empty());
+            let sent = before + 6;
+            assert_eq!(worker.edits_writes.len(), sent);
+
+            // Stop again changes nothing.
+            for _ in 0..2 {
+                cache.stop_matched_run();
+                assert_eq!(
+                    cache.matched_run_progress(),
+                    Some(MatchedProgress {
+                        answered: before + 10 - sent,
+                        total: 10,
+                        stopping: true,
+                    })
+                );
+            }
+            assert_eq!(cache.take_matched_run_done(), None);
+
+            // The answers after Stop, the last a failure; none makes room for a new write.
+            for index in before..sent {
+                assert!(cache.batch_running());
+                let last = index + 1 == sent;
+                let result = if last {
+                    Err(WriteError::Locked)
+                } else {
+                    position_written(Vec::new())
+                };
+                queue_edits_answer(&mut worker, index, result);
+                assert!(cache.poll(&mut worker).is_empty());
+                assert_eq!(worker.edits_writes.len(), sent);
+            }
+            for (index, outcome) in taken_outcomes(&mut cache, &paths).into_iter().enumerate() {
+                let expected = if index + 1 < sent {
+                    written_outcome()
+                } else if index + 1 == sent {
+                    failed_outcome(WriteError::Locked, FileAfterFailure::Unchanged)
+                } else {
+                    MatchedOutcome::NotReached
+                };
+                assert_eq!(outcome, expected, "{before} before Stop, {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn stop_ends_a_matched_run_at_once_when_nothing_is_sent_and_touches_no_other_batch() {
+        let mut worker = FakeSubmit::new([]);
+        worker.edits_capacity = Some(0);
+        let (mut cache, paths) = started_run(2, &mut worker);
+        cache.stop_matched_run();
+        // Stop again does not lose the run that is done.
+        cache.stop_matched_run();
+        assert_eq!(
+            taken_outcomes(&mut cache, &paths),
+            [MatchedOutcome::NotReached, MatchedOutcome::NotReached]
+        );
+        cache.stop_matched_run();
+        assert_eq!(cache.take_matched_run_done(), None);
+
+        worker.edits_capacity = Some(1);
+        let position = paths
+            .iter()
+            .map(|path| (path.clone(), position_edits("30")));
+        assert!(cache.start_position_batch(position.collect(), &mut worker));
+        cache.stop_matched_run();
+        assert!(cache.position_batch_running());
+        worker.edits_capacity = None;
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(sent_edits_paths(&worker), paths);
+
+        let mut worker = FakeSubmit::new([]);
+        let mut cache = MetadataCache::default();
+        assert!(cache.start_capture_batch(twelve_capture_rows("matched-stop"), &mut worker));
+        cache.stop_matched_run();
+        queue_capture_answer(&mut worker, 0, Ok(CaptureTimeReport::Unchanged));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.capture_writes.len(), 7);
+    }
+
+    #[test]
+    fn a_failed_image_says_where_its_file_is() {
+        use FileAfterFailure::{AtBackup, NotKnown, Replaced, Unchanged};
+
+        let not_safe = |stage, original| WriteError::NotSafe {
+            stage,
+            original,
+            reason: "the reason".into(),
+        };
+        let backup = OriginalState::AtBackup(image_path("a.pwbak-1.jpg"));
+        let cases = [
+            (WriteError::ReadOnly, Unchanged),
+            (WriteError::Locked, Unchanged),
+            (WriteError::NotWritten("refused".into()), Unchanged),
+            (WriteError::NoJournal, Unchanged),
+            (WriteError::ExifToolTooOld, Unchanged),
+            (WriteError::CaptureTimeChanged, Unchanged),
+            (WriteError::Other("could not read".into()), Unchanged),
+            (not_safe(Stage::Verify, OriginalState::Intact), Unchanged),
+            (not_safe(Stage::Replace, backup), AtBackup),
+            (
+                not_safe(Stage::FinalCheck, OriginalState::Replaced),
+                Replaced,
+            ),
+            (WriteError::Lost("a panic".into()), NotKnown),
+        ];
+        for (error, file) in cases {
+            let mut worker = FakeSubmit::new([]);
+            let (mut cache, paths) = started_run(2, &mut worker);
+            queue_edits_answer(&mut worker, 0, Err(error.clone()));
+            queue_edits_answer(&mut worker, 1, position_written(Vec::new()));
+            assert!(cache.poll(&mut worker).is_empty());
+            assert_eq!(
+                taken_outcomes(&mut cache, &paths),
+                [failed_outcome(error, file), written_outcome()]
+            );
+        }
+    }
+
+    #[test]
+    fn a_stopped_worker_leaves_a_matched_runs_sent_images_not_known_and_the_rest_unchanged() {
+        let stopped = || WriteError::Other(submit_error(SubmitError::Stopped));
+        let mut worker = FakeSubmit::new([]);
+        let (mut cache, paths) = started_run(8, &mut worker);
+        // One answer is still in the channel.
+        queue_edits_answer(&mut worker, 2, position_written(Vec::new()));
+        let mut failures = Vec::new();
+        cache.drain(
+            || worker.events.pop_front().ok_or(TryRecvError::Disconnected),
+            &mut failures,
+        );
+        assert!(failures.is_empty());
+        for (index, outcome) in taken_outcomes(&mut cache, &paths).into_iter().enumerate() {
+            let expected = match index {
+                2 => written_outcome(),
+                0..6 => failed_outcome(stopped(), FileAfterFailure::NotKnown),
+                _ => failed_outcome(stopped(), FileAfterFailure::Unchanged),
+            };
+            assert_eq!(outcome, expected, "{index}");
+            assert!(!cache.is_pending(&paths[index]));
+        }
+
+        // Stop was asked for before: those not sent stay not reached.
+        let mut worker = FakeSubmit::new([]);
+        let (mut cache, paths) = started_run(7, &mut worker);
+        cache.stop_matched_run();
+        cache.drain(|| Err(TryRecvError::Disconnected), &mut failures);
+        let outcomes = taken_outcomes(&mut cache, &paths);
+        assert_eq!(outcomes[6], MatchedOutcome::NotReached);
+        assert_eq!(
+            outcomes[5],
+            failed_outcome(stopped(), FileAfterFailure::NotKnown)
+        );
+
+        // The worker refuses the next writes before the cache has seen that it stopped.
+        let mut worker = FakeSubmit::new([]);
+        let (mut cache, paths) = started_run(8, &mut worker);
+        worker.edits_stopped = true;
+        for index in 0..6 {
+            queue_edits_answer(&mut worker, index, position_written(Vec::new()));
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        for (index, outcome) in taken_outcomes(&mut cache, &paths).into_iter().enumerate() {
+            let expected = if index < 6 {
+                written_outcome()
+            } else {
+                failed_outcome(stopped(), FileAfterFailure::Unchanged)
+            };
+            assert_eq!(outcome, expected, "{index}");
+        }
+    }
+
+    #[test]
+    fn closing_the_program_stops_a_matched_run_and_waits_only_for_the_writes_sent() {
+        let mut worker = FakeSubmit::new([]);
+        let (mut cache, paths) = started_run(12, &mut worker);
+        queue_edits_answer(&mut worker, 0, position_written(Vec::new()));
+        queue_edits_answer(&mut worker, 1, Err(WriteError::ReadOnly));
+        queue_edits_answer(&mut worker, 3, Err(WriteError::Lost("a panic".into())));
+        let start = Instant::now();
+        let clock = std::cell::Cell::new(start);
+        let unsaved = finish_pending_writes(
+            &mut cache,
+            &mut worker,
+            || clock.get(),
+            |pause| clock.set(clock.get() + pause),
+        );
+        assert_eq!(clock.get() - start, EXIT_WAIT_LIMIT);
+        assert_eq!(worker.edits_writes.len(), 6, "no new write is sent");
+        let failed = [
+            "Could not save metadata for rawstride-matched-1.jpg: the file is read-only",
+            "Could not save metadata for rawstride-matched-3.jpg: the write stopped \
+             unexpectedly; the file may have been changed",
+        ];
+        assert_eq!(unsaved.failed, failed);
+        let pending: Vec<_> = [2, 4, 5].map(|index| file_name(&paths[index])).into();
+        assert_eq!(unsaved.pending, pending);
+        assert_eq!(unsaved.not_reached, 6);
+
+        // The last answers come while it waits.
+        for index in [5, 2, 4] {
+            queue_edits_answer(&mut worker, index, Ok(report(Vec::new())));
+        }
+        let unsaved = finish_pending_writes(&mut cache, &mut worker, Instant::now, |_| {
+            panic!("the last answer has arrived")
+        });
+        assert_eq!(unsaved.failed, failed);
+        assert!(unsaved.pending.is_empty());
+        assert_eq!(unsaved.not_reached, 6);
+        assert_eq!(cache.take_matched_run_done(), None);
+    }
+
+    #[test]
+    fn closing_the_program_counts_a_matched_run_that_is_done_but_not_taken() {
+        let mut worker = FakeSubmit::new([]);
+        let (mut cache, _) = started_run(9, &mut worker);
+        cache.stop_matched_run();
+        for index in 0..6 {
+            let result = if index == 4 {
+                Err(WriteError::CaptureTimeChanged)
+            } else {
+                position_written(Vec::new())
+            };
+            queue_edits_answer(&mut worker, index, result);
+        }
+        assert!(cache.poll(&mut worker).is_empty());
+        assert!(!cache.batch_running());
+        let unsaved = finish_pending_writes(&mut cache, &mut worker, Instant::now, |_| {
+            panic!("nothing is waited for")
+        });
+        assert_eq!(
+            unsaved,
+            UnsavedRatings {
+                failed: vec![
+                    "Could not save metadata for rawstride-matched-4.jpg: its capture time has \
+                     changed since it was matched"
+                        .to_owned()
+                ],
+                pending: Vec::new(),
+                not_reached: 3,
+            }
+        );
+
+        // The number alone is not shown yet.
+        let only_not_reached = UnsavedRatings {
+            not_reached: 3,
+            ..UnsavedRatings::default()
+        };
+        assert!(only_not_reached.is_empty());
+        assert!(only_not_reached.lines().is_empty());
     }
 }
