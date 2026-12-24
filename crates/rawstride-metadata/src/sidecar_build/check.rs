@@ -8,12 +8,12 @@ use std::iter::Peekable;
 use std::ops::Range;
 
 use super::change::{Action, Change, Changed, Key, key_of};
-use super::check_values::Values;
-use super::values::{Kind, NewValue};
+use super::check_values::{Form, Values};
+use super::values::NewValue;
 use super::xml::next_attribute;
 use super::{
-    ElementPlace, Place, Property, Refusal, SidecarBuild, Structure, StructureForm, Text, Value,
-    Written,
+    ElementPlace, NAMESPACES, Place, Property, Refusal, SidecarBuild, Structure, StructureForm,
+    Text, Value, Written,
 };
 
 /// What is wrong with a changed sidecar.
@@ -65,7 +65,7 @@ pub(super) fn check(
     check_between(old.text(), new.text(), changed)?;
 
     let mut asked = HashMap::new();
-    let mut kinds = HashMap::new();
+    let mut forms = HashMap::new();
     for change in changes {
         let key = key_of(change.property).map_err(|_| CheckFault::Value)?;
         let action = match change.action {
@@ -73,18 +73,21 @@ pub(super) fn check(
             Action::SetValue(NewValue::Text(text)) => Action::Set(text),
             action => action,
         };
-        let kind = Kind::of_property(change.property).map_err(|_| CheckFault::Value)?;
+        let form = Form::of_property(change.property)?;
+        if matches!(action, Action::Set(_)) && !matches!(form, Form::Text) {
+            return Err(CheckFault::Value);
+        }
         if asked.insert(key, action).is_some() {
             return Err(CheckFault::Value);
         }
-        kinds.insert(key, kind);
+        forms.insert(key, form);
     }
     let before = Asked::find(old, &asked);
     let after = Asked::find(new, &asked);
     let same = Same::new(old, new);
-    check_values(&same, &asked, &kinds, &before, &after)?;
+    check_values(&same, &asked, &forms, &before, &after)?;
     check_others(&same, &asked, &before, &after)?;
-    check_changed(old, new, &asked, &kinds, &before, &after, changed)
+    check_changed(old, new, &asked, &forms, &before, &after, changed)
 }
 
 /// Every part of the old text between the changed places stands in the new one, in order.
@@ -122,13 +125,14 @@ struct Asked<'b> {
 
 impl<'b> Asked<'b> {
     fn find(build: &'b SidecarBuild, asked: &HashMap<Key<'b>, Action<'b>>) -> Self {
-        let known = build.known_addresses();
         let mut result = Self {
             found: HashMap::new(),
             numbers: HashMap::new(),
         };
         for (number, property) in build.properties().iter().enumerate() {
-            let Some(address) = known.get(&property.name.address) else {
+            // By the address itself, not by which addresses the writing found in the file.
+            let address = build.address_number(property.name.address);
+            let Some((_, address)) = NAMESPACES.iter().find(|(_, known)| *known == address) else {
                 continue;
             };
             if let Some((key, _)) =
@@ -145,7 +149,7 @@ impl<'b> Asked<'b> {
 fn check_values(
     same: &Same<'_>,
     asked: &HashMap<Key<'_>, Action<'_>>,
-    kinds: &HashMap<Key<'_>, Kind>,
+    forms: &HashMap<Key<'_>, Form>,
     before: &Asked<'_>,
     after: &Asked<'_>,
 ) -> Result<(), CheckFault> {
@@ -154,14 +158,14 @@ fn check_values(
     for (key, action) in asked {
         let is_so = match (action, after.found.get(key)) {
             (Action::SetValue(asked), Some(property)) => {
-                let kind = *kinds.get(key).ok_or(CheckFault::Value)?;
+                let form = *forms.get(key).ok_or(CheckFault::Value)?;
                 let value = property.value.as_ref().map_err(|_| CheckFault::Value)?;
                 match before.found.get(key) {
-                    None => values.added(kind, value, asked)?,
+                    None => values.added(form, value, asked)?,
                     Some(old) => {
                         let old_value = old.value.as_ref().map_err(|_| CheckFault::Value)?;
                         values.changed(
-                            kind,
+                            form,
                             (old_value, old.written),
                             (value, property.written),
                             asked,
@@ -344,7 +348,7 @@ fn check_changed(
     old: &SidecarBuild,
     new: &SidecarBuild,
     asked: &HashMap<Key<'_>, Action<'_>>,
-    kinds: &HashMap<Key<'_>, Kind>,
+    forms: &HashMap<Key<'_>, Form>,
     before: &Asked<'_>,
     after: &Asked<'_>,
     changed: &[Changed],
@@ -378,8 +382,8 @@ fn check_changed(
             }
             Some(Action::Remove) => {
                 // What the table has as one text is not removed when it is something else.
-                match kinds.get(key) {
-                    Some(Kind::Text) | None => text_of(property).is_some(),
+                match forms.get(key) {
+                    Some(Form::Text) | None => text_of(property).is_some(),
                     Some(_) => property.value.is_ok(),
                 }
                 .then_some(())

@@ -14,7 +14,7 @@ use super::tests::{
 use super::values::{Kind, field_at};
 use super::*;
 use crate::iim::CodedCharset;
-use crate::properties::{self, StructDef};
+use crate::properties::{self, ListKind, StructDef, ValueKind};
 use crate::reconcile::{FileKind, IimDigest};
 use crate::value::{LangAlt, Metadata, StructValue, Value as Edited};
 use crate::write_plan::{ExifPresent, FileState, WriteSettings, XmpPresent, plan};
@@ -636,6 +636,44 @@ fn filled(kind: Kind, id: &str) -> NewValue {
     }
 }
 
+/// The form of the value and of all in it, straight from the property table.
+fn has_the_tables_form(
+    build: &SidecarBuild,
+    id: &str,
+    kind: ValueKind,
+    list: Option<ListKind>,
+    value: &Value,
+) {
+    let array = match (list, kind) {
+        (Some(ListKind::Seq), _) => ArrayKind::Seq,
+        (Some(ListKind::Bag), _) => ArrayKind::Bag,
+        (None, ValueKind::LangAlt) => ArrayKind::Alt,
+        (None, ValueKind::Struct(name)) => {
+            let Value::Structure(structure) = value else {
+                panic!("{id}: {value:?}");
+            };
+            assert!(matches!(structure.form, StructureForm::ParseType), "{id}");
+            let table = properties::struct_def(name).unwrap();
+            for (field, found) in table.fields.iter().zip(&structure.fields) {
+                assert_eq!(name_of(build, found.name), field.xmp_id);
+                let list = properties::field_list_kind(name, field.xmp_id);
+                has_the_tables_form(build, field.xmp_id, field.kind, list, &found.value);
+            }
+            return;
+        }
+        (None, _) => return assert!(matches!(value, Value::Text(_)), "{id}: {value:?}"),
+    };
+    let Value::List(found) = value else {
+        panic!("{id}: {value:?}");
+    };
+    assert_eq!(found.kind, array, "{id}");
+    if list.is_some() {
+        for item in &found.items {
+            has_the_tables_form(build, id, kind, None, &item.value);
+        }
+    }
+}
+
 #[test]
 fn every_property_of_the_table_is_written_and_read() {
     let mut values = Vec::new();
@@ -643,7 +681,7 @@ fn every_property_of_the_table_is_written_and_read() {
     for definition in properties::properties().filter(|definition| !definition.xmp_id.is_empty()) {
         let id = definition.xmp_id;
         match Kind::of_property(id) {
-            Ok(kind) => values.push((id, kind, filled(kind, id))),
+            Ok(kind) => values.push((definition, kind, filled(kind, id))),
             Err(refusal) => {
                 assert_eq!(
                     (id, refusal),
@@ -657,25 +695,29 @@ fn every_property_of_the_table_is_written_and_read() {
     assert!(values.len() > 60);
     let changes: Vec<_> = values
         .iter()
-        .map(|(id, _, value)| give(id, value))
+        .map(|(definition, _, value)| give(definition.xmp_id, value))
         .collect();
     let bytes = new_sidecar(&changes).unwrap().unwrap();
     let text = String::from_utf8(bytes).unwrap();
     let build = read(&text);
     assert_eq!(build.properties().len(), values.len());
-    for ((id, kind, value), property) in values.iter().zip(build.properties()) {
-        assert_eq!(name_of(&build, property.name), *id);
+    for ((definition, kind, value), property) in values.iter().zip(build.properties()) {
+        let id = definition.xmp_id;
+        assert_eq!(name_of(&build, property.name), id);
         let found = property.value.as_ref().unwrap();
         assert_eq!(as_new(&build, *kind, found), Some(as_read(value)), "{id}");
-        // The array of the table.
-        if let (Kind::List(array) | Kind::Structures(_, array), Value::List(list)) = (kind, found) {
-            assert_eq!(list.kind, *array, "{id}");
-        }
+        has_the_tables_form(
+            &build,
+            id,
+            definition.kind,
+            properties::list_kind(id),
+            found,
+        );
     }
     // The same is left alone.
     let same: Vec<_> = values
         .iter()
-        .map(|(id, _, value)| (*id, as_read(value)))
+        .map(|(definition, _, value)| (definition.xmp_id, as_read(value)))
         .collect();
     let changes: Vec<_> = same.iter().map(|(id, value)| give(id, value)).collect();
     assert_eq!(changed(&text, &changes), text);
@@ -1654,9 +1696,10 @@ const COMPARED: [&str; 8] = [
     PERSONS,
 ];
 
-/// Assumed of ExifTool 13.68, and not yet seen in a run: with the arguments RawStride makes today it
-/// writes every value below as it is given, also with `,`, `|`, `}` and a line break in a
-/// structure, and lists it as the module reads it.
+/// Seen with ExifTool 13.68 (`check.ps1` on GitHub, run 51530866475): with the arguments RawStride
+/// makes today it writes every value below as it is given, also with `,`, `|`, `}` and a line break
+/// in a structure, and lists it as the module reads it, in our files and in its own. In its own it
+/// loses darktable's empty list, as in T693, and has its own `x:xmptk`; all else is as before.
 fn compared() -> [Compared; 2] {
     let texts =
         |texts: &[&str]| Edited::List(texts.iter().map(|text| (*text).to_owned()).collect());
@@ -1962,4 +2005,267 @@ fn other_prefixes_are_followed_inside_a_value() {
      </zrdf:li>
 "#;
     assert!(after.contains(expected), "{after}");
+}
+
+/// Declares the prefixes of the other `City` fields too.
+fn place_of(fields: &str) -> String {
+    let photoshop = "xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\"";
+    with(
+        IPTC,
+        &format!(
+            "<{SHOWN} {photoshop}><rdf:Bag><rdf:li rdf:parseType=\"Resource\">{fields}</rdf:li>\
+             </rdf:Bag></{SHOWN}>"
+        ),
+    )
+}
+
+#[test]
+fn a_known_name_in_another_namespace_is_unknown() {
+    let own = |text: &str| format!("<Iptc4xmpExt:City>{text}</Iptc4xmpExt:City>");
+    for name in ["photoshop:City", "exif:City", "Iptc4xmpCore:City"] {
+        let other = format!("<{name}>x</{name}>");
+        for (old, given, new) in [
+            // The known one changes, goes and is added.
+            (
+                other.clone() + &own("a"),
+                vec![city("b")],
+                other.clone() + &own("b"),
+            ),
+            (own("a") + &other, vec![city("b")], own("b") + &other),
+            (other.clone() + &own("a"), vec![], other.clone()),
+            (own("a") + &other, vec![], other.clone()),
+            (other.clone(), vec![city("b")], other.clone() + &own("b")),
+        ] {
+            let text = place_of(&old);
+            let value = NewValue::Structures(vec![entry(Some(0), given)]);
+            let changes = [give(SHOWN, &value)];
+            assert_eq!(changed(&text, &changes), place_of(&new), "{old}");
+
+            // The check by itself, also when the other one is lost.
+            let answer = |to: &str| checked(&text, &changes, &[("\"Resource\">", &old, to)]);
+            assert_eq!(answer(&new), Ok(()), "{old}");
+            let lost = new.replace(&other, "");
+            assert_eq!(answer(&lost), Err(CheckFault::Detail), "{old} -> {lost}");
+        }
+    }
+}
+
+#[test]
+fn a_field_that_is_a_seq_written_out() {
+    let artwork = NewValue::Structures(vec![entry(
+        None,
+        vec![
+            field("Iptc4xmpExt:AOCreator", list(&["Exempel", "Test Testsson"])),
+            field("Iptc4xmpExt:AOSource", text("Museet")),
+        ],
+    )]);
+    let expected = |array: &str| {
+        format!(
+            r#"   <e:a>1</e:a>
+   <Iptc4xmpExt:ArtworkOrObject>
+    <rdf:Bag>
+     <rdf:li rdf:parseType="Resource">
+      <Iptc4xmpExt:AOCreator>
+       <rdf:{array}>
+        <rdf:li>Exempel</rdf:li>
+        <rdf:li>Test Testsson</rdf:li>
+       </rdf:{array}>
+      </Iptc4xmpExt:AOCreator>
+      <Iptc4xmpExt:AOSource>Museet</Iptc4xmpExt:AOSource>
+     </rdf:li>
+    </rdf:Bag>
+   </Iptc4xmpExt:ArtworkOrObject>"#
+        )
+    };
+    let old = frame("   <e:a>1</e:a>");
+    let changes = [give(ARTWORK, &artwork)];
+    assert_eq!(changed(&old, &changes), frame(&expected("Seq")));
+    // The check by itself.
+    for (array, answer) in [("Seq", Ok(())), ("Bag", Err(CheckFault::Value))] {
+        let part = expected(array).replace("   <e:a>1</e:a>\n", "") + "\n";
+        assert_eq!(
+            checked(&old, &changes, &[("<e:a>1</e:a>\n", "", &part)]),
+            answer,
+            "{array}"
+        );
+    }
+}
+
+#[test]
+fn a_new_default_language_is_first_in_any_case() {
+    let li =
+        |language: &str, text: &str| format!("<rdf:li xml:lang=\"{language}\">{text}</rdf:li>");
+    let title = |texts: &str| {
+        with(
+            "",
+            &format!("<dc:title><rdf:Alt>{texts}</rdf:Alt></dc:title>"),
+        )
+    };
+    let new = languages(&[("fr", "c"), ("X-DEFAULT", "b")]);
+    let changes = [give(TITLE, &new)];
+    let (old, first) = (li("en", "a"), li("X-DEFAULT", "b"));
+    assert_eq!(
+        changed(&title(&old), &changes),
+        title(&(first.clone() + &old + &li("fr", "c")))
+    );
+    let after = changed(&with("", ""), &changes);
+    let expected = languages(&[("X-DEFAULT", "b"), ("fr", "c")]);
+    assert_eq!(value_in(&read(&after), TITLE), Some(expected));
+    // The check by itself.
+    let last = old.clone() + &li("fr", "c") + &first;
+    let part = ("<rdf:Alt>", old.as_str(), last.as_str());
+    assert_eq!(
+        checked(&title(&old), &changes, &[part]),
+        Err(CheckFault::Value)
+    );
+}
+
+#[test]
+fn a_prefix_that_means_something_else_further_in_is_not_used() {
+    let exif = "http://ns.adobe.com/exif/1.0/";
+    let latitude = field("exif:GPSLatitude", text("1,0N"));
+    let value = NewValue::Structures(vec![entry(Some(0), vec![city("a"), latitude])]);
+    // `p` is declared again on the property or on the entry.
+    let other = " xmlns:p=\"http://example.com/f/\"";
+    for (property, item) in [(other, ""), ("", other)] {
+        let places = |outer: &str, field: &str| {
+            let place = format!(
+                "   <{SHOWN}{property}><rdf:Bag><rdf:li{item} rdf:parseType=\"Resource\">\
+                 <Iptc4xmpExt:City>a</Iptc4xmpExt:City>{field}</rdf:li></rdf:Bag></{SHOWN}>"
+            );
+            frame(&place).replace(" xmlns:x=", &format!("{outer} xmlns:x="))
+        };
+        for (outer, field) in [
+            (
+                format!(" xmlns:p=\"{exif}\" xmlns:q=\"{exif}\""),
+                "<q:GPSLatitude>1,0N</q:GPSLatitude>".to_owned(),
+            ),
+            (
+                format!(" xmlns:p=\"{exif}\""),
+                format!("<exif:GPSLatitude xmlns:exif=\"{exif}\">1,0N</exif:GPSLatitude>"),
+            ),
+        ] {
+            assert_eq!(
+                changed(&places(&outer, ""), &[give(SHOWN, &value)]),
+                places(&outer, &field)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_new_attribute_is_escaped() {
+    let contact = |more: &str| {
+        with(
+            IPTC,
+            &format!("<{CONTACT} Iptc4xmpCore:CiAdrCity=\"a\"{more}/>"),
+        )
+    };
+    let odd = "\"b\" 'c' &\td\ne\rf";
+    let value = NewValue::Structure(vec![
+        field("Iptc4xmpCore:CiAdrCity", text("a")),
+        field("Iptc4xmpCore:CiAdrCtry", text(odd)),
+    ]);
+    let after = changed(&contact(""), &[give(CONTACT, &value)]);
+    assert_eq!(
+        after,
+        contact(" Iptc4xmpCore:CiAdrCtry=\"&quot;b&quot; 'c' &amp;&#9;d&#10;e&#13;f\"")
+    );
+    assert_eq!(value_in(&read(&after), CONTACT), Some(value));
+}
+
+#[test]
+fn the_check_finds_a_prefix_inside_a_detail_that_means_something_else() {
+    // `f` stands only inside the details, which have the same bytes and the same names after it.
+    let unknown = "<e:note rdf:parseType=\"Resource\"><f:q>1</f:q></e:note>";
+    let region = "<Iptc4xmpExt:WorldRegion rdf:parseType=\"Resource\"><f:q>1</f:q></Iptc4xmpExt:WorldRegion>";
+    let own = "<Iptc4xmpExt:City>";
+    for (detail, given) in [
+        (unknown, vec![city("b")]),
+        (region, vec![city("b"), kept("Iptc4xmpExt:WorldRegion")]),
+    ] {
+        let text = place_with("", detail, "").replace(
+            "rdf:about=\"\"",
+            "rdf:about=\"\" xmlns:f=\"http://example.com/f/\"",
+        );
+        let value = NewValue::Structures(vec![entry(Some(0), given)]);
+        let changes = [give(SHOWN, &value)];
+        assert_eq!(checked(&text, &changes, &[(own, "a", "b")]), Ok(()));
+        let declared = (
+            "xmlns:f=\"",
+            "http://example.com/f/",
+            "http://example.com/g/",
+        );
+        assert_eq!(
+            checked(&text, &changes, &[declared, (own, "a", "b")]),
+            Err(CheckFault::Detail)
+        );
+    }
+}
+
+#[test]
+fn the_check_finds_a_value_asked_for_twice() {
+    let li = |city: &str, note: &str| {
+        format!(
+            "<rdf:li rdf:parseType=\"Resource\"><Iptc4xmpExt:City>{city}</Iptc4xmpExt:City>\
+             <e:note>{note}</e:note></rdf:li>"
+        )
+    };
+    let inner = li("a", "1") + &li("b", "2");
+    let text = with(
+        IPTC,
+        &format!("<{SHOWN}><rdf:Bag>{inner}</rdf:Bag></{SHOWN}>"),
+    );
+    let answer = |entries: Vec<NewEntry>, to: &str| {
+        let value = NewValue::Structures(entries);
+        checked(&text, &[give(SHOWN, &value)], &[("<rdf:Bag>", &inner, to)])
+    };
+    // Two entries from the same old one.
+    let entries = |second| {
+        vec![
+            entry(Some(0), vec![city("a")]),
+            entry(Some(second), vec![city("b")]),
+        ]
+    };
+    assert_eq!(answer(entries(1), &inner), Ok(()));
+    assert_eq!(
+        answer(entries(0), &(li("a", "1") + &li("b", "1"))),
+        Err(CheckFault::Value)
+    );
+    // A field and a language with two values: neither may go unseen.
+    let twice = vec![entry(Some(0), vec![city("c"), city("d")])];
+    assert_eq!(answer(twice, &li("c", "1")), Err(CheckFault::Value));
+    let title = |text: &str| format!("<rdf:li xml:lang=\"en\">{text}</rdf:li>");
+    let old = with(
+        "",
+        &format!("<dc:title><rdf:Alt>{}</rdf:Alt></dc:title>", title("a")),
+    );
+    let value = languages(&[("en", "b"), ("EN", "c")]);
+    let part = ("<rdf:li xml:lang=\"en\">", "a", "c");
+    assert_eq!(
+        checked(&old, &[give(TITLE, &value)], &[part]),
+        Err(CheckFault::Value)
+    );
+}
+
+#[test]
+fn the_check_knows_the_kind_of_a_property_by_itself() {
+    let regions = "Iptc4xmpExt:ImageRegion";
+    let place = "<rdf:Description rdf:about=\"\" >";
+    // A list, or a structure, that is set as one text, and image regions that are set or removed.
+    let keyword = "<dc:subject>a</dc:subject>";
+    assert_eq!(
+        checked(
+            &with("", ""),
+            &[set(KEYWORDS, "a")],
+            &[(place, "", keyword)]
+        ),
+        Err(CheckFault::Value)
+    );
+    let region = format!("<{regions}><rdf:Bag/></{regions}>");
+    let text = with(IPTC, &region);
+    assert_eq!(
+        checked(&text, &[remove(regions)], &[("", &region, "")]),
+        Err(CheckFault::Value)
+    );
 }

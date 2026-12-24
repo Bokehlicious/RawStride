@@ -1,18 +1,19 @@
 //! The part of the check that looks into lists, texts in languages and structures. It goes through the
 //! old value, the new one and the value asked for side by side, and works out by itself what must
-//! stand in each place.
+//! stand in each place. What the property table says is read here once more and not taken from
+//! `values`, which the writing uses: a fault there is to stop here.
 
 use std::collections::{HashMap, HashSet};
 
 use super::change::key_of;
 use super::check::{CheckFault, Same};
-use super::values::{FieldValue, Kind, NewField, NewValue, field_at, field_named, is_default};
+use super::values::{FieldValue, NewField, NewValue};
 use super::xml::next_attribute;
 use super::{
     ArrayKind, AttributePlace, ElementPlace, Field, Item, List, Name, SidecarBuild, Structure,
     StructureForm, Value, Written,
 };
-use crate::properties::StructDef;
+use crate::properties::{self, FieldDef, ListKind, StructDef, ValueKind};
 
 const VALUE: CheckFault = CheckFault::Value;
 const DETAIL: CheckFault = CheckFault::Detail;
@@ -21,40 +22,119 @@ fn need(is_so: bool, fault: CheckFault) -> Result<(), CheckFault> {
     if is_so { Ok(()) } else { Err(fault) }
 }
 
+/// What a value must be by the property table.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Form {
+    Text,
+    List(ArrayKind),
+    Languages,
+    Structure(&'static StructDef),
+    Structures(&'static StructDef, ArrayKind),
+}
+
+impl Form {
+    /// The form of a property; a fault for one that must not be changed.
+    pub fn of_property(property: &str) -> Result<Self, CheckFault> {
+        if property == "lr:hierarchicalSubject" {
+            return Ok(Self::List(ArrayKind::Bag));
+        }
+        match properties::property(property) {
+            Some(table) if holds_any(table.kind) => Err(VALUE),
+            Some(table) => Self::new(table.kind, properties::list_kind(property)),
+            None => Ok(Self::Text),
+        }
+    }
+
+    fn of_field(definition: &StructDef, field: &FieldDef) -> Result<Self, CheckFault> {
+        let list = properties::field_list_kind(definition.name, field.xmp_id);
+        Self::new(field.kind, list)
+    }
+
+    /// `list` is `None` for what there is only one of.
+    fn new(kind: ValueKind, list: Option<ListKind>) -> Result<Self, CheckFault> {
+        let array = list.map(|list| match list {
+            ListKind::Seq => ArrayKind::Seq,
+            ListKind::Bag => ArrayKind::Bag,
+        });
+        match (kind, array) {
+            (ValueKind::Struct(name), array) => {
+                let definition = properties::struct_def(name).ok_or(VALUE)?;
+                Ok(array.map_or(Self::Structure(definition), |array| {
+                    Self::Structures(definition, array)
+                }))
+            }
+            (ValueKind::LangAlt, None) => Ok(Self::Languages),
+            (ValueKind::LangAlt, Some(_)) | (ValueKind::Any, _) => Err(VALUE),
+            (_, Some(array)) => Ok(Self::List(array)),
+            (_, None) => Ok(Self::Text),
+        }
+    }
+}
+
+/// Whether the table leaves open what stands somewhere in the value.
+fn holds_any(kind: ValueKind) -> bool {
+    let fields = match kind {
+        ValueKind::Struct(name) => properties::struct_def(name).map(|table| table.fields),
+        _ => None,
+    };
+    kind == ValueKind::Any
+        || fields
+            .unwrap_or_default()
+            .iter()
+            .any(|field| holds_any(field.kind))
+}
+
+/// The structure's field that `is_it` accepts by its name in the table. One without a name in
+/// ExifTool is unknown to RawStride.
+fn known_field(
+    definition: &'static StructDef,
+    is_it: impl Fn(&str) -> bool,
+) -> Option<&'static FieldDef> {
+    definition
+        .fields
+        .iter()
+        .find(|field| !field.et_tag.unwrap_or_default().is_empty() && is_it(field.xmp_id))
+}
+
+/// Whether the name in the file is this one of the table: the same address and the same name in it.
+fn is_named(build: &SidecarBuild, name: Name, table: &str) -> bool {
+    let local = build.local_name(name);
+    table.ends_with(local) && key_of(table) == Ok((build.address_number(name.address), local))
+}
+
+/// The language that is put first when it is new.
+fn is_first(language: &str) -> bool {
+    language.eq_ignore_ascii_case("x-default")
+}
+
 pub(super) struct Values<'a> {
     same: &'a Same<'a>,
-    old_known: HashMap<u32, &'static str>,
-    new_known: HashMap<u32, &'static str>,
 }
 
 impl<'a> Values<'a> {
     pub fn new(same: &'a Same<'a>) -> Self {
-        Self {
-            same,
-            old_known: same.old.known_addresses(),
-            new_known: same.new.known_addresses(),
-        }
+        Self { same }
     }
 
     /// Checks that a value that was not there before is what was asked for, and nothing else.
-    pub fn added(&self, kind: Kind, new: &Value, asked: &NewValue) -> Result<(), CheckFault> {
-        match (kind, new, asked) {
-            (Kind::Text, Value::Text(_), NewValue::Text(text)) => {
+    pub fn added(&self, form: Form, new: &Value, asked: &NewValue) -> Result<(), CheckFault> {
+        match (form, new, asked) {
+            (Form::Text, Value::Text(_), NewValue::Text(text)) => {
                 need(self.new_text(new).as_ref() == Some(text), VALUE)
             }
-            (Kind::List(array), Value::List(list), NewValue::List(texts)) => {
+            (Form::List(array), Value::List(list), NewValue::List(texts)) => {
                 need(list.kind == array, VALUE)?;
                 self.texts(list, texts)
             }
-            (Kind::Languages, Value::List(list), NewValue::Languages(texts)) => {
+            (Form::Languages, Value::List(list), NewValue::Languages(texts)) => {
                 need(list.kind == ArrayKind::Alt, VALUE)?;
                 self.languages(None, list, texts, false)
             }
-            (Kind::Structure(definition), Value::Structure(new), NewValue::Structure(asked)) => {
+            (Form::Structure(definition), Value::Structure(new), NewValue::Structure(asked)) => {
                 self.added_structure(definition, new, asked)
             }
             (
-                Kind::Structures(definition, array),
+                Form::Structures(definition, array),
                 Value::List(list),
                 NewValue::Structures(asked),
             ) => {
@@ -76,7 +156,7 @@ impl<'a> Values<'a> {
     /// changed in it is there as it was.
     pub fn changed(
         &self,
-        kind: Kind,
+        form: Form,
         (old, old_written): (&Value, Written),
         (new, new_written): (&Value, Written),
         asked: &NewValue,
@@ -87,8 +167,8 @@ impl<'a> Values<'a> {
             (Written::Attribute(old_place), Written::Attribute(new_place)) => {
                 let is_same = self.same.part(old_place.name(), new_place.name());
                 need(is_same, DETAIL)?;
-                return match (kind, asked) {
-                    (Kind::Text, NewValue::Text(text)) => {
+                return match (form, asked) {
+                    (Form::Text, NewValue::Text(text)) => {
                         need(self.new_text(new).as_ref() == Some(text), VALUE)
                     }
                     _ => Err(VALUE),
@@ -104,28 +184,28 @@ impl<'a> Values<'a> {
         if !has_fields {
             need(self.same_tag(old_own, new_own, &[], &[], false), DETAIL)?;
         }
-        match (kind, old, new, asked) {
-            (Kind::Text, Value::Text(_), Value::Text(_), NewValue::Text(text)) => {
+        match (form, old, new, asked) {
+            (Form::Text, Value::Text(_), Value::Text(_), NewValue::Text(text)) => {
                 need(self.new_text(new).as_ref() == Some(text), VALUE)
             }
-            (Kind::List(_), Value::List(old), Value::List(new), NewValue::List(texts)) => {
+            (Form::List(_), Value::List(old), Value::List(new), NewValue::List(texts)) => {
                 need(old.kind != ArrayKind::Alt, VALUE)?;
                 self.same_list(old, new)?;
                 self.texts(new, texts)
             }
-            (Kind::Languages, Value::List(old), Value::List(new), NewValue::Languages(texts)) => {
+            (Form::Languages, Value::List(old), Value::List(new), NewValue::Languages(texts)) => {
                 need(old.kind == ArrayKind::Alt, VALUE)?;
                 self.same_list(old, new)?;
                 self.languages(Some(old), new, texts, at_top)
             }
             (
-                Kind::Structure(definition),
+                Form::Structure(definition),
                 Value::Structure(old),
                 Value::Structure(new),
                 NewValue::Structure(asked),
             ) => self.changed_structure(definition, (old_own, old), (new_own, new), asked),
             (
-                Kind::Structures(definition, _),
+                Form::Structures(definition, _),
                 Value::List(old),
                 Value::List(new),
                 NewValue::Structures(asked),
@@ -206,6 +286,8 @@ impl<'a> Values<'a> {
             .iter()
             .map(|(language, text)| (language.to_ascii_lowercase(), text))
             .collect();
+        // Each is given once, or one of them would go unseen.
+        need(texts.len() == asked.len(), VALUE)?;
         let olds = old.map_or(&[][..], |old| &old.items);
         let mut there = HashSet::new();
         for item in olds {
@@ -220,7 +302,7 @@ impl<'a> Values<'a> {
         };
         let is_new = |language: &str| !there.contains(&language.to_ascii_lowercase());
         for (language, text) in asked {
-            if is_default(language) && is_new(language) {
+            if is_first(language) && is_new(language) {
                 is_this(items.next(), language, text)?;
             }
         }
@@ -247,18 +329,11 @@ impl<'a> Values<'a> {
             }
         }
         for (language, text) in asked {
-            if !is_default(language) && is_new(language) {
+            if !is_first(language) && is_new(language) {
                 is_this(items.next(), language, text)?;
             }
         }
         need(items.next().is_none(), VALUE)
-    }
-
-    fn is_named(&self, name: Name, asked: &str) -> bool {
-        let address = self.new_known.get(&name.address);
-        key_of(asked).is_ok_and(|(known, local)| {
-            address == Some(&known) && self.same.new.local_name(name) == local
-        })
     }
 
     fn added_structure(
@@ -286,17 +361,16 @@ impl<'a> Values<'a> {
         asked: &NewField,
         as_attribute: bool,
     ) -> Result<(), CheckFault> {
-        let table = field_named(definition, &asked.name).ok_or(VALUE)?;
+        let table = known_field(definition, |known| known == asked.name).ok_or(VALUE)?;
         let FieldValue::Set(value) = &asked.value else {
             return Err(VALUE);
         };
         need(
-            self.is_named(new.name, &asked.name)
+            is_named(self.same.new, new.name, &asked.name)
                 && matches!(new.written, Written::Attribute(_)) == as_attribute,
             VALUE,
         )?;
-        let kind = Kind::of_field(definition, table).map_err(|_| VALUE)?;
-        self.added(kind, &new.value, value)
+        self.added(Form::of_field(definition, table)?, &new.value, value)
     }
 
     /// The fields in the order they must have: the old ones less those removed, then the new ones
@@ -320,11 +394,13 @@ impl<'a> Values<'a> {
         };
         need(is_right && !new.fields.is_empty(), DETAIL)?;
 
+        // Each is given once, or one of them would go unseen.
+        let given: HashSet<_> = asked.iter().map(|asked| &asked.name).collect();
+        need(given.len() == asked.len(), VALUE)?;
         let mut found = new.fields.iter();
         let mut there = HashSet::new();
         for old in &old.fields {
-            let address = self.old_known.get(&old.name.address);
-            let table = field_at(definition, address, self.same.old.local_name(old.name));
+            let table = known_field(definition, |known| is_named(self.same.old, old.name, known));
             let asked = table.map(|table| {
                 there.insert(table.xmp_id);
                 let asked = asked.iter().find(|asked| asked.name == table.xmp_id);
@@ -343,9 +419,8 @@ impl<'a> Values<'a> {
             need(self.same.name(old.name, new.name), DETAIL)?;
             match value {
                 Some((table, value)) => {
-                    let kind = Kind::of_field(definition, table).map_err(|_| VALUE)?;
                     self.changed(
-                        kind,
+                        Form::of_field(definition, table)?,
                         (&old.value, old.written),
                         (&new.value, new.written),
                         value,
