@@ -128,8 +128,8 @@ at the given date, so it cannot suggest the zone of L7-Q5.
      position since the window counted keeps it. A RAW file is never changed. Stop never breaks a write
      that has begun; it only leaves out those not begun.
    - Never two batches at once. Closing the program works as Stop (L7-Q12).
-   - Chain review, split (L7-Q17, L7-Q39): **4a-1** (T684, done) the write to one image; **4a-2** (T685) the run in
-     `rawstride`, its Stop and its answers; **4b** the button and the row in Tasks.
+   - Chain review, split (L7-Q17, L7-Q39): **4a-1** (T684, done) the write to one image; **4a-2** (T685, done) the run in
+     `rawstride`, its Stop and its answers; **4b** (T686) the button and the row in Tasks.
    - T684's cold read, 4a-2:
      - `ImageToWrite` carries the `ImageTime` the window read. Six decimals, the altitude in metres with one; no
        minus sign on a value that rounds to zero.
