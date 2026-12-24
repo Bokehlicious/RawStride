@@ -19,7 +19,8 @@ use crate::map_text::{
     no_position_text, show_all_places_hover, show_all_places_text, zoom_in_hover, zoom_in_text,
     zoom_out_hover, zoom_out_text,
 };
-use crate::map_tiles::{MapTiles, TileAnswer, TileImage, TileUse};
+use crate::map_tiles::{MapTiles, TileAnswer, TileImage, TileStatus, TileUse};
+use crate::match_gpx_map::{TRACK_WIDTH, TrackPiece};
 use crate::shell::SMALL_TEXT_SIZE;
 use crate::shell_text::map_cluster_count_text;
 use crate::thumb_buttons::{ThumbButton, button_rect};
@@ -380,28 +381,29 @@ const CORNER_INSET: f32 = 4.0;
 /// The width and height of a tile image in pixels.
 const TILE_SIDE: usize = 256;
 /// The maps that ask for tiles, in the order of [`TileTextures`]' lists.
-const TILE_USES: [TileUse; 2] = [TileUse::Location, TileUse::MapView];
+const TILE_USES: [TileUse; 3] = [TileUse::MatchGpx, TileUse::Location, TileUse::MapView];
 
 fn use_slot(use_: TileUse) -> usize {
     match use_ {
-        TileUse::Location => 0,
-        TileUse::MapView => 1,
+        TileUse::MatchGpx => 0,
+        TileUse::Location => 1,
+        TileUse::MapView => 2,
     }
 }
 
 /// The street map's tile textures and what the maps asked the tile worker for (ADR 0028 L9,
 /// L9-Q6, §2.7). Textures are made from the worker's already coloured images, at most
 /// [`NEW_TILE_TEXTURES_PER_FRAME`] a frame, and only for tiles of the lists sent; a texture of a
-/// tile in neither list is released at the end of the frame. A new theme's image replaces a
+/// tile in no list is released at the end of the frame. A new theme's image replaces a
 /// tile's texture when it arrives, so the old one is drawn until then.
 pub struct TileTextures {
     textures: HashMap<TileId, egui::TextureHandle>,
     /// Images answered and not yet made into textures, oldest first.
     arrived: VecDeque<(TileId, TileImage)>,
-    /// The last list sent for each use (Location, then the Map view).
-    sent: [Vec<TileId>; 2],
+    /// The last list sent for each use, in the order of [`TILE_USES`].
+    sent: [Vec<TileId>; 3],
     /// Whether each use's map was drawn in this frame.
-    drawn: [bool; 2],
+    drawn: [bool; 3],
     /// The Location's list not yet sent and since when it has stayed the same.
     location_wait: Option<(Vec<TileId>, Instant)>,
     /// The theme the worker colours in; `None` before a worker started.
@@ -425,8 +427,8 @@ impl TileTextures {
         Self {
             textures: HashMap::new(),
             arrived: VecDeque::new(),
-            sent: [Vec::new(), Vec::new()],
-            drawn: [false; 2],
+            sent: Default::default(),
+            drawn: Default::default(),
             location_wait: None,
             theme: None,
             location_delay,
@@ -563,7 +565,7 @@ impl TileTextures {
     }
 
     /// The end of a frame: a use whose map was not drawn gets an empty list (once), and every
-    /// texture of a tile in neither list is released.
+    /// texture of a tile in no list is released.
     pub fn end_frame(&mut self, mut worker: Option<&mut MapTiles>) {
         for use_ in TILE_USES {
             let slot = use_slot(use_);
@@ -582,7 +584,7 @@ impl TileTextures {
                 }
             }
         }
-        self.drawn = [false; 2];
+        self.drawn = Default::default();
         let sent = &self.sent;
         let listed = |tile: &TileId| sent.iter().any(|list| list.contains(tile));
         self.textures.retain(|tile, _| listed(tile));
@@ -673,9 +675,9 @@ pub fn paint_tiles_failed(painter: &Painter, rect: Rect, theme: Theme) {
     );
 }
 
-/// What the small map needs to draw the street map (ADR 0028 L9, L9-Q5): the background, the
-/// tile worker, the textures, the tile source, whether the street map is on, and how a web page
-/// is opened.
+/// What the small map and the Match GPX Track window's map need to draw the street map (ADR 0028
+/// L9, L9-Q5): the background, the tile worker, the textures, the tile source, whether the street
+/// map is on, and how a web page is opened.
 #[derive(Debug)]
 pub struct StreetMap<'a> {
     pub background: &'a mut Option<MapBackground>,
@@ -687,6 +689,52 @@ pub struct StreetMap<'a> {
 }
 
 impl StreetMap<'_> {
+    /// Paints the map of the Match GPX Track window in `rect`: the built-in map, with the street
+    /// map's tiles that have a texture on it. Returns the tiles of `view`, for `window_notes`.
+    pub fn paint_window(
+        &mut self,
+        painter: &Painter,
+        rect: Rect,
+        view: MapView,
+        theme: Theme,
+    ) -> Vec<(TileId, [f64; 4])> {
+        let background = self.background.get_or_insert_with(MapBackground::load);
+        background.paint(painter, rect, rect, view, theme);
+        if !self.on {
+            return Vec::new();
+        }
+        let tiles = view_tiles(&view);
+        self.textures.ask(
+            self.tiles.as_deref_mut(),
+            TileUse::MatchGpx,
+            &tile_ids(&tiles),
+            Instant::now(),
+        );
+        paint_tiles(painter, rect, &tiles, self.textures);
+        tiles
+    }
+
+    /// The street map's attribution, and the line while `tiles` cannot be fetched and one is
+    /// missing, as in the Map view. Returns whether the attribution's link was clicked.
+    pub fn window_notes(
+        &self,
+        ui: &mut Ui,
+        rect: Rect,
+        tiles: &[(TileId, [f64; 4])],
+        theme: Theme,
+    ) -> bool {
+        if !self.on {
+            return false;
+        }
+        let failing = self.tiles.as_ref().is_some_and(|worker| {
+            matches!(worker.status(), TileStatus::Failing | TileStatus::Blocked)
+        });
+        if failing && self.textures.lacks_any(tiles) {
+            paint_tiles_failed(&ui.painter_at(rect), rect, theme);
+        }
+        map_attribution(ui, rect, &self.source, theme, true, "window-attribution").0
+    }
+
     /// Paints the small map in `rect`: the built-in map, with the street map on its tiles once
     /// their list is sent (after the inspector's delay) and the attribution, then the pin.
     pub fn paint_location(&mut self, ui: &mut Ui, rect: Rect, point: WorldPoint, theme: Theme) {
@@ -740,6 +788,25 @@ impl StreetMap<'_> {
                 open_copyright_page(self.open_web_page);
             }
         }
+    }
+}
+
+/// The line of a GPX track, the same for every track, map and theme (ADR 0028 L7-Q32).
+pub const TRACK_COLOUR: Color32 = Color32::from_rgb(0xb8, 0x00, 0x14);
+/// A piece of a track without length on the screen.
+const TRACK_DOT_RADIUS: f32 = 4.0;
+
+/// Paints the tracks' `pieces` on the map in `rect`.
+pub fn paint_track(painter: &Painter, rect: Rect, pieces: &[TrackPiece]) {
+    let place = |&[x, y]: &[f64; 2]| rect.min + vec2(x as f32, y as f32);
+    for piece in pieces {
+        match piece {
+            TrackPiece::Line(points) => painter.add(Shape::line(
+                points.iter().map(place).collect(),
+                Stroke::new(TRACK_WIDTH as f32, TRACK_COLOUR),
+            )),
+            TrackPiece::Dot(at) => painter.circle_filled(place(at), TRACK_DOT_RADIUS, TRACK_COLOUR),
+        };
     }
 }
 
@@ -1267,6 +1334,25 @@ mod tests {
         assert!(location_map_point(-89.0, 10.0).is_none());
         assert!(location_map_point(f64::NAN, 10.0).is_none());
         assert!(location_map_point(10.0, 181.0).is_none());
+    }
+
+    /// ADR 0028 L7-Q32: on the built-in map, and on the street map's land, water and forest.
+    #[test]
+    fn a_tracks_line_has_contrast_on_both_maps_in_both_themes() {
+        for theme in THEMES {
+            let colours = map_colours(theme);
+            let mut grounds = vec![colours.land, colours.sea, colours.lake];
+            for [r, g, b] in [[0xf2, 0xef, 0xe9], [0xaa, 0xd3, 0xdf], [0xad, 0xd1, 0x9e]] {
+                let mut pixel = [r, g, b, 255];
+                rawstride_map::tile_colours(&mut pixel, tile_theme(theme));
+                let [r, g, b, _] = pixel;
+                grounds.push(Color32::from_rgb(r, g, b));
+            }
+            for ground in grounds {
+                let contrast = contrast_ratio(TRACK_COLOUR, ground);
+                assert!(contrast >= NON_TEXT_CONTRAST, "{ground:?}: {contrast}");
+            }
+        }
     }
 
     #[test]

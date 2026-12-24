@@ -940,6 +940,8 @@ impl CaptureDialog {
 /// The Match GPX Track window and the tab it was opened in (ADR 0028 L7, T679).
 struct MatchGpxDialog {
     window: match_gpx_window::MatchGpxWindow,
+    /// The window's own: `draw_map` starts the Map view's clusters when it loads the Map view's.
+    map_background: Option<MapBackground>,
     index: usize,
     folder: Option<PathBuf>,
     catalog_id: Option<u64>,
@@ -4507,9 +4509,13 @@ impl Loupe {
         }
     }
 
-    /// Whether this frame draws a map: the active tab shows the Map view, or the inspector's or
-    /// the preview's Location section is open (T590).
+    /// Whether this frame draws a map: the Match GPX Track window has one, the active tab shows the
+    /// Map view, or the inspector's or the preview's Location section is open (T590, T682).
     fn frame_draws_map(&self) -> bool {
+        let dialog = self.match_gpx.as_ref();
+        if dialog.is_some_and(|dialog| dialog.window.shows_map()) {
+            return true;
+        }
         let shell = &self.settings.shell;
         if self.in_preview() {
             return preview_parts(shell).column == Some(ColumnState::Open)
@@ -4524,7 +4530,7 @@ impl Loupe {
     }
 
     /// The end of each frame for the street map (T590): a map not drawn gets an empty list, and
-    /// the textures of tiles in neither list are released.
+    /// the textures of tiles in no list are released.
     fn end_map_frame(&mut self) {
         self.tile_textures.end_frame(self.map_tiles.as_mut());
     }
@@ -21713,6 +21719,7 @@ impl Loupe {
                 self.metadata.start_times_read(to_read);
                 self.match_gpx = Some(MatchGpxDialog {
                     window: match_gpx_window::MatchGpxWindow::new(gpx, zone.offset_at),
+                    map_background: None,
                     index,
                     folder,
                     catalog_id,
@@ -21732,6 +21739,7 @@ impl Loupe {
     }
 
     fn draw_match_gpx(&mut self, ctx: &egui::Context) {
+        let max_zoom = self.map_max_zoom();
         let Some(dialog) = &mut self.match_gpx else {
             return;
         };
@@ -21741,7 +21749,19 @@ impl Loupe {
         }
         let (results, ended) = self.metadata.take_times_read();
         dialog.window.take_in(results, ended);
-        match dialog.window.draw(ctx) {
+        let look = match_gpx_window::MapLook {
+            street: StreetMap {
+                background: &mut dialog.map_background,
+                tiles: self.map_tiles.as_mut(),
+                textures: &mut self.tile_textures,
+                source: self.settings.tile_source(),
+                on: self.settings.map_source == MapSource::Street,
+                open_web_page: self.open_web_page,
+            },
+            max_zoom,
+            theme: self.settings.shell.theme,
+        };
+        match dialog.window.draw(ctx, look) {
             Some(match_gpx_window::Request::Close) => self.close_match_gpx(ctx),
             Some(match_gpx_window::Request::ChooseFiles) => {
                 let chosen = (self.pick_gpx_files)();
@@ -48640,18 +48660,30 @@ mod tests {
                 }
 
                 /// The window's texts from its title on, without the buttons that are always there or
-                /// in each file's row. The write button's text is last.
+                /// in each file's row, and without what is drawn on its map. The write button's text
+                /// is last.
                 fn all_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
-                    let texts: Vec<String> = shapes
+                    let title = shapes.iter().rposition(|shape| {
+                        matches!(&shape.shape,
+                            egui::Shape::Text(text) if text.galley.text() == TITLE)
+                    });
+                    let title = title.expect("the window's title");
+                    let map = gpx_map_rect(shapes);
+                    // Nothing drawn in this part of the window is seen outside the map.
+                    let on_map = |clip: egui::Rect, text: egui::Rect| {
+                        map.is_some_and(|map| map.contains_rect(clip) && map.intersects(text))
+                    };
+                    let mut texts: Vec<String> = shapes[title + 1..]
                         .iter()
                         .filter_map(|shape| match &shape.shape {
-                            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                            egui::Shape::Text(text)
+                                if !on_map(shape.clip_rect, text.visual_bounding_rect()) =>
+                            {
+                                Some(text.galley.text().to_owned())
+                            }
                             _ => None,
                         })
                         .collect();
-                    let title = texts.iter().rposition(|text| text == TITLE);
-                    let title = title.unwrap_or_else(|| panic!("no window in {texts:?}"));
-                    let mut texts = texts[title + 1..].to_vec();
                     assert_eq!(texts.pop().as_deref(), Some("Cancel"));
                     assert_eq!(texts[..2], ["GPX files", "Add…"]);
                     // An empty field has an empty text beside its hint.
@@ -48659,11 +48691,24 @@ mod tests {
                     texts
                 }
 
+                /// Draws until the window has the size that its place was made for: an answer that
+                /// brings the map makes it much higher in one frame.
+                fn settled(window: &mut MapWindow) -> Vec<egui::epaint::ClippedShape> {
+                    window.frame(vec![]);
+                    for _ in 0..10 {
+                        let before = window_size(window);
+                        let shapes = window.frame(vec![]);
+                        if window_size(window) == before {
+                            return shapes;
+                        }
+                    }
+                    panic!("the window's size never settles");
+                }
+
                 /// `all_texts` of the settled window without what is always there: the gap, the two
                 /// boxes and the write button, which must be in their places.
                 fn texts(window: &mut MapWindow) -> Vec<String> {
-                    window.frame(vec![]);
-                    let mut texts = all_texts(&window.frame(vec![]));
+                    let mut texts = all_texts(&settled(window));
                     let button = texts.pop().unwrap();
                     assert!(button.starts_with("Write "), "{button}");
                     let place = |text| texts.iter().position(|shown| shown == text);
@@ -50037,7 +50082,7 @@ mod tests {
                 #[test]
                 fn a_long_name_keeps_its_button_inside_the_window() {
                     let (mut window, _reads) = open_for_files("gpx-file-long");
-                    for length in [40, 55, 62, 66, 70, 74, 78, 120] {
+                    for length in [40, 100, 110, 120, 125, 130, 134, 138, 200] {
                         let name = format!("{}.gpx", "w ".repeat(length / 2));
                         window.loupe.add_gpx_files(vec![window.dir.join(&name)]);
                         texts(&mut window);
@@ -50049,7 +50094,7 @@ mod tests {
                         let button = button.unwrap();
                         assert_eq!(button.galley.rows.len(), 1, "{length}");
                         let right = button.visual_bounding_rect().right();
-                        assert!(right <= 770.0, "{length}: {right}");
+                        assert!(right <= 950.0, "{length}: {right}");
                         remove(&mut window, &name);
                     }
                 }
@@ -50520,10 +50565,11 @@ mod tests {
                     window.click_text("The 1 marked");
                     let all = text_place(&mut window, "All 2 shown");
                     let shapes = window.frame(click_events(all));
-                    // The window grows with the field in the next frame, so the lines at its end are
-                    // not painted yet. With the computer's zone it would be 2 images.
-                    assert_eq!(counts(&shapes).1, "Write 1 Image");
                     let lines = ["1 image gets a position.", "1 image is outside the track."];
+                    // With the computer's zone it would be 2 images.
+                    let (counted, button) = counts(&shapes);
+                    assert_eq!(counted, lines);
+                    assert_eq!(button, "Write 1 Image");
                     assert_counts(&mut window, &lines, "Write 1 Image");
                 }
 
@@ -50719,9 +50765,10 @@ mod tests {
                                 assert!(!rect.contains(place), "{button}");
                                 stops.push(id);
                             }
-                            // Add…, Remove, two lists, the zone, the gap, two boxes and Cancel.
+                            // Add…, Remove, two lists, the zone, the gap, two boxes, the map's
+                            // three buttons and Cancel.
                             let different: HashSet<_> = stops.iter().collect();
-                            assert_eq!(different.len(), 9, "{button}");
+                            assert_eq!(different.len(), 12, "{button}");
                         }
                         let before = texts(&mut window);
                         window.click(place);
@@ -50961,6 +51008,1081 @@ mod tests {
                     assert_eq!(texts(&mut window), lines);
                     assert_eq!(bytes(&files), before);
                     assert_eq!(window.loupe.metadata.pending_writes(), 0);
+                }
+
+                // ---------- the map (T682) ----------
+
+                use rawstride::map_draw::TRACK_COLOUR;
+
+                /// The whole rectangle of the window's map, also what is scrolled away.
+                fn gpx_map_rect(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
+                    let title = shapes.iter().rposition(|shape| {
+                        matches!(&shape.shape,
+                            egui::Shape::Text(text) if text.galley.text() == TITLE)
+                    });
+                    shapes[title.expect("the window")..]
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(rect)
+                                if rect.fill == map_colours(Theme::Dark).sea =>
+                            {
+                                Some(rect.rect)
+                            }
+                            _ => None,
+                        })
+                }
+
+                fn track_lines(shapes: &[egui::epaint::ClippedShape]) -> Vec<Vec<egui::Pos2>> {
+                    let red = egui::epaint::ColorMode::Solid(TRACK_COLOUR);
+                    shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            egui::Shape::Path(path) if path.stroke.color == red => {
+                                assert!(path.stroke.width >= 2.0);
+                                Some(path.points.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                }
+
+                fn track_dots(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Pos2> {
+                    shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            egui::Shape::Circle(circle) if circle.fill == TRACK_COLOUR => {
+                                assert!(circle.radius >= 2.0);
+                                Some(circle.center)
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                }
+
+                /// What the window's map shows, the built-in map's `max_zoom` being 12.
+                fn view_to(
+                    window: &MapWindow,
+                    shapes: &[egui::epaint::ClippedShape],
+                    max_zoom: f64,
+                ) -> MapView {
+                    let rect = gpx_map_rect(shapes).expect("the map");
+                    let dialog = window.loupe.match_gpx.as_ref().unwrap();
+                    let (width, height) = (rect.width().into(), rect.height().into());
+                    dialog.window.map().view(width, height, max_zoom).unwrap()
+                }
+
+                /// The view of the settled window's map.
+                fn gpx_view(window: &mut MapWindow) -> MapView {
+                    let shapes = settled(window);
+                    view_to(window, &shapes, SOURCE_A_MAX_ZOOM)
+                }
+
+                fn place_in(
+                    view: &MapView,
+                    shapes: &[egui::epaint::ClippedShape],
+                    (lat, lon): (f64, f64),
+                ) -> egui::Pos2 {
+                    let world = rawstride_map::to_world(LatLon { lat, lon }).unwrap();
+                    let [x, y] = view.to_screen(world);
+                    gpx_map_rect(shapes).unwrap().min + egui::vec2(x as f32, y as f32)
+                }
+
+                /// The drawn `line` goes through `places` and has no other corner.
+                fn assert_line(line: &[egui::Pos2], places: &[egui::Pos2]) {
+                    let same = line.len() == places.len()
+                        && line.iter().zip(places).all(|(a, b)| a.distance(*b) < 0.05);
+                    assert!(same, "{line:?} is not {places:?}");
+                }
+
+                /// Tracks of points at seconds after 08:00 UTC, with their places.
+                fn file_of(tracks: &[&[(i64, f64, f64)]]) -> GpxFile {
+                    let points = |track: &&[(i64, f64, f64)]| GpxTrack {
+                        points: track
+                            .iter()
+                            .map(|&(seconds, lat, lon)| GpxPoint {
+                                time: GpxTime {
+                                    seconds: DAY + 8 * 3_600 + seconds,
+                                    nanos: 0,
+                                },
+                                position: LatLon { lat, lon },
+                                altitude: None,
+                            })
+                            .collect(),
+                    };
+                    GpxFile {
+                        tracks: tracks.iter().map(points).collect(),
+                        skipped: 0,
+                    }
+                }
+
+                /// A bent track of three points, about 0.2° across.
+                fn bent(lat: f64, lon: f64) -> GpxFile {
+                    file_of(&[&[
+                        (0, lat, lon),
+                        (60, lat + 0.1, lon + 0.05),
+                        (120, lat, lon + 0.2),
+                    ]])
+                }
+
+                fn open_with_map(name: &str, file: GpxFile) -> (MapWindow, Reads) {
+                    let (mut window, mut reads) = open_holding(name, &[], &[taken(8, 0, UTC)]);
+                    use_track(&mut window, &mut reads, "day.gpx", file);
+                    (window, reads)
+                }
+
+                fn type_gap(window: &mut MapWindow, minutes: &str) {
+                    let place = gap_place(window);
+                    window.click(place);
+                    replace(window, minutes);
+                    window.key(egui::Key::Tab, false);
+                }
+
+                fn drag(window: &mut MapWindow, from: egui::Pos2, by: egui::Vec2) {
+                    window.time += 1.0;
+                    window.frame(vec![egui::Event::PointerMoved(from)]);
+                    window.frame(vec![press(from, true)]);
+                    window.frame(vec![egui::Event::PointerMoved(from + by / 2.0)]);
+                    window.frame(vec![egui::Event::PointerMoved(from + by)]);
+                    window.frame(vec![press(from + by, false)]);
+                }
+
+                fn turn(delta: f32) -> egui::Event {
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, delta),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    }
+                }
+
+                /// A whole movement of the wheel, with all the frames egui spreads it over.
+                fn whole_wheel(window: &mut MapWindow, pos: egui::Pos2, delta: f32) {
+                    window.time += 1.0;
+                    window.frame(vec![egui::Event::PointerMoved(pos)]);
+                    window.frame(vec![turn(delta)]);
+                    wheel_ends(window);
+                }
+
+                fn wheel_ends(window: &mut MapWindow) {
+                    for _ in 0..200 {
+                        if !window.ctx.input(|input| input.is_scrolling()) {
+                            return;
+                        }
+                        window.frame(vec![]);
+                    }
+                    panic!("the wheel never ends");
+                }
+
+                /// A frame without any event: `MapWindow::frame` sends one each time, for which
+                /// egui wants another frame.
+                fn quiet_frame(window: &mut MapWindow) -> Vec<egui::epaint::ClippedShape> {
+                    window.time += 0.02;
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(window.width, window.height),
+                        )),
+                        time: Some(window.time),
+                        ..Default::default()
+                    };
+                    let MapWindow { ctx, loupe, .. } = window;
+                    let mut output = ctx.run_ui(input, |ui| {
+                        loupe.follow_map_tiles(ui.ctx());
+                        loupe.draw_match_gpx(ui.ctx());
+                    });
+                    loupe.end_map_frame();
+                    output.textures_delta.clear();
+                    output.shapes
+                }
+
+                /// Draws without input, only when a frame is asked for, until `done`.
+                fn quiet_until(
+                    window: &mut MapWindow,
+                    reads: &Reads,
+                    what: &str,
+                    done: impl Fn(&MapWindow, &[egui::epaint::ClippedShape]) -> bool,
+                ) -> Vec<egui::epaint::ClippedShape> {
+                    let deadline = Instant::now() + DEADLINE;
+                    loop {
+                        while reads.repaints.try_recv().is_ok() {}
+                        // Asked for before the channel was emptied, or after.
+                        if !window.ctx.has_requested_repaint() {
+                            let left = deadline.saturating_duration_since(Instant::now());
+                            let asked = reads.repaints.recv_timeout(left);
+                            assert!(asked.is_ok(), "no frame was asked for before {what}");
+                        }
+                        let shapes = quiet_frame(window);
+                        if done(window, &shapes) {
+                            return shapes;
+                        }
+                        assert!(Instant::now() < deadline, "never: {what}");
+                    }
+                }
+
+                /// Draws the frames that are asked for after `shapes`' and no other.
+                fn asked_frames(
+                    window: &mut MapWindow,
+                    mut shapes: Vec<egui::epaint::ClippedShape>,
+                ) -> Vec<egui::epaint::ClippedShape> {
+                    for _ in 0..100 {
+                        if !window.ctx.has_requested_repaint() {
+                            return shapes;
+                        }
+                        shapes = quiet_frame(window);
+                    }
+                    panic!("the window never settles");
+                }
+
+                /// Draws without input until no frame is asked for.
+                fn quiet(window: &mut MapWindow) {
+                    let shapes = quiet_frame(window);
+                    asked_frames(window, shapes);
+                }
+
+                fn window_size(window: &MapWindow) -> egui::Vec2 {
+                    window.loupe.match_gpx.as_ref().unwrap().window.size()
+                }
+
+                #[test]
+                fn the_map_is_there_while_a_file_has_a_track_and_between_the_boxes_and_the_counts()
+                {
+                    let (mut window, mut reads) = open_for_files("gpx-map-there");
+                    assert_eq!(gpx_map_rect(&settled(&mut window)), None);
+                    add(&mut window, &["bad.gpx"]);
+                    reads.answer("bad.gpx", Err(GpxError::Damaged));
+                    reads.wait_for_line(&mut window, "damaged");
+                    assert_eq!(gpx_map_rect(&settled(&mut window)), None);
+                    let without = window_size(&window);
+                    let shapes = settled(&mut window);
+                    let place = |text| visible_menu_label(&shapes, text).unwrap().y;
+                    assert!(place(NO_TRACK) - place(ALTITUDE) < 60.0, "no empty room");
+
+                    // The other file is never answered.
+                    add(&mut window, &["day.gpx", "slow.gpx"]);
+                    assert_eq!(gpx_map_rect(&settled(&mut window)), None);
+                    let two_rows = window_size(&window);
+                    reads.answer("day.gpx", Ok(day_1()));
+                    reads.wait_for_line(&mut window, "1 track");
+                    let shapes = settled(&mut window);
+                    assert!(texts(&mut window).iter().any(|line| line == CALCULATING));
+                    let map = gpx_map_rect(&shapes).expect("the map");
+                    let place = |text| visible_menu_label(&shapes, text).unwrap().y;
+                    assert!(place(ALTITUDE) < map.top() && map.bottom() < place(CALCULATING));
+
+                    remove(&mut window, "day.gpx");
+                    assert_eq!(gpx_map_rect(&settled(&mut window)), None);
+                    remove(&mut window, "slow.gpx");
+                    assert_eq!(gpx_map_rect(&settled(&mut window)), None);
+                    assert_eq!(window_size(&window), without);
+                    assert!(two_rows.y > without.y);
+                }
+
+                /// All texts of the window from its title on are inside the program window and in
+                /// their part of it, except those on the map.
+                fn assert_all_seen(shapes: &[egui::epaint::ClippedShape], screen: egui::Rect) {
+                    let map = gpx_map_rect(shapes).unwrap();
+                    let from = shapes.iter().rposition(|shape| {
+                        matches!(&shape.shape,
+                            egui::Shape::Text(text) if text.galley.text() == TITLE)
+                    });
+                    for shape in &shapes[from.unwrap()..] {
+                        let egui::Shape::Text(text) = &shape.shape else {
+                            continue;
+                        };
+                        let rect = text.visual_bounding_rect();
+                        if rect.is_positive() && !map.intersects(rect) {
+                            let seen = shape.clip_rect.intersect(screen);
+                            assert!(seen.contains_rect(rect), "{}", text.galley.text());
+                        }
+                    }
+                    assert!(screen.contains_rect(map));
+                }
+
+                /// The program's own fonts, text sizes, corners and spacing.
+                fn use_program_style(window: &mut MapWindow) {
+                    window.ctx.set_fonts(crate::font_definitions());
+                    window.ctx.all_styles_mut(|style| {
+                        crate::apply_text_sizes(style);
+                        crate::apply_shapes(style, &crate::LabValues::default());
+                    });
+                    window.frame(vec![]);
+                }
+
+                #[test]
+                fn the_sizes_follow_the_program_window_and_the_buttons_are_always_seen() {
+                    let mut timeless = taken(8, 0, UTC);
+                    timeless.capture_time = None;
+                    let mut placed = taken(8, 0, UTC);
+                    placed.position = CAMERA;
+                    let held = [
+                        taken(8, 0, UTC),
+                        taken(10, 0, NO_ZONE),
+                        taken(20, 0, UTC),
+                        timeless,
+                        placed,
+                    ];
+                    let (mut window, mut reads) = open_holding("gpx-map-sizes", &[0], &held);
+                    use_program_style(&mut window);
+                    (window.width, window.height) = (1280.0, 720.0);
+                    settled(&mut window);
+                    assert_eq!(window_size(&window).x, 900.0);
+                    use_track(&mut window, &mut reads, "day1.gpx", minutes_of_day_1());
+                    assert_eq!(window_size(&window).x, 900.0);
+                    window.click_text("All 5 shown");
+                    let lines = [
+                        "2 images get a position.",
+                        "1 image already has a position.",
+                        "1 image is outside the track.",
+                        "1 image has no capture time.",
+                    ];
+                    assert_counts(&mut window, &lines, "Write 2 Images");
+                    assert!(
+                        texts(&mut window)
+                            .iter()
+                            .any(|line| line.starts_with("Time zone"))
+                    );
+                    let screen = |window: &MapWindow| {
+                        let size = egui::vec2(window.width, window.height);
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, size)
+                    };
+                    let shapes = settled(&mut window);
+                    assert_all_seen(&shapes, screen(&window));
+                    let map = gpx_map_rect(&shapes).unwrap();
+                    // egui rounds places to 1/32 of a point.
+                    assert!((map.height() - 259.2).abs() < 0.05, "{map:?}");
+                    // Nothing to scroll.
+                    let title = visible_menu_label(&shapes, TITLE).unwrap();
+                    whole_wheel(&mut window, title + egui::vec2(0.0, 40.0), -200.0);
+                    assert_eq!(gpx_map_rect(&settled(&mut window)), Some(map));
+
+                    // Fewer lines, and many more: the size of the map stays.
+                    window.click_text("The 1 marked");
+                    let fewer = settled(&mut window);
+                    assert_eq!(gpx_map_rect(&fewer).unwrap().size(), map.size());
+                    let more = (0..12).map(|index| window.dir.join(format!("more-{index}.gpx")));
+                    let more = more.collect();
+                    window.loupe.add_gpx_files(more);
+                    for (width, height, wide, high) in [
+                        (1280.0, 720.0, 900.0, 259.2),
+                        (1920.0, 1080.0, 900.0, 388.8),
+                        (800.0, 500.0, 720.0, 200.0),
+                        (700.0, 300.0, 630.0, 200.0),
+                    ] {
+                        (window.width, window.height) = (width, height);
+                        window.frame(vec![]);
+                        let shapes = settled(&mut window);
+                        let size = window_size(&window);
+                        assert!((size.x - wide).abs() < 0.01, "{size:?}");
+                        assert!(size.y <= height, "{size:?}");
+                        let map = gpx_map_rect(&shapes).unwrap();
+                        assert!((map.height() - high).abs() < 0.05, "{map:?}");
+                        for button in ["Write Images", "Cancel"] {
+                            let place = visible_menu_label(&shapes, button);
+                            assert!(place.is_some_and(|at| at.y < height), "{button}");
+                        }
+                    }
+                }
+
+                #[test]
+                fn the_map_comes_and_the_window_reaches_its_full_size_without_input() {
+                    let held = [taken(8, 0, UTC), taken(20, 0, UTC)];
+                    let (mut window, mut reads) = open_holding("gpx-map-quiet", &[], &held);
+                    add(&mut window, &["day.gpx", "more.gpx"]);
+                    quiet(&mut window);
+                    let small = window_size(&window);
+                    reads.answer("day.gpx", Ok(bent(20.0, 40.0)));
+                    let shapes = quiet_until(&mut window, &reads, "the map", |_, shapes| {
+                        gpx_map_rect(shapes).is_some()
+                    });
+                    let shapes = asked_frames(&mut window, shapes);
+                    let large = window_size(&window).y;
+                    assert!(large > small.y + 250.0);
+                    let middle = |shapes: &[egui::epaint::ClippedShape]| {
+                        let top = visible_menu_label(shapes, TITLE).unwrap();
+                        let bottom = visible_menu_label(shapes, "Cancel").unwrap();
+                        (top.y, gpx_map_rect(shapes).unwrap(), bottom.y)
+                    };
+                    let reached = middle(&shapes);
+                    assert!(
+                        (reached.0 + reached.2 - window.height).abs() < 20.0,
+                        "{reached:?}"
+                    );
+                    // Nothing moves with more frames.
+                    for _ in 0..5 {
+                        assert_eq!(middle(&quiet_frame(&mut window)), reached);
+                    }
+                    assert_eq!(track_lines(&shapes).len(), 1);
+
+                    // It grows by a line of the counts, with the map there already.
+                    reads.answer("more.gpx", Ok(bent(20.0, 40.0)));
+                    let shapes = quiet_until(&mut window, &reads, "the counts", |_, shapes| {
+                        visible_menu_label(shapes, "1 image is outside the track.").is_some()
+                    });
+                    let reached = middle(&asked_frames(&mut window, shapes));
+                    assert!(window_size(&window).y > large);
+                    for _ in 0..5 {
+                        assert_eq!(middle(&quiet_frame(&mut window)), reached);
+                    }
+
+                    // A new size without a request from anything else. egui draws two frames for
+                    // each request, so an answer's would hide that the window makes none itself.
+                    window.height -= 100.0;
+                    let shapes = quiet_frame(&mut window);
+                    let reached = middle(&asked_frames(&mut window, shapes));
+                    assert!(window_size(&window).y < large);
+                    for _ in 0..5 {
+                        assert_eq!(middle(&quiet_frame(&mut window)), reached);
+                    }
+                }
+
+                #[test]
+                fn the_line_goes_through_the_points_in_time_order_and_is_broken_by_the_gap() {
+                    let minute = |minute: i64, lat, lon| (minute * 60, lat, lon);
+                    // The gaps from the fourth point: 5 minutes, just over 5, 30, 30.
+                    let mut file = file_of(&[&[
+                        minute(0, 20.0, 40.0),
+                        minute(4, 20.1, 40.2),
+                        minute(2, 20.1, 40.1),
+                        // The first one at this time is used.
+                        minute(4, 21.0, 41.0),
+                        minute(6, 20.0, 40.3),
+                        minute(11, 20.2, 40.4),
+                        minute(16, 20.0, 40.5),
+                        minute(18, 20.1, 40.6),
+                        minute(48, 20.3, 40.3),
+                        minute(78, 20.4, 40.5),
+                        minute(80, 20.4, 40.7),
+                    ]]);
+                    file.tracks[0].points[6].time.nanos = 1;
+                    let (mut window, _reads) = open_with_map("gpx-map-line", file);
+                    let shapes = settled(&mut window);
+                    let view = gpx_view(&mut window);
+                    let at = |lat, lon| place_in(&view, &shapes, (lat, lon));
+                    let first = [
+                        at(20.0, 40.0),
+                        at(20.1, 40.1),
+                        at(20.1, 40.2),
+                        at(20.0, 40.3),
+                        at(20.2, 40.4),
+                    ];
+                    let second = [at(20.0, 40.5), at(20.1, 40.6)];
+                    let last = [at(20.4, 40.5), at(20.4, 40.7)];
+                    let lines = track_lines(&shapes);
+                    assert_eq!(lines.len(), 3);
+                    assert_line(&lines[0], &first);
+                    assert_line(&lines[1], &second);
+                    assert_line(&lines[2], &last);
+                    let alone = at(20.3, 40.3);
+                    let dots = track_dots(&shapes);
+                    assert!(
+                        dots.len() == 1 && dots[0].distance(alone) < 0.05,
+                        "{dots:?}"
+                    );
+
+                    type_gap(&mut window, "30");
+                    let shapes = settled(&mut window);
+                    assert_eq!(gpx_view(&mut window), view);
+                    let lines = track_lines(&shapes);
+                    let whole = [&first[..], &second, &[alone], &last].concat();
+                    assert_eq!(lines.len(), 1);
+                    assert_line(&lines[0], &whole);
+                    assert!(track_dots(&shapes).is_empty());
+
+                    type_gap(&mut window, "29");
+                    let shapes = settled(&mut window);
+                    assert_eq!(track_lines(&shapes).len(), 2);
+                    assert_eq!(track_dots(&shapes).len(), 1);
+                }
+
+                #[test]
+                fn two_tracks_and_two_files_are_never_joined_and_a_still_track_is_a_dot() {
+                    let file = file_of(&[
+                        &[(0, 20.0, 40.0), (60, 20.1, 40.1)],
+                        &[(61, 20.0, 40.2), (120, 20.1, 40.3)],
+                        &[(0, 20.2, 40.0), (60, 20.2, 40.0), (120, 20.2, 40.0)],
+                    ]);
+                    let (mut window, mut reads) = open_with_map("gpx-map-tracks", file);
+                    let other = file_of(&[&[(121, 20.0, 40.4), (180, 20.1, 40.5)]]);
+                    use_track(&mut window, &mut reads, "more.gpx", other);
+                    let shapes = settled(&mut window);
+                    let view = gpx_view(&mut window);
+                    let at = |lat, lon| place_in(&view, &shapes, (lat, lon));
+                    let lines = track_lines(&shapes);
+                    assert_eq!(lines.len(), 3);
+                    for (line, lon) in lines.iter().zip([40.0, 40.2, 40.4]) {
+                        assert_line(line, &[at(20.0, lon), at(20.1, lon + 0.1)]);
+                    }
+                    let dots = track_dots(&shapes);
+                    assert!(dots.len() == 1 && dots[0].distance(at(20.2, 40.0)) < 0.05);
+                }
+
+                #[test]
+                fn over_the_180th_meridian_the_line_leaves_at_one_edge_and_comes_in_at_the_other() {
+                    for east in [true, false] {
+                        let side = if east { 1.0 } else { -1.0 };
+                        let file = file_of(&[&[
+                            (0, 0.0, 170.0 * side),
+                            (60, 10.0, 178.0 * side),
+                            (120, 10.0, -178.0 * side),
+                            // Beyond the map's latitudes.
+                            (180, 89.0, -170.0 * side),
+                        ]]);
+                        let (mut window, mut reads) =
+                            open_with_map(&format!("gpx-map-meridian-{east}"), file);
+                        let shapes = settled(&mut window);
+                        let view = gpx_view(&mut window);
+                        let map = gpx_map_rect(&shapes).unwrap();
+                        assert!(view.world_size() <= view.width);
+                        let at = |lat, lon| place_in(&view, &shapes, (lat, lon));
+                        let lines = track_lines(&shapes);
+                        assert_eq!(lines.len(), 2);
+                        let out = [
+                            at(0.0, 170.0 * side),
+                            at(10.0, 178.0 * side),
+                            at(10.0, 180.0 * side),
+                        ];
+                        let back = [
+                            at(10.0, -180.0 * side),
+                            at(10.0, -178.0 * side),
+                            at(rawstride_map::MAX_LATITUDE, -170.0 * side),
+                        ];
+                        assert_line(&lines[0], &out);
+                        assert_line(&lines[1], &back);
+                        assert!(lines.concat().iter().all(|point| map.contains(*point)));
+
+                        // Not joined there: two dots, and still the whole width.
+                        remove(&mut window, "day.gpx");
+                        settled(&mut window);
+                        let apart =
+                            file_of(&[&[(0, 0.0, 100.0 * side), (600, 0.0, -100.0 * side)]]);
+                        use_track(&mut window, &mut reads, "apart.gpx", apart);
+                        let shapes = settled(&mut window);
+                        assert!(track_lines(&shapes).is_empty());
+                        assert_eq!(track_dots(&shapes).len(), 2);
+                        let view = gpx_view(&mut window);
+                        assert!(view.world_size() <= view.width);
+                        type_gap(&mut window, "10");
+                        assert_eq!(track_lines(&settled(&mut window)).len(), 2);
+                        assert_eq!(gpx_view(&mut window), view);
+                    }
+                }
+
+                fn distance_to(line: &[egui::Pos2], point: egui::Pos2) -> f32 {
+                    line.windows(2)
+                        .map(|ends| {
+                            let way = ends[1] - ends[0];
+                            let part = (point - ends[0]).dot(way) / way.length_sq().max(1e-12);
+                            point.distance(ends[0] + way * part.clamp(0.0, 1.0))
+                        })
+                        .fold(f32::INFINITY, f32::min)
+                }
+
+                #[test]
+                fn the_thinned_line_is_within_half_a_point_of_the_real_one_at_every_zoom() {
+                    // A made-up walk with a new direction every second.
+                    let (mut lat, mut lon, mut seed) = (20.0, 40.0, 1_u32);
+                    let walk: Vec<_> = (0..4_000)
+                        .map(|second| {
+                            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                            lat += f64::from(seed >> 16 & 0xff) / 255.0 * 2e-3 - 0.8e-3;
+                            lon += f64::from(seed >> 24) / 255.0 * 2e-3 - 0.6e-3;
+                            (second, lat, lon)
+                        })
+                        .collect();
+                    let (mut window, _reads) = open_with_map("gpx-map-thin", file_of(&[&walk]));
+                    let shapes = settled(&mut window);
+                    let corners = track_lines(&shapes).concat().len();
+                    assert!((3..2_000).contains(&corners), "{corners}");
+                    let middle = place_in(
+                        &gpx_view(&mut window),
+                        &shapes,
+                        (walk[2_000].1, walk[2_000].2),
+                    );
+                    let mut zooms = Vec::new();
+                    for wheel in [0.0, -100.0, 40.0, 95.0, 95.0] {
+                        if wheel != 0.0 {
+                            whole_wheel(&mut window, middle, wheel);
+                        }
+                        let shapes = settled(&mut window);
+                        let view = gpx_view(&mut window);
+                        zooms.push(view.zoom);
+                        let map = gpx_map_rect(&shapes).unwrap();
+                        let lines = track_lines(&shapes);
+                        let real: Vec<_> = walk
+                            .iter()
+                            .map(|&(_, lat, lon)| place_in(&view, &shapes, (lat, lon)))
+                            .collect();
+                        let mut seen = 0;
+                        for &point in real.iter().filter(|point| map.contains(**point)) {
+                            let nearest = lines.iter().map(|line| distance_to(line, point));
+                            let nearest = nearest.fold(f32::INFINITY, f32::min);
+                            assert!(nearest <= 0.51, "{nearest} at zoom {}", view.zoom);
+                            seen += 1;
+                        }
+                        assert!(seen > 100, "{seen}");
+                        for corner in lines.concat() {
+                            assert!(distance_to(&real, corner) <= 0.51);
+                        }
+                    }
+                    assert!(zooms[4] > zooms[0] + 1.0, "{zooms:?}");
+                }
+
+                /// All of `places` are on the map with some room, and none of the zoom is wasted.
+                fn assert_fits(window: &mut MapWindow, places: &[(f64, f64)]) {
+                    let shapes = settled(window);
+                    let view = gpx_view(window);
+                    let map = gpx_map_rect(&shapes).unwrap();
+                    let mut held = egui::Rect::NOTHING;
+                    for &place in places {
+                        held.extend_with(place_in(&view, &shapes, place));
+                    }
+                    let room = [
+                        held.left() - map.left(),
+                        map.right() - held.right(),
+                        held.top() - map.top(),
+                        map.bottom() - held.bottom(),
+                    ];
+                    let least = room.into_iter().fold(f32::INFINITY, f32::min);
+                    assert!((20.0..=40.0).contains(&least), "{room:?}");
+                }
+
+                const FIRST: [(f64, f64); 3] = [(20.0, 40.0), (20.1, 40.05), (20.0, 40.2)];
+                const SECOND: [(f64, f64); 3] = [(25.0, 45.0), (25.1, 45.05), (25.0, 45.2)];
+
+                #[test]
+                fn the_view_follows_the_track_until_it_is_moved_and_again_after_show_all() {
+                    let held = [taken(8, 0, UTC), taken(10, 1, NO_ZONE)];
+                    let (mut window, mut reads) = open_holding("gpx-map-view", &[0], &held);
+                    let all = "All 2 shown";
+                    use_track(&mut window, &mut reads, "one.gpx", bent(20.0, 40.0));
+                    assert_fits(&mut window, &FIRST);
+
+                    // Every choice, to and fro.
+                    let choices_leave = |window: &mut MapWindow| {
+                        let view = gpx_view(window);
+                        for text in [KEEP, ALTITUDE, KEEP, ALTITUDE] {
+                            window.click_text(text);
+                            assert_eq!(gpx_view(window), view, "{text}");
+                        }
+                        window.click_text(all);
+                        assert_eq!(gpx_view(window), view);
+                        let place = zone_place(window);
+                        window.click(place);
+                        for zone in ["+05:45", "+5", ""] {
+                            replace(window, zone);
+                            assert_eq!(gpx_view(window), view, "{zone}");
+                        }
+                        for gap in ["1", "1440", "5"] {
+                            type_gap(window, gap);
+                            assert_eq!(gpx_view(window), view, "{gap}");
+                        }
+                        window.click_text("The 1 marked");
+                        assert_eq!(gpx_view(window), view);
+                    };
+                    choices_leave(&mut window);
+
+                    // It follows a file that comes and one that goes.
+                    use_track(&mut window, &mut reads, "two.gpx", bent(25.0, 45.0));
+                    let both = [FIRST, SECOND].concat();
+                    assert_fits(&mut window, &both);
+                    remove(&mut window, "one.gpx");
+                    assert_fits(&mut window, &SECOND);
+
+                    let shapes = settled(&mut window);
+                    let before = gpx_view(&mut window);
+                    let by = egui::vec2(60.0, -34.0);
+                    let from = gpx_map_rect(&shapes).unwrap().center();
+                    let place = place_in(&before, &shapes, SECOND[1]);
+                    drag(&mut window, from, by);
+                    let shapes = settled(&mut window);
+                    let moved = gpx_view(&mut window);
+                    assert_eq!(moved.zoom, before.zoom);
+                    let now = place_in(&moved, &shapes, SECOND[1]);
+                    assert!(now.distance(place + by) < 0.05, "{now:?} {place:?}");
+                    choices_leave(&mut window);
+                    use_track(&mut window, &mut reads, "one.gpx", bent(20.0, 40.0));
+                    assert_eq!(gpx_view(&mut window), moved);
+                    remove(&mut window, "two.gpx");
+                    assert_eq!(gpx_view(&mut window), moved);
+
+                    window.click_text("Show All");
+                    assert_fits(&mut window, &FIRST);
+                    use_track(&mut window, &mut reads, "two.gpx", bent(25.0, 45.0));
+                    assert_fits(&mut window, &both);
+
+                    // Zoomed with the buttons, then without any track: the view is forgotten.
+                    let before = gpx_view(&mut window);
+                    window.click_text("+");
+                    assert_eq!(gpx_view(&mut window).zoom, before.zoom + 1.0);
+                    window.click_text("−");
+                    window.click_text("−");
+                    assert_eq!(gpx_view(&mut window).zoom, before.zoom - 1.0);
+                    remove(&mut window, "one.gpx");
+                    assert_eq!(gpx_view(&mut window).zoom, before.zoom - 1.0);
+                    remove(&mut window, "two.gpx");
+                    assert_eq!(gpx_map_rect(&settled(&mut window)), None);
+                    use_track(&mut window, &mut reads, "one.gpx", bent(20.0, 40.0));
+                    assert_fits(&mut window, &FIRST);
+                }
+
+                #[test]
+                fn a_short_track_is_not_shown_closer_than_the_street_zoom_or_the_maps_own() {
+                    for (source, fitted, max) in [
+                        (MapSource::BuiltIn, 12.0, 12.0),
+                        (MapSource::Street, 15.0, 19.0),
+                    ] {
+                        let (mut window, mut reads) =
+                            open_holding(&format!("gpx-map-zoom-{max}"), &[], &[taken(8, 0, UTC)]);
+                        use_street(&mut window);
+                        window.loupe.settings.map_source = source;
+                        use_track(
+                            &mut window,
+                            &mut reads,
+                            "one.gpx",
+                            file_of(&[&[(0, 20.0, 40.0)]]),
+                        );
+                        let zoom = |window: &mut MapWindow| {
+                            let shapes = settled(window);
+                            view_to(window, &shapes, max).zoom
+                        };
+                        assert_eq!(zoom(&mut window), fitted);
+                        let link = visible_menu_label(&settled(&mut window), ATTRIBUTION);
+                        assert_eq!(link.is_some(), source == MapSource::Street);
+                        for _ in 0..6 {
+                            window.click_text("+");
+                        }
+                        assert_eq!(zoom(&mut window), max);
+                        let shapes = settled(&mut window);
+                        let centre = gpx_map_rect(&shapes).unwrap().center();
+                        assert!(track_dots(&shapes)[0].distance(centre) < 0.05);
+                    }
+                }
+
+                #[test]
+                fn the_tabs_own_map_is_left_as_it_is() {
+                    let mut window = MapWindow::new("gpx-map-tab");
+                    let mut reads = Reads::of(&mut window);
+                    window.fill_positions(&[Some((10.0, 10.0)), Some((10.0, 30.0))]);
+                    window.key(egui::Key::T, false);
+                    let shapes = window.until_kept();
+                    let map = sea_rect(&shapes, true).unwrap();
+                    drag(&mut window, map.center(), egui::vec2(30.0, 20.0));
+                    window.frame(vec![]);
+                    let before = window.tab().map.clone();
+                    assert!(before.shown && before.view.is_some() && before.area.is_some());
+
+                    let mut worker = open(&mut window, &[]);
+                    finish(&mut window, &mut worker);
+                    use_track(&mut window, &mut reads, "day.gpx", bent(20.0, 40.0));
+                    let shapes = settled(&mut window);
+                    let own = gpx_view(&mut window);
+                    let place = gpx_map_rect(&shapes).unwrap().center();
+                    drag(&mut window, place, egui::vec2(-50.0, 25.0));
+                    whole_wheel(&mut window, place, 120.0);
+                    // The tab's map behind has the same buttons, drawn before these.
+                    let button = |window: &mut MapWindow, label: &str| {
+                        let shapes = settled(window);
+                        let place = shapes.iter().rev().find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text) if text.galley.text() == label => {
+                                Some(text.visual_bounding_rect().center())
+                            }
+                            _ => None,
+                        });
+                        let place = place.unwrap_or_else(|| panic!("no {label}"));
+                        assert!(gpx_map_rect(&shapes).unwrap().contains(place));
+                        window.click(place);
+                    };
+                    button(&mut window, "+");
+                    assert_ne!(gpx_view(&mut window), own);
+                    button(&mut window, "Show All");
+                    assert_eq!(gpx_view(&mut window), own);
+                    window.click_text("Cancel");
+                    window.frame(vec![]);
+                    assert_eq!(window.tab().map, before);
+                }
+
+                /// `draw_map` starts the pins' thread only while it has no background of its own.
+                #[test]
+                fn the_tabs_map_has_its_pins_when_it_is_first_opened_after_the_window() {
+                    let mut window = MapWindow::new("gpx-map-pins");
+                    let mut reads = Reads::of(&mut window);
+                    window.fill_positions(&[Some((10.0, 10.0)), Some((10.0, 30.0))]);
+                    let mut worker = open(&mut window, &[]);
+                    finish(&mut window, &mut worker);
+                    use_track(&mut window, &mut reads, "day.gpx", bent(20.0, 40.0));
+                    assert!(gpx_map_rect(&settled(&mut window)).is_some());
+                    window.click_text("Cancel");
+                    window.key(egui::Key::T, false);
+                    frames_until(&mut window, "both pins", |_, shapes| {
+                        pin_centres(shapes).len() == 2
+                    });
+                }
+
+                #[test]
+                fn the_wheel_zooms_over_the_map_and_scrolls_the_window_outside_it() {
+                    let (mut window, mut reads) =
+                        open_holding("gpx-map-wheel", &[], &[taken(8, 0, UTC)]);
+                    use_street(&mut window);
+                    (window.width, window.height) = (1000.0, 380.0);
+                    use_track(&mut window, &mut reads, "day.gpx", bent(20.0, 40.0));
+                    let state = |window: &mut MapWindow| {
+                        let shapes = settled(window);
+                        let map = gpx_map_rect(&shapes).unwrap();
+                        (map, view_to(window, &shapes, 19.0), shapes)
+                    };
+                    // Scrolled until most of the map is seen, with its buttons and its link.
+                    let (top, view, shapes) = state(&mut window);
+                    let outside = visible_menu_label(&shapes, FILES).unwrap();
+                    whole_wheel(&mut window, outside, -90.0);
+                    let (map, same, _) = state(&mut window);
+                    assert!(map.top() < top.top() - 80.0, "{map:?} {top:?}");
+                    assert_eq!(same, view);
+
+                    // The place under the pointer stays there.
+                    let pointer = egui::pos2(map.center().x + 100.0, map.top() + 90.0);
+                    let under = |view: &MapView| {
+                        let at = pointer - map.min;
+                        view.to_world_point([at.x.into(), at.y.into()])
+                    };
+                    whole_wheel(&mut window, pointer, 120.0);
+                    let (after, zoomed, shapes) = state(&mut window);
+                    assert_eq!(after, map);
+                    assert!((zoomed.zoom - view.zoom - 1.2).abs() < 0.01, "{zoomed:?}");
+                    let (a, b) = (under(&view), under(&zoomed));
+                    assert!((a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9);
+
+                    // Over a button and the link.
+                    let mut last = zoomed.zoom;
+                    for text in ["Show All", ATTRIBUTION] {
+                        let place = visible_menu_label(&shapes, text);
+                        let place = place.unwrap_or_else(|| panic!("no {text}"));
+                        whole_wheel(&mut window, place, 50.0);
+                        let (after, view, _) = state(&mut window);
+                        assert_eq!(after, map, "{text}");
+                        assert!(
+                            (view.zoom - last - 0.5).abs() < 0.01,
+                            "{text}: {}",
+                            view.zoom
+                        );
+                        last = view.zoom;
+                    }
+                    // At both ends of the zoom, both ways.
+                    for (wheel, end) in [(3_000.0, 19.0), (-3_000.0, 0.0)] {
+                        for _ in 0..2 {
+                            whole_wheel(&mut window, pointer, wheel);
+                            let (after, view, _) = state(&mut window);
+                            assert_eq!((after, view.zoom), (map, end));
+                        }
+                    }
+                    // And the window still scrolls outside.
+                    let shapes = settled(&mut window);
+                    let outside = visible_menu_label(&shapes, ALTITUDE).unwrap();
+                    whole_wheel(&mut window, outside, 60.0);
+                    assert!(state(&mut window).0.top() > map.top() + 50.0);
+                }
+
+                #[test]
+                fn the_street_map_comes_from_the_contact_sheet_and_its_tiles_are_let_go() {
+                    let (mut window, mut reads) =
+                        open_holding("gpx-map-street", &[], &[taken(8, 0, UTC)]);
+                    use_street(&mut window);
+                    window.loupe.settings.shell.inspector_location = Collapsed;
+                    add(&mut window, &["day.gpx"]);
+                    settled(&mut window);
+                    assert!(!window.loupe.frame_draws_map());
+                    assert_eq!(window.net.starts.load(SeqCst), 0);
+                    quiet(&mut window);
+
+                    // From here on without input.
+                    reads.answer("day.gpx", Ok(bent(20.0, 40.0)));
+                    let drawn = |window: &MapWindow, shapes: &[egui::epaint::ClippedShape]| {
+                        gpx_map_rect(shapes).is_some() && {
+                            let tiles = view_tiles(&view_to(window, shapes, 19.0));
+                            assert!(!tiles.is_empty());
+                            tile_meshes(shapes, &texture_ids(window, &tiles)).len() == tiles.len()
+                        }
+                    };
+                    let shapes = quiet_until(&mut window, &reads, "every tile", drawn);
+                    let tiles = view_tiles(&view_to(&window, &shapes, 19.0));
+                    let source = TileSource::openstreetmap();
+                    let paths: Vec<_> = tiles.iter().map(|&(tile, _)| source.path(tile)).collect();
+                    assert_eq!(*window.net.paths.lock().unwrap(), paths);
+                    assert_eq!(window.net.starts.load(SeqCst), 1);
+                    // The line is over the tiles.
+                    let last = tile_meshes(&shapes, &texture_ids(&window, &tiles));
+                    let last = last.iter().map(|mesh| mesh.0).max().unwrap();
+                    assert!(track_lines(&shapes[..last]).is_empty());
+                    assert_eq!(track_lines(&shapes[last..]).len(), 1);
+
+                    let link = visible_menu_label(&shapes, ATTRIBUTION).unwrap();
+                    window.click(link);
+                    assert_eq!(opened_pages().len(), 1);
+                    let view = view_to(&window, &shapes, 19.0);
+                    let shapes = settled(&mut window);
+                    assert_eq!(view_to(&window, &shapes, 19.0), view);
+
+                    // A place whose tiles cannot be fetched.
+                    window.net.failing.store(true, SeqCst);
+                    let from = gpx_map_rect(&settled(&mut window)).unwrap().center();
+                    drag(&mut window, from, egui::vec2(-400.0, 0.0));
+                    let shapes = window.wait_for_text(FAILED_LINE);
+                    let line = visible_menu_label(&shapes, FAILED_LINE).unwrap();
+                    assert!(gpx_map_rect(&shapes).unwrap().contains(line));
+
+                    window.click_text("Cancel");
+                    window.frame(vec![]);
+                    assert!(window.loupe.tile_textures.is_empty());
+                    assert!(window.loupe.tile_textures.is_sent(TileUse::MatchGpx, &[]));
+                    assert!(!window.loupe.frame_draws_map());
+                }
+
+                /// The window has its largest height already, so its size asks for no frame.
+                #[test]
+                fn the_street_map_comes_without_input_when_the_window_does_not_grow() {
+                    let (mut window, mut reads) =
+                        open_holding("gpx-map-street-low", &[], &[taken(8, 0, UTC)]);
+                    use_street(&mut window);
+                    window.height = 220.0;
+                    add(&mut window, &["day.gpx"]);
+                    settled(&mut window);
+                    quiet(&mut window);
+                    let before = window_size(&window);
+                    reads.answer("day.gpx", Ok(bent(20.0, 40.0)));
+                    let sent = |window: &MapWindow, _: &[egui::epaint::ClippedShape]| {
+                        !window.loupe.tile_textures.is_sent(TileUse::MatchGpx, &[])
+                    };
+                    quiet_until(&mut window, &reads, "tiles asked for", sent);
+                    quiet_until(&mut window, &reads, "a tile drawn", |window, _| {
+                        window.net.calls() > 0 && !window.loupe.tile_textures.is_empty()
+                    });
+                    assert_eq!(window_size(&window), before);
+                }
+
+                #[test]
+                fn input_from_the_dialogs_time_leaves_the_map_as_it_is() {
+                    let (mut window, mut reads) =
+                        open_holding("gpx-map-dialog", &[], &[taken(8, 0, UTC)]);
+                    use_street(&mut window);
+                    use_track(&mut window, &mut reads, "day.gpx", bent(20.0, 40.0));
+                    let shapes = settled(&mut window);
+                    let place = |text| visible_menu_label(&shapes, text).unwrap();
+                    let map = gpx_map_rect(&shapes).unwrap();
+                    let middle = map.center();
+                    let view = |window: &mut MapWindow| {
+                        let shapes = settled(window);
+                        view_to(window, &shapes, 19.0)
+                    };
+                    // Moved, so that Show All would change it.
+                    drag(&mut window, middle, egui::vec2(40.0, 10.0));
+                    let kept = view(&mut window);
+                    for text in ["+", "−", "Show All", ATTRIBUTION] {
+                        let events = click_events(place(text));
+                        window.click_text("Add…");
+                        window.frame(events.clone());
+                        assert_eq!(view(&mut window), kept, "{text}");
+                    }
+                    assert!(opened_pages().is_empty());
+
+                    // A drag, and one that ends after the dialog's time.
+                    let there = middle + egui::vec2(50.0, 30.0);
+                    let moved = egui::Event::PointerMoved;
+                    let line = track_lines(&settled(&mut window));
+                    window.click_text("Add…");
+                    for events in [
+                        vec![moved(middle), press(middle, true), moved(there)],
+                        vec![moved(middle)],
+                        vec![moved(there)],
+                        vec![press(there, false)],
+                    ] {
+                        // Not moved for a single frame either.
+                        assert_eq!(track_lines(&window.frame(events)), line);
+                    }
+                    assert_eq!(view(&mut window), kept);
+
+                    // The whole movement of a wheel.
+                    window.click_text("Add…");
+                    window.frame(vec![moved(middle), turn(400.0)]);
+                    assert!(window.ctx.input(|input| input.is_scrolling()));
+                    wheel_ends(&mut window);
+                    assert_eq!(view(&mut window), kept);
+                    assert_eq!(gpx_map_rect(&settled(&mut window)), Some(map));
+
+                    // The same input later is the user's.
+                    whole_wheel(&mut window, middle, 100.0);
+                    let zoomed = view(&mut window);
+                    assert!((zoomed.zoom - kept.zoom - 1.0).abs() < 0.01);
+                    window.frame(click_events(place("+")));
+                    assert!(view(&mut window).zoom > zoomed.zoom + 0.9);
+                    window.frame(click_events(place(ATTRIBUTION)));
+                    assert_eq!(opened_pages().len(), 1);
+                    window.time += 1.0;
+                    window.frame(click_events(place("Show All")));
+                    assert_fits_street(&mut window);
+                }
+
+                fn assert_fits_street(window: &mut MapWindow) {
+                    let shapes = settled(window);
+                    let view = view_to(window, &shapes, 19.0);
+                    let map = gpx_map_rect(&shapes).unwrap().shrink(20.0);
+                    for place in FIRST {
+                        assert!(map.contains(place_in(&view, &shapes, place)));
+                    }
+                }
+
+                #[test]
+                fn the_map_takes_no_focus_and_its_buttons_keep_theirs() {
+                    let (mut window, mut reads) =
+                        open_holding("gpx-map-focus", &[], &[taken(8, 0, UTC)]);
+                    use_street(&mut window);
+                    add(&mut window, &["day.gpx"]);
+                    let place = gap_place(&mut window);
+                    window.click(place);
+                    let gap = focused(&window).expect("the gap has the focus");
+                    // The map comes.
+                    reads.answer("day.gpx", Ok(bent(20.0, 40.0)));
+                    wait_for_tracks(&mut window, &reads);
+                    let map = gpx_map_rect(&settled(&mut window)).unwrap();
+                    assert_eq!(focused(&window), Some(gap));
+
+                    // Remove, Add…, the gap, two boxes, three buttons, the link and Cancel.
+                    let mut stops = Vec::new();
+                    for _ in 0..20 {
+                        window.key(egui::Key::Tab, false);
+                        window.frame(vec![]);
+                        let id = focused(&window).expect("the focus is somewhere");
+                        assert_ne!(window.ctx.read_response(id).unwrap().rect, map);
+                        if !stops.contains(&id) {
+                            stops.push(id);
+                        }
+                    }
+                    assert_eq!(stops.len(), 10);
+                    let on_map: Vec<_> = stops
+                        .into_iter()
+                        .filter(|&id| map.contains_rect(window.ctx.read_response(id).unwrap().rect))
+                        .collect();
+                    assert_eq!(on_map.len(), 4);
+                    // A row above and the images' lines below change none of them.
+                    for (index, id) in on_map.into_iter().enumerate() {
+                        window.ctx.memory_mut(|memory| memory.request_focus(id));
+                        window.frame(vec![]);
+                        window
+                            .loupe
+                            .add_gpx_files(vec![window.dir.join(format!("row-{index}.gpx"))]);
+                        settled(&mut window);
+                        assert_eq!(focused(&window), Some(id), "{index}");
+                    }
+
+                    window.click(map.center());
+                    settled(&mut window);
+                    let on = focused(&window).and_then(|id| window.ctx.read_response(id));
+                    assert!(on.is_none_or(|on| on.rect.size() != map.size()));
+
+                    // The map goes. The click took the focus away.
+                    remove(&mut window, "day.gpx");
+                    window.ctx.memory_mut(|memory| memory.request_focus(gap));
+                    assert_eq!(gpx_map_rect(&settled(&mut window)), None);
+                    assert_eq!(focused(&window), Some(gap));
                 }
             }
         }

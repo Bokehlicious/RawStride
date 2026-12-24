@@ -1,0 +1,368 @@
+//! The map of the Match GPX Track window (ADR 0028 L7): the line of its tracks and the map's view.
+//! The input and the drawing are the window's.
+
+use std::fmt;
+use std::time::Duration;
+
+use rawstride_map::{
+    GpxTime, GpxTrack, MapView, WorldPoint, clip_line, simplify_line, tile_zoom, to_world,
+};
+
+use crate::KeptView;
+use crate::map_draw::LOCATION_STREET_ZOOM;
+use crate::match_gpx_files::{GpxState, ListedGpx};
+
+/// The room between the track and the map's edges, in points.
+const TRACK_MARGIN: f64 = 30.0;
+
+/// How far the thinned line can be from the real one, in points on the screen.
+const LINE_TOLERANCE: f64 = 0.5;
+
+/// The width of the line, in points. A piece that is shorter is a dot.
+pub const TRACK_WIDTH: f64 = 3.0;
+
+/// How far outside the map the line goes on, so that its cut ends are not seen, in points.
+const OUTSIDE: f64 = 10.0;
+
+/// What is drawn of a track, in points from the map's upper left corner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TrackPiece {
+    Line(Vec<[f64; 2]>),
+    Dot([f64; 2]),
+}
+
+#[derive(Clone, Copy)]
+struct TrackPoint {
+    time: GpxTime,
+    at: WorldPoint,
+}
+
+/// A part of a track without a break, thinned.
+struct Piece {
+    line: Vec<WorldPoint>,
+    bounds: Bounds,
+}
+
+struct Thinned {
+    longest_gap: Duration,
+    whole_zoom: u8,
+    pieces: Vec<Piece>,
+}
+
+/// The tracks of the usable files on the map, and what the map shows of the world.
+#[derive(Default)]
+pub struct GpxMap {
+    /// The files the tracks are from, in order.
+    files: Vec<u64>,
+    /// Each track's points as the matcher uses them.
+    tracks: Vec<Vec<TrackPoint>>,
+    /// `None` without a track.
+    bounds: Option<Bounds>,
+    /// Where the user left the map; `None` while it shows all of the track.
+    kept: Option<KeptView>,
+    thinned: Option<Thinned>,
+    #[cfg(test)]
+    times_thinned: usize,
+}
+
+impl fmt::Debug for GpxMap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GpxMap")
+            .field("files", &self.files)
+            .field("kept", &self.kept)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GpxMap {
+    /// Takes the tracks of the usable files. False when there is none: then the view is forgotten
+    /// too.
+    pub fn set_files(&mut self, files: &[ListedGpx]) -> bool {
+        let usable = || {
+            files.iter().filter_map(|file| match &file.state {
+                GpxState::Usable(usable) => Some((file.id(), usable)),
+                GpxState::Reading | GpxState::Refused(_) => None,
+            })
+        };
+        if !usable().map(|(id, _)| id).eq(self.files.iter().copied()) {
+            self.files = usable().map(|(id, _)| id).collect();
+            self.tracks = usable()
+                .flat_map(|(_, usable)| usable.tracks.iter().map(points_in_time_order))
+                .collect();
+            self.bounds = bounds_of_tracks(&self.tracks);
+            self.thinned = None;
+        }
+        if self.bounds.is_none() {
+            self.kept = None;
+        }
+        self.bounds.is_some()
+    }
+
+    /// What a map of `width` × `height` points shows; `None` without a track or without room.
+    pub fn view(&self, width: f64, height: f64, max_zoom: f64) -> Option<MapView> {
+        let bounds = self.bounds?;
+        let mut view = MapView::new(width, height, max_zoom)?;
+        if let Some(kept) = self.kept {
+            view.centre = kept.centre;
+            view.zoom = kept.zoom.min(max_zoom);
+        } else {
+            view.fit(bounds.min, bounds.max, TRACK_MARGIN);
+            view.zoom = view.zoom.min(LOCATION_STREET_ZOOM);
+        }
+        // Keeps the centre inside the world at this zoom.
+        view.set_size(width, height);
+        Some(view)
+    }
+
+    /// The user has moved or zoomed the map to `view`.
+    pub fn keep(&mut self, view: &MapView) {
+        self.kept = Some(KeptView {
+            centre: view.centre,
+            zoom: view.zoom,
+        });
+    }
+
+    /// The map shows all of the track again, also when a file comes or goes.
+    pub fn show_all(&mut self) {
+        self.kept = None;
+    }
+
+    /// What is seen of the tracks in `view`. A track is broken where two points are further apart
+    /// than `longest_gap`, since it gives no position there.
+    pub fn pieces(&mut self, longest_gap: Duration, view: &MapView) -> Vec<TrackPiece> {
+        let whole_zoom = tile_zoom(view);
+        let made = self.thinned.take().filter(|thinned| {
+            thinned.longest_gap == longest_gap && thinned.whole_zoom == whole_zoom
+        });
+        let thinned = made.unwrap_or_else(|| {
+            #[cfg(test)]
+            {
+                self.times_thinned += 1;
+            }
+            Thinned {
+                longest_gap,
+                whole_zoom,
+                pieces: thinned_pieces(&self.tracks, longest_gap, whole_zoom),
+            }
+        });
+        let min = view.to_world_point([-OUTSIDE, -OUTSIDE]);
+        let max = view.to_world_point([view.width + OUTSIDE, view.height + OUTSIDE]);
+        let mut seen = Vec::new();
+        for Piece { line, bounds } in &thinned.pieces {
+            if bounds.length() * view.world_size() < TRACK_WIDTH {
+                seen.push(TrackPiece::Dot(view.to_screen(bounds.centre())));
+                continue;
+            }
+            // Clipped here, since a place far outside the map is not exact in the drawing's `f32`.
+            for line in clip_line(line, min, max) {
+                let line = line.into_iter().map(|point| view.to_screen(point));
+                seen.push(TrackPiece::Line(line.collect()));
+            }
+        }
+        self.thinned = Some(thinned);
+        seen
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    min: WorldPoint,
+    max: WorldPoint,
+}
+
+impl Bounds {
+    fn around(points: impl IntoIterator<Item = WorldPoint>) -> Option<Self> {
+        let mut points = points.into_iter();
+        let first = points.next()?;
+        let start = Self {
+            min: first,
+            max: first,
+        };
+        Some(points.fold(start, |bounds, point| Self {
+            min: WorldPoint {
+                x: bounds.min.x.min(point.x),
+                y: bounds.min.y.min(point.y),
+            },
+            max: WorldPoint {
+                x: bounds.max.x.max(point.x),
+                y: bounds.max.y.max(point.y),
+            },
+        }))
+    }
+
+    fn length(&self) -> f64 {
+        (self.max.x - self.min.x).hypot(self.max.y - self.min.y)
+    }
+
+    fn centre(&self) -> WorldPoint {
+        WorldPoint {
+            x: self.min.x.midpoint(self.max.x),
+            y: self.min.y.midpoint(self.max.y),
+        }
+    }
+}
+
+/// The points that `TrackMatcher::new` keeps: in time order, and of several at one time the first
+/// in the file.
+fn points_in_time_order(track: &GpxTrack) -> Vec<TrackPoint> {
+    let mut points: Vec<_> = track
+        .points
+        .iter()
+        .filter_map(|point| {
+            Some(TrackPoint {
+                time: point.time,
+                at: to_world(point.position)?,
+            })
+        })
+        .collect();
+    // The sort is stable.
+    points.sort_by_key(|point| point.time);
+    points.dedup_by_key(|point| point.time);
+    points
+}
+
+/// All of the tracks, whatever the longest gap, so that a choice of it never moves the map.
+fn bounds_of_tracks(tracks: &[Vec<TrackPoint>]) -> Option<Bounds> {
+    let mut bounds = Bounds::around(tracks.iter().flatten().map(|point| point.at))?;
+    let mut steps = tracks.iter().flat_map(|track| track.windows(2));
+    if steps.any(|step| matches!(step, [a, b] if over_the_edge(a.at, b.at).is_some())) {
+        bounds.min.x = 0.0;
+        bounds.max.x = 1.0;
+    }
+    Some(bounds)
+}
+
+/// The pieces of the tracks, thinned enough for every zoom from `whole_zoom` up to the next one.
+fn thinned_pieces(tracks: &[Vec<TrackPoint>], longest_gap: Duration, whole_zoom: u8) -> Vec<Piece> {
+    let largest_world = rawstride_map::TILE_SIZE * (f64::from(whole_zoom) + 1.0).exp2();
+    tracks
+        .iter()
+        .flat_map(|track| broken(track, longest_gap))
+        .filter_map(|line| {
+            Some(Piece {
+                bounds: Bounds::around(line.iter().copied())?,
+                line: simplify_line(&line, LINE_TOLERANCE / largest_world),
+            })
+        })
+        .collect()
+}
+
+/// The track's pieces: broken in a gap longer than `longest_gap`, and at the map's edge where it
+/// crosses the 180th meridian.
+fn broken(track: &[TrackPoint], longest_gap: Duration) -> Vec<Vec<WorldPoint>> {
+    let mut pieces = Vec::new();
+    let mut piece = Vec::new();
+    let mut last: Option<TrackPoint> = None;
+    for &point in track {
+        if let Some(last) = last {
+            if nanos_between(last.time, point.time) > longest_gap.as_nanos() {
+                pieces.push(std::mem::take(&mut piece));
+            } else if let Some((out, back)) = over_the_edge(last.at, point.at) {
+                piece.push(out);
+                pieces.push(std::mem::replace(&mut piece, vec![back]));
+            }
+        }
+        piece.push(point.at);
+        last = Some(point);
+    }
+    pieces.push(piece);
+    pieces
+}
+
+fn nanos_between(a: GpxTime, b: GpxTime) -> u128 {
+    let nanos = |time: GpxTime| i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos);
+    nanos(a).abs_diff(nanos(b))
+}
+
+/// Where the way from `a` to `b` leaves the map and comes back when the short way crosses the
+/// 180th meridian, which the matcher takes too.
+fn over_the_edge(a: WorldPoint, b: WorldPoint) -> Option<(WorldPoint, WorldPoint)> {
+    let way = b.x - a.x;
+    if way.abs() <= 0.5 {
+        return None;
+    }
+    let (out, back) = if way < 0.0 { (1.0, 0.0) } else { (0.0, 1.0) };
+    let short_way = way + out - back;
+    let part = ((out - a.x) / short_way).clamp(0.0, 1.0);
+    let y = a.y + (b.y - a.y) * part;
+    Some((WorldPoint { x: out, y }, WorldPoint { x: back, y }))
+}
+
+#[cfg(test)]
+mod tests {
+    use rawstride_map::{GpxPoint, LatLon};
+
+    use super::*;
+
+    /// A bent track with a point each minute.
+    fn map() -> GpxMap {
+        let points = (0..200_i32).map(|minute| GpxPoint {
+            time: GpxTime {
+                seconds: i64::from(minute) * 60,
+                nanos: 0,
+            },
+            position: LatLon {
+                lat: 20.0 + f64::from(minute % 7) * 0.01,
+                lon: 40.0 + f64::from(minute) * 0.01,
+            },
+            altitude: None,
+        });
+        let track = GpxTrack {
+            points: points.collect(),
+        };
+        let tracks = vec![points_in_time_order(&track)];
+        GpxMap {
+            bounds: bounds_of_tracks(&tracks),
+            tracks,
+            ..GpxMap::default()
+        }
+    }
+
+    #[test]
+    fn the_line_is_thinned_again_only_for_another_gap_or_whole_zoom() {
+        let mut map = map();
+        let gap = Duration::from_secs(300);
+        let mut view = map.view(880.0, 288.0, 12.0).unwrap();
+        view.zoom = 8.25;
+        map.pieces(gap, &view);
+        assert_eq!(map.times_thinned, 1);
+        view.zoom = 8.99;
+        view.pan_by(40.0, -20.0);
+        map.pieces(gap, &view);
+        assert_eq!(map.times_thinned, 1);
+        for (zoom, gap, times) in [(9.0, 300, 2), (8.9, 300, 3), (8.9, 30, 4), (8.1, 30, 4)] {
+            view.zoom = zoom;
+            map.pieces(Duration::from_secs(gap), &view);
+            assert_eq!(map.times_thinned, times, "{zoom} {gap}");
+        }
+    }
+
+    #[test]
+    fn a_kept_view_is_never_past_the_maps_largest_zoom() {
+        let mut map = map();
+        let mut view = map.view(880.0, 288.0, 19.0).unwrap();
+        view.zoom = 17.0;
+        map.keep(&view);
+        for (max_zoom, zoom) in [(19.0, 17.0), (12.0, 12.0), (19.0, 17.0)] {
+            assert_eq!(map.view(880.0, 288.0, max_zoom).unwrap().zoom, zoom);
+        }
+    }
+
+    #[test]
+    fn far_outside_the_map_the_line_is_cut() {
+        let mut map = map();
+        let mut view = map.view(880.0, 288.0, 19.0).unwrap();
+        // A corner of the track: the points between corners are thinned away.
+        view.centre = map.tracks[0][104].at;
+        view.zoom = 19.0;
+        let pieces = map.pieces(Duration::from_secs(300), &view);
+        let [TrackPiece::Line(line)] = pieces.as_slice() else {
+            panic!("{pieces:?}");
+        };
+        let corner = |&[x, y]: &[f64; 2]| (x - 440.0).hypot(y - 144.0) < 0.01;
+        assert!(line.iter().any(corner), "{line:?}");
+        for [x, y] in line {
+            assert!((-10.1..=890.1).contains(x) && (-10.1..=298.1).contains(y));
+        }
+    }
+}

@@ -71,6 +71,7 @@ mod map_text;
 mod map_tiles;
 pub mod match_gpx;
 pub mod match_gpx_files;
+pub mod match_gpx_map;
 mod match_gpx_text;
 pub mod meta_filter;
 mod monitor_profile;

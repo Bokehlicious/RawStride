@@ -1,20 +1,33 @@
 //! The Match GPX Track window (ADR 0028 L7): the GPX files, the images, the choices and how many
-//! images get a position. It writes nothing.
+//! images get a position, with the tracks on a map. It writes nothing.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rawstride::computer_zone::OffsetAt;
+use rawstride::map_draw::{StreetMap, map_controls, open_copyright_page, paint_track};
 use rawstride::match_gpx::{ImageList, LONGEST_GAP_MINUTES, MatchGpx, ZoneChoice, typed_gap};
+use rawstride::match_gpx_map::GpxMap;
 use rawstride::{
-    CaptureWindowText, MatchGpxWindowText as Text, capture_window_text, match_gpx_count_lines,
-    match_gpx_file_names, match_gpx_file_text, match_gpx_images_text, match_gpx_list_text,
-    match_gpx_reading_text, match_gpx_window_text, match_gpx_write_text, match_gpx_zone_text,
-    parse_zone, zone_error_text,
+    CaptureWindowText, MatchGpxWindowText as Text, Theme, capture_window_text,
+    match_gpx_count_lines, match_gpx_file_names, match_gpx_file_text, match_gpx_images_text,
+    match_gpx_list_text, match_gpx_reading_text, match_gpx_window_text, match_gpx_write_text,
+    match_gpx_zone_text, parse_zone, zone_error_text,
 };
 use rawstride_metadata::TimeAndPositionRead;
 
-use crate::{PANEL_ROW_SPACING, WINDOW_POLL_INTERVAL, button_row, with_field_border};
+use crate::{
+    PANEL_ROW_SPACING, WINDOW_POLL_INTERVAL, button_row, button_row_height, with_field_border,
+};
+
+/// The window's width, and the part of the program window's that it takes at most (L7-Q34).
+const WIDTH: f32 = 900.0;
+const LARGEST_PART_OF_WIDTH: f32 = 0.9;
+/// The part of the program window's height that the window takes at most.
+const LARGEST_PART_OF_HEIGHT: f32 = 0.95;
+/// The map's part of the program window's height, and its least height (L7-Q33).
+const MAP_PART_OF_HEIGHT: f32 = 0.36;
+const LEAST_MAP_HEIGHT: f32 = 200.0;
 
 /// What the user asks the program for.
 pub(crate) enum Request {
@@ -23,8 +36,20 @@ pub(crate) enum Request {
     ChooseFiles,
 }
 
+/// What the window's map is drawn with.
+pub(crate) struct MapLook<'a> {
+    pub street: StreetMap<'a>,
+    pub max_zoom: f64,
+    pub theme: Theme,
+}
+
 pub(crate) struct MatchGpxWindow {
     gpx: MatchGpx,
+    map: GpxMap,
+    /// The map was there when the window was last drawn.
+    map_shown: bool,
+    /// The window's size when it was last drawn.
+    size: egui::Vec2,
     /// The computer's zone, for the files' times.
     offset_at: OffsetAt,
     /// The text of the zone's field, kept while the field is hidden.
@@ -35,18 +60,29 @@ pub(crate) struct MatchGpxWindow {
     /// The last frame, by egui's number, whose clicks and Escape were made in the file dialog's
     /// time.
     dialog_input_until: Option<u64>,
+    /// The wheel's movement, which egui spreads over several frames, began in the file dialog's
+    /// time.
+    dialog_wheel: bool,
 }
 
 impl MatchGpxWindow {
     pub fn new(gpx: MatchGpx, offset_at: OffsetAt) -> Self {
         Self {
             gpx,
+            map: GpxMap::default(),
+            map_shown: false,
+            size: egui::Vec2::ZERO,
             offset_at,
             zone: String::new(),
             reading: true,
             focus_cancel: true,
             dialog_input_until: None,
+            dialog_wheel: false,
         }
+    }
+
+    pub fn shows_map(&self) -> bool {
+        self.map_shown
     }
 
     /// What the metadata read has given since the last frame, and whether no more comes.
@@ -84,23 +120,32 @@ impl MatchGpxWindow {
     }
 
     /// Escape closes an open list before the window.
-    pub fn draw(&mut self, ctx: &egui::Context) -> Option<Request> {
+    pub fn draw(&mut self, ctx: &egui::Context, mut look: MapLook) -> Option<Request> {
         if self.reading {
             // The worker's answers wake nobody.
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
         let from_dialog = self.has_dialog_input(ctx);
+        self.dialog_wheel &= ctx.input(|input| input.is_scrolling());
+        self.dialog_wheel |= from_dialog && ctx.input(|input| input.is_scrolling());
         // The answers taken in can show the zone's field, and with it bring its text into use.
         let files_zone = self.update_zone();
         let focus_cancel = std::mem::take(&mut self.focus_cancel);
         let screen = ctx.content_rect();
         let modal = egui::Modal::new(egui::Id::unique("match-gpx-track")).show(ctx, |ui| {
             // A fixed width: the window does not change with the lines that come and go.
-            ui.set_width((screen.width() * 0.9).min(540.0));
+            let frame = egui::Frame::popup(ui.style()).total_margin().sum();
+            ui.set_width((screen.width() * LARGEST_PART_OF_WIDTH).min(WIDTH) - frame.x);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.heading(match_gpx_window_text(Text::Title));
+            // The buttons below are always seen. Without the least height the area would only grow
+            // a little in each frame.
+            let above = ui.cursor().top() - ui.min_rect().top();
+            let below = ui.spacing().item_spacing.y + PANEL_ROW_SPACING + button_row_height(ui);
+            let room = screen.height() * LARGEST_PART_OF_HEIGHT - frame.y - above - below;
             let ((add, remove), write) = egui::ScrollArea::vertical()
-                .max_height(screen.height() * 0.75)
+                .max_height(room.max(0.0))
+                .min_scrolled_height(room.max(0.0))
                 .show(ui, |ui| {
                     let asked = self.draw_files(ui, files_zone);
                     ui.add_space(PANEL_ROW_SPACING);
@@ -114,6 +159,8 @@ impl MatchGpxWindow {
                         // The files' times are drawn already.
                         ctx.request_repaint();
                     }
+                    let height = (screen.height() * MAP_PART_OF_HEIGHT).max(LEAST_MAP_HEIGHT);
+                    self.draw_map(ui, height, from_dialog, &mut look);
                     ui.add_space(PANEL_ROW_SPACING);
                     (asked, self.draw_counts(ui))
                 })
@@ -130,6 +177,12 @@ impl MatchGpxWindow {
             }
             (cancel.clicked(), add, remove)
         });
+        let size = modal.response.rect.size();
+        if self.size != size {
+            // It is drawn in its right place first in the next frame.
+            self.size = size;
+            ctx.request_repaint();
+        }
         // Asked in every frame: it also takes the Escape away.
         let close = modal.should_close();
         let (cancel, add, remove) = modal.inner;
@@ -277,6 +330,68 @@ impl MatchGpxWindow {
         }
     }
 
+    /// The map with the tracks, only while there is one. Input `from_dialog` leaves it as it is.
+    fn draw_map(&mut self, ui: &mut egui::Ui, height: f32, from_dialog: bool, look: &mut MapLook) {
+        let shown = self.map.set_files(self.gpx.files());
+        if self.map_shown != shown {
+            // The street map's tiles are asked for from the next frame on.
+            self.map_shown = shown;
+            ui.ctx().request_repaint();
+        }
+        if !shown {
+            return;
+        }
+        ui.add_space(PANEL_ROW_SPACING);
+        fixed_scope(ui, "match-gpx-track-map", |ui| {
+            let (id, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+            let (width, height) = (f64::from(rect.width()), f64::from(rect.height()));
+            let Some(view) = self.map.view(width, height, look.max_zoom) else {
+                return;
+            };
+            let mut changed = view;
+            // Not `Sense::drag()`, which takes the focus.
+            let response = ui.interact(rect, id, egui::Sense::DRAG);
+            if ui.rect_contains_pointer(rect)
+                && let Some(pointer) = ui.ctx().pointer_hover_pos()
+            {
+                // Taken from the list around the map in any case.
+                let wheel = ui.input_mut(|input| std::mem::take(&mut input.smooth_scroll_delta).y);
+                if wheel != 0.0 && !self.dialog_wheel {
+                    let at = pointer - rect.min;
+                    let zoom = changed.zoom + f64::from(wheel) / 100.0;
+                    changed.zoom_at(zoom, [f64::from(at.x), f64::from(at.y)]);
+                }
+            }
+            if response.dragged_by(egui::PointerButton::Primary) && !from_dialog {
+                let by = response.drag_delta();
+                changed.pan_by(f64::from(by.x), f64::from(by.y));
+            }
+
+            let drawn = changed;
+            let painter = ui.painter_at(rect);
+            let tiles = look.street.paint_window(&painter, rect, drawn, look.theme);
+            let longest_gap = self.gpx.choices().longest_gap;
+            paint_track(&painter, rect, &self.map.pieces(longest_gap, &drawn));
+            let (show_all, _) = map_controls(ui, rect, true, &mut changed);
+            let link = look.street.window_notes(ui, rect, &tiles, look.theme);
+            if from_dialog {
+                return;
+            }
+            if link {
+                open_copyright_page(look.street.open_web_page);
+            }
+            if show_all {
+                self.map.show_all();
+            } else if changed != view {
+                self.map.keep(&changed);
+            }
+            if show_all || changed != drawn {
+                // The buttons change the next frame's view.
+                ui.ctx().request_repaint();
+            }
+        });
+    }
+
     /// The lines of the counts. Gives the text of the button that writes, from the same result.
     fn draw_counts(&mut self, ui: &mut egui::Ui) -> String {
         let result = self.gpx.result();
@@ -285,6 +400,16 @@ impl MatchGpxWindow {
             ui.label(line);
         }
         match_gpx_write_text(result.counts)
+    }
+
+    #[cfg(test)]
+    pub fn map(&self) -> &GpxMap {
+        &self.map
+    }
+
+    #[cfg(test)]
+    pub fn size(&self) -> egui::Vec2 {
+        self.size
     }
 
     /// The altitudes of the images to be written, which the window does not show.
