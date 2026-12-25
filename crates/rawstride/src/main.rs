@@ -47,7 +47,9 @@ use metadata::{
     MetadataCache, MetadataSubmit, MoveAnswer, StatusLine, WriteAnswer, WrittenValue,
 };
 use rawstride::clipping::{ClipChoice, MarkColour, MarkColours, OverlayCache, overlay_uv};
-use rawstride::collection_window::{CollectionDraft, DraftRule, RuleDraft, RuleField};
+use rawstride::collection_window::{
+    CollectionDraft, DraftRule, RuleDraft, RuleField, TabBlocked, TabRules, tab_rules,
+};
 use rawstride::computer_zone::{ComputerZone, computer_zone};
 use rawstride::file_stamp;
 use rawstride::filter_text::{
@@ -69,7 +71,7 @@ use rawstride::library_text::{
     collection_folders_lost_text, collection_folders_not_saved_text,
     collection_remove_changed_text, collection_remove_error_text, collection_save_error_text,
     collection_text, collections_error_text, folder_rule_text, library_text, match_text,
-    refresh_hover_text, remove_collection_question_text,
+    refresh_hover_text, remove_collection_question_text, tab_blocked_text,
 };
 use rawstride::location_section_text;
 use rawstride::map_draw::{
@@ -115,8 +117,8 @@ use rawstride::{
 use rawstride::{
     AddOutcome, CatalogDraft, CatalogIndex, CatalogPlace, CatalogReadGroups, CatalogShell,
     CatalogState, CatalogText, CatalogThumbnailRequest, IndexNotice, IndexProgress, IndexRoot,
-    LocateCheck, LocateTarget, OfflineKind, OwnWrite, RootState, VolumeCheck, VolumeFound,
-    WorkerReads, catalog_being_updated_text, catalog_conflict_text, catalog_disk_text,
+    LocateCheck, LocateTarget, OfflineKind, OwnWrite, PlaceRefusal, RootState, VolumeCheck,
+    VolumeFound, WorkerReads, catalog_being_updated_text, catalog_conflict_text, catalog_disk_text,
     catalog_error_text, catalog_file_text, catalog_folder_text, catalog_inside_text,
     catalog_opening_text, catalog_place, catalog_place_conflict, catalog_place_refusal_text,
     catalog_profiles_changed_text, catalog_replace_text, catalog_start_new_result_text,
@@ -835,6 +837,18 @@ struct SearchTab {
     applied: String,
 }
 
+impl SearchTab {
+    /// Whether the box still belongs to the active tab.
+    fn is_active(&self, tabs: &Tabs) -> bool {
+        tabs.active().is_some_and(|tab| {
+            self.index == tabs.active_index()
+                && self.count == tabs.tabs().len()
+                && self.folder == tab.folder
+                && self.id == tab.catalog.as_ref().map(|search| search.id)
+        })
+    }
+}
+
 /// Sets the active tab's search. Returns false, changing nothing, when it already is `text`.
 fn set_tab_search(tabs: &mut Tabs, text: &str) -> bool {
     let Some(tab) = tabs
@@ -1023,11 +1037,13 @@ enum NoticeClick {
 }
 
 /// A choice in View ▸ Filter: a star or label filter, Show All, which also empties the search
-/// (S3-Q9) and removes the rows (S4-Q11), or "Filter…", which opens the filter window (S4-Q2).
+/// (S3-Q9) and removes the rows (S4-Q11), "Filter…", which opens the filter window (S4-Q2), or
+/// "Save as Smart Collection…" (ADR 0030 K-Q212).
 enum FilterMenuChoice {
     Filter(Filter),
     ShowAll,
     Window,
+    SaveAsCollection,
 }
 
 impl FilterMenuChoice {
@@ -1035,7 +1051,7 @@ impl FilterMenuChoice {
     fn filter_and_search(self, current: Filter) -> (Filter, Option<&'static str>) {
         match self {
             Self::Filter(filter) => (filter, None),
-            Self::Window => (current, None),
+            Self::Window | Self::SaveAsCollection => (current, None),
             Self::ShowAll => (
                 Filter {
                     stars: StarFilter::All,
@@ -2892,10 +2908,15 @@ fn folder_items(
 }
 
 fn folder_item(ui: &mut egui::Ui, command: Command, reason: Option<FolderText<'_>>) -> bool {
+    reason_item(ui, command, reason.map(folder_text).as_deref())
+}
+
+/// A menu item that is greyed while there is a `reason`, its hover text; whether it was chosen.
+fn reason_item(ui: &mut egui::Ui, command: Command, reason: Option<&str>) -> bool {
     let button = egui::Button::new(command_text(command));
     let response = ui.add_enabled(reason.is_none(), button);
     if let Some(reason) = reason {
-        response.on_disabled_hover_text(folder_text(reason));
+        response.on_disabled_hover_text(reason);
         false
     } else if response.clicked() {
         ui.close();
@@ -4168,6 +4189,24 @@ fn connected_catalog_root(row: RootRow, drives: &[Drive]) -> Option<IndexRoot> {
         label: row.label,
         letter,
         path: row.path,
+    })
+}
+
+/// Whether `folder`, with its `place` on its disk, lies under one of the catalog's folders,
+/// connected or not. A folder that cannot be read, since it is gone or its disk is away, is
+/// compared by the letters the catalog's disks last had.
+fn in_catalog_folder(
+    folder: &Path,
+    place: Result<CatalogPlace, PlaceRefusal>,
+    roots: &[RootRow],
+) -> bool {
+    roots.iter().any(|root| match &place {
+        Ok(place) => root.volume_key == place.volume_key && lies_under(&place.path, &root.path),
+        Err(PlaceRefusal::Unreadable(_)) => root
+            .last_letter
+            .is_some_and(|letter| at_or_under(folder, &folder_on_letter(letter, &root.path))),
+        // The catalog has no folder there.
+        Err(PlaceRefusal::Network | PlaceRefusal::NoKey | PlaceRefusal::NoLetter) => false,
     })
 }
 
@@ -7432,15 +7471,63 @@ impl Loupe {
                 })
             }),
         };
-        let Some(draft) = draft else {
-            return;
-        };
+        if let Some(draft) = draft {
+            self.show_collection_window(draft);
+        }
+    }
+
+    fn show_collection_window(&mut self, draft: CollectionDraft) {
         self.collection_window = Some(CollectionWindowState {
             draft,
             error: None,
             focus_name: true,
             escape: false,
         });
+    }
+
+    /// What Save as Smart Collection… fills in from the active tab, or why it is greyed (ADR 0030
+    /// K-Q183, K-Q208). It only reads: text typed in the search box counts and is not applied.
+    fn tab_collection(&self) -> Result<TabRules, String> {
+        let blocked = |blocked| tab_blocked_text(blocked).to_owned();
+        let read = match &self.collections {
+            Some(read) if self.catalog.state() == &CatalogState::Open => read.as_ref()?,
+            _ => return Err(blocked(TabBlocked::CatalogClosed)),
+        };
+        let tab = self
+            .tabs
+            .active()
+            .ok_or_else(|| blocked(TabBlocked::EmptyTab))?;
+        tab_rules(tab, self.typed_search(), read.list.collections()).map_err(blocked)
+    }
+
+    /// Save as Smart Collection…: the window of a new collection, filled in from the active tab.
+    /// Nothing is saved, and the tab and its collection stay as they are.
+    fn open_tab_as_collection(&mut self) {
+        if self.dialog_open() {
+            return;
+        }
+        let Ok(rules) = self.tab_collection() else {
+            return;
+        };
+        let mut draft = CollectionDraft::from_tab(&rules, |volume_key, folder| {
+            self.rule_folder_text(volume_key, folder)
+        });
+        draft.tab_folder_not_in_catalog = self.tab_folder_not_in_catalog();
+        self.show_collection_window(draft);
+    }
+
+    /// Whether the active tab is of a folder in Folders that lies under no catalog folder (ADR
+    /// 0030 K-Q221). Not said when the catalog's folders cannot be read.
+    fn tab_folder_not_in_catalog(&self) -> bool {
+        let folder = self.tabs.active().and_then(|tab| tab.folder.as_deref());
+        let (Some(folder), Ok(roots)) = (folder, self.catalog.roots()) else {
+            return false;
+        };
+        let folder = match std::env::current_dir() {
+            Ok(cwd) => resolve_path(&cwd, folder),
+            Err(_) => folder.to_owned(),
+        };
+        !in_catalog_folder(&folder, catalog_place(&folder), &roots)
     }
 
     /// The path of a rule's folder: with its letter when its disk is connected, otherwise with the
@@ -9410,10 +9497,7 @@ impl Loupe {
         let applied = tab.meta_filter.search();
         let id = tab.catalog.as_ref().map(|search| search.id);
         let reload = self.search_tab.as_ref().is_none_or(|shown| {
-            shown.index != index
-                || shown.count != count
-                || shown.folder != tab.folder
-                || shown.id != id
+            !shown.is_active(&self.tabs)
                 || (self.search_edited_at.is_none() && shown.applied != applied)
         });
         if reload {
@@ -9427,6 +9511,15 @@ impl Loupe {
                 applied: applied.to_owned(),
             });
         }
+    }
+
+    /// The text typed in the active tab's search box and not applied yet.
+    fn typed_search(&self) -> Option<&str> {
+        self.search_edited_at?;
+        let shown = self.search_tab.as_ref()?;
+        shown
+            .is_active(&self.tabs)
+            .then_some(self.search_edit.as_str())
     }
 
     /// Applies the box's text and remembers it as applied.
@@ -15768,6 +15861,10 @@ impl Loupe {
                 {
                     window.draft.add_rule();
                 }
+                if window.draft.tab_folder_not_in_catalog {
+                    let text = collection_text(CollectionText::TabFolderNotInCatalog);
+                    ui.add(egui::Label::new(text).wrap());
+                }
                 let blocked = self.collection_rules(&window.draft).err();
                 if blocked.is_some() {
                     window.error = None;
@@ -21833,6 +21930,8 @@ impl Loupe {
     fn apply_filter_menu_choice(&mut self, ctx: &egui::Context, choice: FilterMenuChoice) {
         if matches!(choice, FilterMenuChoice::Window) {
             self.run_command(ctx, Command::FilterWindow);
+        } else if matches!(choice, FilterMenuChoice::SaveAsCollection) {
+            self.run_command(ctx, Command::SaveAsCollection);
         } else if let Some(tab) = self.tabs.active() {
             let show_all = matches!(choice, FilterMenuChoice::ShowAll);
             let (filter, search) = choice.filter_and_search(tab.filter);
@@ -22199,6 +22298,7 @@ impl Loupe {
                     && !self.in_preview()
                     && (self.tabs.mode() == LibraryMode::Catalog || !self.library_mode_held())
             }
+            Command::SaveAsCollection => self.tab_collection().is_ok(),
             Command::RemoveFromCatalog => {
                 self.catalog.state() == &CatalogState::Open
                     && self.remove_missing_pending.is_none()
@@ -22374,6 +22474,7 @@ impl Loupe {
             Command::ShowFolderInCatalog => self.show_folder_in_catalog(),
             Command::LibraryMode(mode) => self.choose_library_mode(mode),
             Command::SearchCatalog => self.open_catalog_search(ctx),
+            Command::SaveAsCollection => self.open_tab_as_collection(),
             Command::RemoveFromCatalog => self.ask_to_remove_missing(),
             Command::ReloadFolder
                 if self.tabs.active().is_some_and(|tab| tab.catalog.is_some()) =>
@@ -23307,6 +23408,12 @@ impl Loupe {
             }
             return;
         }
+        if item.command == Command::SaveAsCollection {
+            if reason_item(ui, item.command, self.tab_collection().err().as_deref()) {
+                commands.push(item.command);
+            }
+            return;
+        }
         let mut button = egui::Button::new(command_text(item.command));
         if let Some(key) = menu_key(item, &self.key_map) {
             button = button.shortcut_text(key_text(key));
@@ -23336,6 +23443,10 @@ impl Loupe {
         }
         if ui.add(button).clicked() {
             return Some(FilterMenuChoice::Window);
+        }
+        let reason = self.tab_collection().err();
+        if reason_item(ui, Command::SaveAsCollection, reason.as_deref()) {
+            return Some(FilterMenuChoice::SaveAsCollection);
         }
         let mut chosen = None;
         ui.separator();
@@ -79344,6 +79455,1106 @@ mod tests {
                                     );
                                     search.open_collection("There");
                                     assert_eq!(search.names().len(), 3);
+                                }
+
+                                /// Save as Smart Collection… (ADR 0030 K-Q183, K-Q212, K-Q221, T705).
+                                mod from_tab {
+                                    use super::*;
+                                    use crate::{
+                                        command_text, in_catalog_folder, tab_blocked_text,
+                                    };
+                                    use rawstride::collection_window::TabBlocked;
+                                    use rawstride::folder_on_letter;
+                                    use rawstride::month_capture_row;
+                                    use rawstride::{
+                                        Filter, LabelChoice, LabelFilter, PlaceRefusal,
+                                    };
+
+                                    const DAY: i64 = SECONDS_PER_DAY;
+                                    /// Noon on 3 January 1970.
+                                    const NOON: i64 = 2 * DAY + DAY / 2;
+                                    const JANUARY: CatalogKind = CatalogKind::Month {
+                                        year: 1970,
+                                        month: 1,
+                                    };
+
+                                    fn line() -> &'static str {
+                                        collection_text(CollectionText::TabFolderNotInCatalog)
+                                    }
+
+                                    /// An image that every condition of `Conditions::all` finds, but for `change`.
+                                    fn owl(
+                                        folder: &str,
+                                        name: &str,
+                                        change: impl FnOnce(&mut ImageRecord),
+                                    ) -> Change {
+                                        let Change::Upsert(mut record) = image(folder, name) else {
+                                            panic!("an image is written");
+                                        };
+                                        record.title = Some("Grey owl".into());
+                                        record.stars = Some(4);
+                                        record.label = Some("Red".into());
+                                        record.exposure_time = Some(0.004_000_000_005);
+                                        record.capture_time = Some(NOON);
+                                        change(&mut record);
+                                        Change::Upsert(record)
+                                    }
+
+                                    /// What a tab is searched and filtered by.
+                                    #[derive(Clone, Default)]
+                                    struct Conditions {
+                                        search: &'static str,
+                                        filter: Filter,
+                                        rows: Vec<Row>,
+                                    }
+
+                                    impl Conditions {
+                                        /// All of them; the rows' bounds lie between two values that the window can show.
+                                        fn all() -> Self {
+                                            let row = |field, condition| {
+                                                Row::new(field, condition).unwrap()
+                                            };
+                                            Self {
+                                                search: " owl  GREY ",
+                                                filter: Filter {
+                                                    stars: StarFilter::Stars(3),
+                                                    condition: StarCondition::AtLeast,
+                                                    label: LabelFilter::only(LabelChoice::Label(
+                                                        "Red",
+                                                    )),
+                                                },
+                                                rows: vec![
+                                                    row(
+                                                        FilterField::ExposureTime,
+                                                        Condition::AtMost(0.004_000_000_01),
+                                                    ),
+                                                    row(
+                                                        FilterField::CaptureDate,
+                                                        Condition::AtLeast(NOON as f64),
+                                                    ),
+                                                ],
+                                            }
+                                        }
+
+                                        /// Each condition alone with the image that only it leaves out, and all of them together.
+                                        fn each() -> Vec<(Self, &'static [&'static str])> {
+                                            let all = Self::all();
+                                            let none = Self::default();
+                                            let filter = Filter::default();
+                                            vec![
+                                                (
+                                                    Self {
+                                                        search: all.search,
+                                                        ..none.clone()
+                                                    },
+                                                    &["other-word.jpg"][..],
+                                                ),
+                                                (
+                                                    Self {
+                                                        filter: Filter {
+                                                            stars: all.filter.stars,
+                                                            ..filter
+                                                        },
+                                                        ..none.clone()
+                                                    },
+                                                    &["two-stars.jpg"],
+                                                ),
+                                                (
+                                                    Self {
+                                                        filter: Filter {
+                                                            label: all.filter.label,
+                                                            ..filter
+                                                        },
+                                                        ..none.clone()
+                                                    },
+                                                    &["blue.jpg"],
+                                                ),
+                                                (
+                                                    Self {
+                                                        rows: vec![all.rows[0].clone()],
+                                                        ..none.clone()
+                                                    },
+                                                    &["longer.jpg"],
+                                                ),
+                                                (
+                                                    Self {
+                                                        rows: vec![all.rows[1].clone()],
+                                                        ..none
+                                                    },
+                                                    &["earlier.jpg"],
+                                                ),
+                                                (
+                                                    all,
+                                                    &[
+                                                        "other-word.jpg",
+                                                        "two-stars.jpg",
+                                                        "blue.jpg",
+                                                        "longer.jpg",
+                                                        "earlier.jpg",
+                                                    ],
+                                                ),
+                                            ]
+                                        }
+
+                                        /// The rules in the order of the window; `month` is the row of a month's tab.
+                                        fn rules(&self, month: Option<Row>) -> Vec<Rule> {
+                                            let mut rules = Vec::new();
+                                            if !self.search.is_empty() {
+                                                rules.push(Rule::AnyText(self.search.into()));
+                                            }
+                                            if self.filter.stars != StarFilter::All {
+                                                rules.push(Rule::Rating(
+                                                    self.filter.stars,
+                                                    self.filter.condition,
+                                                ));
+                                            }
+                                            if !self.filter.label.is_all() {
+                                                rules.push(Rule::Label(self.filter.label));
+                                            }
+                                            rules.extend(
+                                                month
+                                                    .into_iter()
+                                                    .chain(self.rows.clone())
+                                                    .map(Rule::Row),
+                                            );
+                                            rules
+                                        }
+                                    }
+
+                                    impl SearchWindow {
+                                        /// `on_made_up_disk` with an image that all the conditions find in each folder, and in
+                                        /// `Sommar` one for each condition that it alone leaves out, and one of February.
+                                        fn with_owls(
+                                            name: &str,
+                                            collections: &[(&str, RuleSet)],
+                                        ) -> Self {
+                                            let mut search =
+                                                Self::on_made_up_disk(name, collections);
+                                            search.write_changes(vec![
+                                                owl("Sommar", "owl.jpg", |_| {}),
+                                                owl(r"Sommar\Dag", "owl-day.jpg", |_| {}),
+                                                owl("Sommar 2", "owl-elsewhere.jpg", |_| {}),
+                                                owl("Sommar", "other-word.jpg", |image| {
+                                                    image.title = Some("Grey hawk".into());
+                                                }),
+                                                owl("Sommar", "two-stars.jpg", |image| {
+                                                    image.stars = Some(2)
+                                                }),
+                                                owl("Sommar", "blue.jpg", |image| {
+                                                    image.label = Some("Blue".into());
+                                                }),
+                                                // Shown as 1/250, as the bound is.
+                                                owl("Sommar", "longer.jpg", |image| {
+                                                    image.exposure_time = Some(0.004_000_000_02);
+                                                }),
+                                                owl("Sommar", "earlier.jpg", |image| {
+                                                    image.capture_time = Some(NOON - 1);
+                                                }),
+                                                owl("Sommar", "february.jpg", |image| {
+                                                    image.capture_time = Some(40 * DAY);
+                                                }),
+                                            ]);
+                                            search
+                                        }
+
+                                        /// Shows the tab of `kind`, searched and filtered by `conditions` alone.
+                                        fn show_tab(
+                                            &mut self,
+                                            kind: CatalogKind,
+                                            conditions: &Conditions,
+                                        ) -> u64 {
+                                            let month = match kind {
+                                                CatalogKind::Month { year, month } => {
+                                                    month_capture_row(year, month)
+                                                }
+                                                _ => None,
+                                            };
+                                            let loupe = &mut self.window.loupe;
+                                            loupe.open_catalog_kind(kind);
+                                            loupe.search_edited_at = None;
+                                            loupe.set_search(conditions.search);
+                                            loupe.set_filter(conditions.filter);
+                                            loupe.set_rows(
+                                                month
+                                                    .into_iter()
+                                                    .chain(conditions.rows.clone())
+                                                    .collect(),
+                                            );
+                                            loupe.sync_search_edit();
+                                            self.wait_for_answer("the filtered tab's images");
+                                            self.search().id
+                                        }
+
+                                        /// Chooses the command, whose window holds `rules`, and closes the window with Save.
+                                        fn save_tab_as(&mut self, name: &str, rules: &RuleSet) {
+                                            let file = self.file();
+                                            self.command(Command::SaveAsCollection);
+                                            assert!(self.window_open(), "{name}");
+                                            assert_eq!(
+                                                self.file(),
+                                                file,
+                                                "nothing is saved before Save"
+                                            );
+                                            assert_eq!(self.draft().name, "");
+                                            assert_eq!(self.draft().edited(), None);
+                                            assert_eq!(self.draft().mode, rules.mode());
+                                            self.draft().name = name.into();
+                                            self.click_alone("Save");
+                                            assert!(!self.window_open(), "{name}");
+                                            assert_eq!(
+                                                self.saved().last(),
+                                                Some(&(name.to_owned(), Some(rules.clone())))
+                                            );
+                                            self.wait_for_answer("the new collection's images");
+                                            assert_eq!(self.title(), name);
+                                        }
+
+                                        /// Catalog tab `id` without what follows from another tab being shown.
+                                        fn tab_state(
+                                            &self,
+                                            id: u64,
+                                        ) -> (CatalogKind, Filter, MetaFilter, Vec<String>)
+                                        {
+                                            let tab = self
+                                                .window
+                                                .loupe
+                                                .tabs
+                                                .catalog_tab_by_id(id)
+                                                .unwrap();
+                                            (
+                                                tab.catalog.as_ref().unwrap().kind.clone(),
+                                                tab.filter,
+                                                tab.meta_filter.clone(),
+                                                self.tab_files(id),
+                                            )
+                                        }
+
+                                        /// Text in the search box, typed at this moment; no frame is drawn.
+                                        fn type_now(&mut self, text: &str) {
+                                            let loupe = &mut self.window.loupe;
+                                            loupe.sync_search_edit();
+                                            loupe.search_edit = text.into();
+                                            loupe.search_edited_at = Some(Instant::now());
+                                        }
+
+                                        /// Runs the command, for which the text just typed counts without being applied.
+                                        fn command_with_typed(
+                                            &mut self,
+                                            text: &str,
+                                            applied: &str,
+                                        ) {
+                                            self.type_now(text);
+                                            self.command(Command::SaveAsCollection);
+                                            assert_eq!(self.tab().meta_filter.search(), applied);
+                                            assert_eq!(self.window.loupe.search_edit, text);
+                                            assert!(self.window.loupe.search_edited_at.is_some());
+                                        }
+
+                                        fn greyed(&self) -> Option<String> {
+                                            let loupe = &self.window.loupe;
+                                            let reason = loupe.tab_collection().err();
+                                            assert_eq!(
+                                                loupe.command_enabled(Command::SaveAsCollection),
+                                                reason.is_none()
+                                            );
+                                            reason
+                                        }
+
+                                        /// Opens the Catalog menu, or View ▸ Filter; the place of the command in it.
+                                        fn command_in_menu(
+                                            &mut self,
+                                            in_filter: bool,
+                                        ) -> egui::Pos2 {
+                                            if in_filter {
+                                                self.click_label("View");
+                                                self.click_label("Filter");
+                                            } else {
+                                                self.click_label("Catalog");
+                                            }
+                                            let label = command_text(Command::SaveAsCollection);
+                                            let shapes = (0..4)
+                                                .map(|_| self.draw_frame(Vec::new()))
+                                                .last()
+                                                .unwrap();
+                                            let place = |label: &str| {
+                                                visible_menu_label(&shapes, label)
+                                                    .unwrap_or_else(|| panic!("{label}"))
+                                            };
+                                            // The item above it.
+                                            let above = if in_filter {
+                                                Command::FilterWindow
+                                            } else {
+                                                Command::SearchCatalog
+                                            };
+                                            let items = rows_of(&shapes, &command_text(above));
+                                            let place = place(&label);
+                                            assert!(
+                                                items.iter().any(|item| (10.0..40.0)
+                                                    .contains(&(place.y - item.y))),
+                                                "in the filter menu: {in_filter}, {place:?} below {items:?}"
+                                            );
+                                            place
+                                        }
+
+                                        /// The command is greyed with `reason` as its hover text in both menus, and a click there
+                                        /// does nothing.
+                                        fn assert_greyed(&mut self, reason: &str) {
+                                            assert_eq!(self.greyed().as_deref(), Some(reason));
+                                            self.command(Command::SaveAsCollection);
+                                            assert!(!self.window_open());
+                                            for in_filter in [false, true] {
+                                                let pos = self.command_in_menu(in_filter);
+                                                // More frames than egui's simulated clock holds a tooltip back after a click.
+                                                assert!(
+                                                    (0..60).any(|_| {
+                                                        let shapes = self.draw_frame(vec![
+                                                            egui::Event::PointerMoved(pos),
+                                                        ]);
+                                                        visible_menu_label(&shapes, reason)
+                                                            .is_some()
+                                                    }),
+                                                    "in the filter menu: {in_filter}, no hover text {reason}"
+                                                );
+                                                self.click_at(pos);
+                                                assert!(
+                                                    !self.window_open(),
+                                                    "{in_filter}, {reason}"
+                                                );
+                                                // Escape without an open menu is the library's. A closing menu fades over a few frames.
+                                                let label = command_text(Command::SaveAsCollection);
+                                                let shown = |search: &mut Self| {
+                                                    let shapes = (0..20)
+                                                        .map(|_| search.draw_frame(Vec::new()))
+                                                        .last();
+                                                    visible_menu_label(&shapes.unwrap(), &label)
+                                                        .is_some()
+                                                };
+                                                for _ in 0..2 {
+                                                    if shown(self) {
+                                                        self.press(
+                                                            egui::Key::Escape,
+                                                            egui::Modifiers::NONE,
+                                                        );
+                                                    }
+                                                }
+                                                assert!(!shown(self), "the menu closed");
+                                            }
+                                        }
+                                    }
+
+                                    fn tooltips_at_once(search: &SearchWindow) {
+                                        search.window.ctx.all_styles_mut(|style| {
+                                            style.interaction.tooltip_delay = 0.0;
+                                            style.interaction.show_tooltips_only_when_still = false;
+                                        });
+                                    }
+
+                                    // ---------- what is filled in and found ----------
+
+                                    #[test]
+                                    fn a_saved_tab_finds_exactly_the_images_that_the_tab_shows() {
+                                        let from = with(Match::All, vec![place(DISK, "Sommar")]);
+                                        let mut search = SearchWindow::with_owls(
+                                            "from-tab-same",
+                                            &[("There", from.clone())],
+                                        );
+                                        let there = search.collection_kind("There");
+                                        for (index, (conditions, left_out)) in
+                                            Conditions::each().into_iter().enumerate()
+                                        {
+                                            for (kind_index, kind) in [
+                                                CatalogKind::AllPhotos,
+                                                CatalogKind::Search,
+                                                JANUARY,
+                                                there.clone(),
+                                            ]
+                                            .into_iter()
+                                            .enumerate()
+                                            {
+                                                let what = format!("{index} {kind:?}");
+                                                let id = search.show_tab(kind.clone(), &conditions);
+                                                let before = search.tab_state(id);
+                                                let shown = before.3.clone();
+                                                assert!(
+                                                    shown.contains(&"owl.jpg".to_owned()),
+                                                    "{what}: {shown:?}"
+                                                );
+                                                assert!(
+                                                    left_out
+                                                        .iter()
+                                                        .all(|name| !shown
+                                                            .contains(&(*name).to_owned())),
+                                                    "{what}: {shown:?}"
+                                                );
+                                                let (month, first) = match kind {
+                                                    CatalogKind::Month { year, month } => {
+                                                        assert!(
+                                                            !shown.contains(
+                                                                &"february.jpg".to_owned()
+                                                            )
+                                                        );
+                                                        (month_capture_row(year, month), &[][..])
+                                                    }
+                                                    CatalogKind::Collection { .. } => {
+                                                        assert!(!shown.contains(
+                                                            &"owl-elsewhere.jpg".to_owned()
+                                                        ));
+                                                        (None, from.rules())
+                                                    }
+                                                    _ => (None, &[][..]),
+                                                };
+                                                let mut rules = first.to_vec();
+                                                rules.extend(conditions.rules(month));
+                                                let rules = with(Match::All, rules);
+                                                search.save_tab_as(
+                                                    &format!("New {index} {kind_index}"),
+                                                    &rules,
+                                                );
+                                                assert_ne!(search.search().id, id);
+                                                assert_eq!(search.sorted_names(), shown, "{what}");
+                                                assert_eq!(
+                                                    search.tab_state(id),
+                                                    before,
+                                                    "the tab is as it was"
+                                                );
+                                            }
+                                        }
+                                        assert_eq!(search.saved()[0], ("There".into(), Some(from)));
+                                    }
+
+                                    #[test]
+                                    fn a_catalog_folders_tab_is_saved_without_its_folder() {
+                                        let mut search =
+                                            SearchWindow::with_owls("from-tab-folder", &[]);
+                                        let folder = CatalogKind::Folder {
+                                            volume_key: DISK.into(),
+                                            folder: "Sommar".into(),
+                                            name: "Sommar".into(),
+                                        };
+                                        for (index, (conditions, _)) in
+                                            Conditions::each().into_iter().enumerate()
+                                        {
+                                            let everywhere = search
+                                                .show_tab(CatalogKind::AllPhotos, &conditions);
+                                            let everywhere = search.tab_files(everywhere);
+                                            let id = search.show_tab(folder.clone(), &conditions);
+                                            let shown = search.tab_files(id);
+                                            assert!(
+                                                !shown.contains(&"owl-elsewhere.jpg".to_owned())
+                                            );
+                                            let rules = with(Match::All, conditions.rules(None));
+                                            search.save_tab_as(&format!("New {index}"), &rules);
+                                            let found = search.sorted_names();
+                                            assert_eq!(found, everywhere);
+                                            assert!(
+                                                found.contains(&"owl-elsewhere.jpg".to_owned())
+                                            );
+                                            assert!(shown.iter().all(|name| found.contains(name)));
+                                        }
+                                    }
+
+                                    #[test]
+                                    fn a_tab_with_nothing_to_fill_in_opens_the_window_as_new_does()
+                                    {
+                                        let mut search =
+                                            SearchWindow::with_owls("from-tab-nothing", &[]);
+                                        for search_text in ["", "   "] {
+                                            search.show_tab(
+                                                CatalogKind::AllPhotos,
+                                                &Conditions {
+                                                    search: search_text,
+                                                    ..Conditions::default()
+                                                },
+                                            );
+                                            search.command(Command::SaveAsCollection);
+                                            assert_eq!(search.draft().mode, Match::All);
+                                            assert_eq!(search.draft().rules_mut().len(), 1);
+                                            assert_eq!(
+                                                search.draft().rules_mut()[0].field(),
+                                                RuleField::Row(FilterField::FileName)
+                                            );
+                                            search.draft().name = "New".into();
+                                            assert!(search.draws_alone(collection_blocked_text(
+                                                SaveBlocked::Incomplete
+                                            )));
+                                            search.click_alone("Cancel");
+                                            assert!(!search.window_open());
+                                        }
+                                        // A month whose row the user has removed is all photos.
+                                        let id = search.show_tab(JANUARY, &Conditions::default());
+                                        search.window.loupe.set_rows(Vec::new());
+                                        search.wait_for_answer("all photos");
+                                        assert!(
+                                            search
+                                                .tab_files(id)
+                                                .contains(&"february.jpg".to_owned())
+                                        );
+                                        search.command(Command::SaveAsCollection);
+                                        assert_eq!(search.first_rule(), None);
+                                    }
+
+                                    // ---------- a collection's tab ----------
+
+                                    #[test]
+                                    fn an_any_or_none_collection_is_copied_whole_and_not_while_the_tab_narrows_it()
+                                     {
+                                        for mode in [Match::Any, Match::None] {
+                                            let from = with(
+                                                mode,
+                                                vec![
+                                                    place(DISK, "Sommar 2"),
+                                                    Rule::AnyText("hawk".into()),
+                                                ],
+                                            );
+                                            let mut search = SearchWindow::with_owls(
+                                                &format!("from-tab-{mode:?}"),
+                                                &[("From", from.clone())],
+                                            );
+                                            let kind = search.collection_kind("From");
+                                            for (conditions, _) in Conditions::each() {
+                                                search.show_tab(kind.clone(), &conditions);
+                                                let reason = tab_blocked_text(TabBlocked::Filtered);
+                                                assert_eq!(
+                                                    search.greyed().as_deref(),
+                                                    Some(reason)
+                                                );
+                                                search.command(Command::SaveAsCollection);
+                                                assert!(!search.window_open());
+                                            }
+                                            let id = search.show_tab(kind, &Conditions::default());
+                                            let before = search.tab_state(id);
+                                            search.save_tab_as("Copy", &from);
+                                            assert_eq!(search.sorted_names(), before.3);
+                                            assert_eq!(search.tab_state(id), before);
+                                            assert_eq!(
+                                                search.saved()[0],
+                                                ("From".into(), Some(from))
+                                            );
+                                        }
+                                    }
+
+                                    #[test]
+                                    fn typed_text_counts_before_it_is_applied_and_is_not_applied_by_the_command()
+                                     {
+                                        let from = any(&[4]);
+                                        let mut search = SearchWindow::with_owls(
+                                            "from-tab-typed",
+                                            &[("Any", from.clone())],
+                                        );
+                                        search.show_tab(
+                                            CatalogKind::AllPhotos,
+                                            &Conditions::default(),
+                                        );
+                                        search.command_with_typed("owl ", "");
+                                        assert_eq!(search.draft().rules_mut().len(), 1);
+                                        assert_eq!(
+                                            search.first_rule(),
+                                            Some(Rule::AnyText("owl ".into()))
+                                        );
+                                        search.window.loupe.collection_window = None;
+
+                                        // It takes the place of the text applied before it, also when it is empty.
+                                        let owl = Conditions {
+                                            search: "owl",
+                                            ..Conditions::default()
+                                        };
+                                        search.show_tab(CatalogKind::AllPhotos, &owl);
+                                        search.command_with_typed("hawk", "owl");
+                                        assert_eq!(search.draft().rules_mut().len(), 1);
+                                        assert_eq!(
+                                            search.first_rule(),
+                                            Some(Rule::AnyText("hawk".into()))
+                                        );
+                                        search.window.loupe.collection_window = None;
+                                        search.command_with_typed("", "owl");
+                                        assert_eq!(search.first_rule(), None);
+                                        search.window.loupe.collection_window = None;
+
+                                        let kind = search.collection_kind("Any");
+                                        search.show_tab(kind.clone(), &Conditions::default());
+                                        assert_eq!(search.greyed(), None);
+                                        search.type_now("owl");
+                                        let reason = tab_blocked_text(TabBlocked::Filtered);
+                                        assert_eq!(search.greyed().as_deref(), Some(reason));
+                                        search.command_with_typed("owl", "");
+                                        assert!(!search.window_open());
+                                        search.type_now(" ");
+                                        assert_eq!(search.greyed(), None);
+                                        search.show_tab(kind, &owl);
+                                        assert_eq!(search.greyed().as_deref(), Some(reason));
+                                        search.command_with_typed("", "owl");
+                                        assert_eq!(search.draft().mode, Match::Any);
+                                        assert_eq!(
+                                            search.first_rule(),
+                                            Some(from.rules()[0].clone())
+                                        );
+                                        search.window.loupe.collection_window = None;
+
+                                        // Text typed for a tab that is no longer the active one is not the new tab's.
+                                        search.show_tab(
+                                            CatalogKind::AllPhotos,
+                                            &Conditions::default(),
+                                        );
+                                        search.type_now("owl");
+                                        let tab = search.window.loupe.tabs.active_index();
+                                        search
+                                            .window
+                                            .loupe
+                                            .tab_action(rawstride::TabAction::Previous);
+                                        assert_ne!(search.window.loupe.tabs.active_index(), tab);
+                                        search.window.loupe.search_edited_at = Some(Instant::now());
+                                        search.window.loupe.search_tab.as_mut().unwrap().index =
+                                            tab;
+                                        search.window.loupe.search_edit = "owl".into();
+                                        assert_eq!(search.window.loupe.typed_search(), None);
+                                    }
+
+                                    #[test]
+                                    fn a_collection_edited_while_answers_are_held_gives_its_new_rules()
+                                     {
+                                        let old = with(Match::All, vec![place(DISK, "Sommar")]);
+                                        let mut search = SearchWindow::with_owls(
+                                            "from-tab-held",
+                                            &[("There", old.clone())],
+                                        );
+                                        search.open_collection("There");
+                                        search.hold_answers();
+                                        let set_mode =
+                                            |search: &mut SearchWindow, mode, text: &str| {
+                                                search.open_edit("There");
+                                                search.draft().mode = mode;
+                                                search.draft().add_rule();
+                                                let rule =
+                                                    search.draft().rules_mut().last_mut().unwrap();
+                                                *rule.draft_mut() = RuleDraft::AnyText(text.into());
+                                                search.click_alone("Save");
+                                                assert!(!search.window_open());
+                                                let CatalogKind::Collection { rules, .. } =
+                                                    &search.search().kind
+                                                else {
+                                                    panic!("the collection's tab");
+                                                };
+                                                assert_eq!(rules, &old, "the tab has its old copy");
+                                            };
+                                        let text = |text: &str| Rule::AnyText(text.into());
+                                        set_mode(&mut search, Match::All, "owl");
+                                        let new = with(
+                                            Match::All,
+                                            vec![place(DISK, "Sommar"), text("owl")],
+                                        );
+                                        search.command(Command::SaveAsCollection);
+                                        search.draft().name = "Copy".into();
+                                        search.click_alone("Save");
+                                        assert_eq!(
+                                            search.saved().last(),
+                                            Some(&("Copy".into(), Some(new)))
+                                        );
+
+                                        // Any now, so that a filter greys the command.
+                                        search.open_collection_tab_held("There");
+                                        set_mode(&mut search, Match::Any, "grey");
+                                        search.command(Command::SaveAsCollection);
+                                        assert_eq!(search.draft().mode, Match::Any);
+                                        assert_eq!(search.draft().rules_mut().len(), 3);
+                                        search.click_alone("Cancel");
+                                        search.type_now("owl");
+                                        assert_eq!(
+                                            search.greyed().as_deref(),
+                                            Some(tab_blocked_text(TabBlocked::Filtered))
+                                        );
+                                        search.window.loupe.search_edited_at = None;
+
+                                        search.ask_remove("There");
+                                        search.click_alone("Remove");
+                                        assert!(
+                                            search.search().collection().is_some(),
+                                            "its tab waits"
+                                        );
+                                        let gone = tab_blocked_text(TabBlocked::CollectionGone);
+                                        assert_eq!(search.greyed().as_deref(), Some(gone));
+                                        search.end_hold();
+                                    }
+
+                                    impl SearchWindow {
+                                        /// Activates the open tab of the collection; its answers stay held.
+                                        fn open_collection_tab_held(&mut self, name: &str) {
+                                            let id = self.collection_id(name);
+                                            let tabs = &mut self.window.loupe.tabs;
+                                            let index = tabs.tabs().iter().position(|tab| {
+                                                tab.catalog
+                                                    .as_ref()
+                                                    .and_then(CatalogSearch::collection)
+                                                    == Some(id)
+                                            });
+                                            tabs.activate(index.unwrap());
+                                            self.window.loupe.sync_search_edit();
+                                        }
+                                    }
+
+                                    // ---------- the menus ----------
+
+                                    #[test]
+                                    fn both_menus_open_the_window_from_folders_and_catalog_and_cancel_changes_nothing()
+                                     {
+                                        let from = with(Match::All, vec![place(DISK, "Sommar")]);
+                                        let mut search = SearchWindow::with_owls(
+                                            "from-tab-menus",
+                                            &[("There", from.clone())],
+                                        );
+                                        let all = Conditions::all();
+                                        let there = search.collection_kind("There");
+                                        for in_folders in [false, true] {
+                                            if in_folders {
+                                                let loupe = &mut search.window.loupe;
+                                                loupe.show_library_mode(LibraryMode::Folders);
+                                                assert!(search.tab().folder.is_some());
+                                                let loupe = &mut search.window.loupe;
+                                                loupe.set_filter(all.filter);
+                                                loupe.set_rows(all.rows.clone());
+                                                loupe.set_search(all.search);
+                                            } else {
+                                                search.show_tab(there.clone(), &all);
+                                            }
+                                            let first =
+                                                if in_folders { &[][..] } else { from.rules() };
+                                            let rules: Vec<_> = first
+                                                .iter()
+                                                .cloned()
+                                                .chain(all.rules(None))
+                                                .collect();
+                                            for in_filter in [false, true] {
+                                                for close in ["Cancel", "Escape"] {
+                                                    let state = |search: &SearchWindow| {
+                                                        let tab = search.tab();
+                                                        (
+                                                            search.file(),
+                                                            search.row_names(),
+                                                            search.window.loupe.tabs.tabs().len(),
+                                                            search.window.loupe.tabs.active_index(),
+                                                            tab.filter,
+                                                            tab.meta_filter.clone(),
+                                                            tab.folder.clone(),
+                                                            tab.catalog
+                                                                .as_ref()
+                                                                .map(|search| search.kind.clone()),
+                                                        )
+                                                    };
+                                                    let before = state(&search);
+                                                    let pos = search.command_in_menu(in_filter);
+                                                    search.click_at(pos);
+                                                    assert!(
+                                                        search.window_open(),
+                                                        "{in_folders} {in_filter}"
+                                                    );
+                                                    assert_eq!(
+                                                        search
+                                                            .draft()
+                                                            .rules_mut()
+                                                            .iter()
+                                                            .map(|rule| rule.rule().ok())
+                                                            .collect::<Vec<_>>(),
+                                                        rules
+                                                            .iter()
+                                                            .cloned()
+                                                            .map(Some)
+                                                            .collect::<Vec<_>>()
+                                                    );
+                                                    assert_eq!(state(&search), before);
+                                                    search.draft().name = "Not saved".into();
+                                                    if close == "Cancel" {
+                                                        search.click_label("Cancel");
+                                                    } else {
+                                                        search.press(
+                                                            egui::Key::Escape,
+                                                            egui::Modifiers::NONE,
+                                                        );
+                                                    }
+                                                    search.draw_frame(Vec::new());
+                                                    assert!(!search.window_open(), "{close}");
+                                                    assert_eq!(state(&search), before, "{close}");
+                                                }
+                                            }
+                                        }
+                                        // Saved from Folders: its tab opens in Catalog.
+                                        search.save_tab_as(
+                                            "From a folder",
+                                            &with(Match::All, all.rules(None)),
+                                        );
+                                        assert_eq!(
+                                            search.window.loupe.tabs.mode(),
+                                            LibraryMode::Catalog
+                                        );
+                                        assert_eq!(
+                                            search.sorted_names(),
+                                            [
+                                                "february.jpg",
+                                                "owl-day.jpg",
+                                                "owl-elsewhere.jpg",
+                                                "owl.jpg"
+                                            ]
+                                        );
+                                    }
+
+                                    #[test]
+                                    fn both_menus_grey_the_command_and_say_why() {
+                                        let sets = [
+                                            ("All", with(Match::All, vec![place(DISK, "Sommar")])),
+                                            ("Any", any(&[4])),
+                                            ("None", stars(Match::None, &[4])),
+                                        ];
+                                        let mut search =
+                                            SearchWindow::with_owls("from-tab-greyed", &sets);
+                                        tooltips_at_once(&search);
+                                        for kind in [
+                                            CatalogKind::LastImport,
+                                            CatalogKind::Missing,
+                                            CatalogKind::Unreadable,
+                                            CatalogKind::Undated,
+                                        ] {
+                                            search.show_tab(kind, &Conditions::default());
+                                            search.assert_greyed(tab_blocked_text(
+                                                TabBlocked::NoRule,
+                                            ));
+                                        }
+                                        for name in ["Any", "None"] {
+                                            let kind = search.collection_kind(name);
+                                            search.show_tab(kind, &Conditions::all());
+                                            search.assert_greyed(tab_blocked_text(
+                                                TabBlocked::Filtered,
+                                            ));
+                                        }
+
+                                        // Drawing ends the hold, so it is set anew for each reading.
+                                        let read_held = |search: &mut SearchWindow| {
+                                            search.hold_answers();
+                                            search.window.loupe.read_collections();
+                                        };
+                                        // Another version's rules, and then no collection at all, read while the tab waits.
+                                        search.open_collection("All");
+                                        search.wait_for_answer("the collection's images");
+                                        let old = std::fs::read(search.collections_file()).unwrap();
+                                        search.replace_in_file("\"folder\"", "\"newer\"");
+                                        read_held(&mut search);
+                                        search.assert_greyed(tab_blocked_text(
+                                            TabBlocked::CollectionUnavailable,
+                                        ));
+                                        std::fs::write(search.collections_file(), &old).unwrap();
+                                        search.remove_collection("All");
+                                        read_held(&mut search);
+                                        search.assert_greyed(tab_blocked_text(
+                                            TabBlocked::CollectionGone,
+                                        ));
+
+                                        // The file cannot be read (K-Q208).
+                                        std::fs::write(search.collections_file(), b"damaged")
+                                            .unwrap();
+                                        read_held(&mut search);
+                                        let Some(Err(text)) = &search.window.loupe.collections
+                                        else {
+                                            panic!("a damaged file was read");
+                                        };
+                                        let text = text.clone();
+                                        search.assert_greyed(&text);
+                                        std::fs::write(search.collections_file(), &old).unwrap();
+                                        read_held(&mut search);
+                                        assert_eq!(search.greyed(), None);
+                                        search.end_hold();
+
+                                        // Closing the last folder's tab leaves an empty one.
+                                        search.window.loupe.show_library_mode(LibraryMode::Folders);
+                                        assert!(search.tab().folder.is_some());
+                                        assert_eq!(search.greyed(), None);
+                                        while search.tab().folder.is_some() {
+                                            search.command(Command::CloseTab);
+                                        }
+                                        search
+                                            .assert_greyed(tab_blocked_text(TabBlocked::EmptyTab));
+
+                                        search.lose_catalog();
+                                        search.assert_greyed(tab_blocked_text(
+                                            TabBlocked::CatalogClosed,
+                                        ));
+                                    }
+
+                                    #[test]
+                                    fn the_command_opens_nothing_over_another_dialog() {
+                                        let mut search =
+                                            SearchWindow::with_owls("from-tab-dialog", &[]);
+                                        search.command(Command::FilterWindow);
+                                        search.command(Command::SaveAsCollection);
+                                        search.window.loupe.open_tab_as_collection();
+                                        assert!(!search.window_open());
+                                        assert!(search.window.loupe.filter_window.is_some());
+                                        search.click_label("Cancel");
+
+                                        search.open_new();
+                                        search.draft().name = "Kept".into();
+                                        search.command(Command::SaveAsCollection);
+                                        assert_eq!(search.draft().name, "Kept");
+                                    }
+
+                                    // ---------- a folder that is not in the catalog ----------
+
+                                    #[test]
+                                    fn a_folder_outside_the_catalog_is_said_as_long_as_the_window_is_open()
+                                     {
+                                        let mut search = SearchWindow::with_owls(
+                                            "from-tab-outside",
+                                            &[("There", on_disk("Sommar"))],
+                                        );
+                                        search.window.loupe.show_library_mode(LibraryMode::Folders);
+                                        search.window.loupe.set_search("owl");
+                                        search.command(Command::SaveAsCollection);
+                                        assert!(search.draws_alone(line()));
+                                        search.draft().name = "Owls".into();
+                                        search.draft().add_rule();
+                                        assert!(search.draws_alone(line()));
+                                        search.draft().remove_rule(1);
+                                        assert!(search.draws_alone(line()));
+
+                                        // Not of New, Edit or a catalog tab, which know no folder's tab.
+                                        let window = search.window.loupe.collection_window.take();
+                                        search.open_new();
+                                        assert!(!search.draws_alone(line()));
+                                        search.click_alone("Cancel");
+                                        search.open_edit("There");
+                                        assert!(!search.draws_alone(line()));
+                                        search.click_alone("Cancel");
+                                        search.window.loupe.collection_window = window;
+                                        assert!(search.draws_alone(line()));
+
+                                        // Save is not greyed by it.
+                                        search.click_alone("Save");
+                                        assert!(!search.window_open());
+                                        assert_eq!(
+                                            search.saved().last(),
+                                            Some(&(
+                                                "Owls".into(),
+                                                Some(with(
+                                                    Match::All,
+                                                    vec![Rule::AnyText("owl".into())]
+                                                ))
+                                            ))
+                                        );
+                                        search.wait_for_answer("the new collection's images");
+                                        let there = search.collection_kind("There");
+                                        for kind in [
+                                            CatalogKind::AllPhotos,
+                                            there,
+                                            CatalogKind::Folder {
+                                                volume_key: DISK.into(),
+                                                folder: "Sommar".into(),
+                                                name: "Sommar".into(),
+                                            },
+                                        ] {
+                                            search.show_tab(kind, &Conditions::all());
+                                            search.command(Command::SaveAsCollection);
+                                            assert!(search.window_open());
+                                            assert!(!search.draws_alone(line()));
+                                            search.click_alone("Cancel");
+                                        }
+                                    }
+
+                                    #[test]
+                                    fn a_folder_is_in_the_catalog_by_its_place_and_when_it_is_gone_by_its_letter()
+                                     {
+                                        let root = |volume_key: &str, letter, path: &str| RootRow {
+                                            volume_key: volume_key.into(),
+                                            label: None,
+                                            last_letter: letter,
+                                            last_seen: None,
+                                            path: path.into(),
+                                        };
+                                        let roots = [
+                                            root(DISK, Some('E'), "Birds"),
+                                            root(OTHER_DISK, None, r"Trips\Oland"),
+                                        ];
+                                        let at_letter = |letter| folder_on_letter(letter, "Birds");
+                                        let at = |volume_key: &str, path: &str| {
+                                            let place = CatalogPlace {
+                                                volume_key: volume_key.into(),
+                                                label: None,
+                                                letter: 'F',
+                                                path: path.into(),
+                                            };
+                                            // The place on the disk decides, whatever the letter was.
+                                            in_catalog_folder(&at_letter('E'), Ok(place), &roots)
+                                        };
+                                        for (volume_key, path, within) in [
+                                            (DISK, "Birds", true),
+                                            (DISK, r"Birds\Day", true),
+                                            (DISK, "Birds 2", false),
+                                            (DISK, "", false),
+                                            (DISK, r"Trips\Oland", false),
+                                            (OTHER_DISK, r"Trips\Oland\June", true),
+                                            (OTHER_DISK, "Trips", false),
+                                        ] {
+                                            assert_eq!(
+                                                at(volume_key, path),
+                                                within,
+                                                "{volume_key} {path}"
+                                            );
+                                        }
+                                        let gone = || Err(PlaceRefusal::Unreadable("gone".into()));
+                                        assert!(in_catalog_folder(&at_letter('E'), gone(), &roots));
+                                        assert!(!in_catalog_folder(
+                                            &at_letter('F'),
+                                            gone(),
+                                            &roots
+                                        ));
+                                        for refusal in [
+                                            PlaceRefusal::Network,
+                                            PlaceRefusal::NoKey,
+                                            PlaceRefusal::NoLetter,
+                                        ] {
+                                            assert!(!in_catalog_folder(
+                                                &at_letter('E'),
+                                                Err(refusal),
+                                                &roots
+                                            ));
+                                        }
+                                    }
+
+                                    /// Needs a disk with a volume key, so it runs on Windows alone.
+                                    #[test]
+                                    fn a_folder_in_the_catalog_or_under_it_says_nothing_also_once_it_is_gone()
+                                     {
+                                        let Some(mut search) =
+                                            SearchWindow::with_collections("from-tab-inside", &[])
+                                        else {
+                                            return;
+                                        };
+                                        let photos = search.paths[0].parent().unwrap().to_owned();
+                                        let day = photos.join("Day");
+                                        std::fs::create_dir(&day).unwrap();
+                                        let beside = photos.with_file_name("Photos 2");
+                                        std::fs::create_dir(&beside).unwrap();
+                                        let above = photos.parent().unwrap().to_owned();
+                                        for (folder, removed, outside) in [
+                                            (&photos, false, false),
+                                            (&day, false, false),
+                                            (&day, true, false),
+                                            (&beside, false, true),
+                                            (&beside, true, true),
+                                            (&above, false, true),
+                                        ] {
+                                            let tabs = &mut search.window.loupe.tabs;
+                                            tabs.open_in_active(folder.clone(), Vec::new(), 0)
+                                                .unwrap();
+                                            if removed {
+                                                std::fs::remove_dir(folder).unwrap();
+                                            }
+                                            search.command(Command::SaveAsCollection);
+                                            assert!(search.window_open());
+                                            assert_eq!(
+                                                search.draws_alone(line()),
+                                                outside,
+                                                "{}, removed: {removed}",
+                                                folder.display()
+                                            );
+                                            search.click_alone("Cancel");
+                                        }
+                                    }
                                 }
                             }
                         }

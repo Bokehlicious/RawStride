@@ -956,6 +956,7 @@ pub fn command_text(command: Command) -> String {
         Command::LibraryMode(LibraryMode::Folders) => "Folders".to_owned(),
         Command::LibraryMode(LibraryMode::Catalog) => "Catalog".to_owned(),
         Command::SearchCatalog => "Search the Catalog".to_owned(),
+        Command::SaveAsCollection => "Save as Smart Collection…".to_owned(),
         Command::UpdateCatalog => "Update Catalog".to_owned(),
         Command::ReadCatalogAgain => "Read Every Image Again…".to_owned(),
         Command::CheckForUpdates => "Check for Updates…".to_owned(),
@@ -1360,6 +1361,7 @@ mod tests {
                 "Dark",
                 "Light",
                 "Search the Catalog",
+                "Save as Smart Collection…",
                 "Update Catalog",
                 "Read Every Image Again…",
                 "Remove from Catalog…",
@@ -1471,6 +1473,8 @@ mod tests {
             None,
             // Catalog (T464)
             Some("Ctrl+Shift+K"),
+            // Save as Smart Collection… (T705)
+            None,
             None,
             None,
             None,
@@ -1631,6 +1635,24 @@ mod tests {
             .and_then(|item| item.key)
             .map(key_text);
         assert_eq!(key.as_deref(), Some("E"));
+    }
+
+    /// Save as Smart Collection… is no key's (ADR 0030 K-Q212, T705).
+    #[test]
+    fn the_save_as_smart_collection_menu_item_has_no_key() {
+        assert_eq!(
+            command_text(Command::SaveAsCollection),
+            "Save as Smart Collection…"
+        );
+        let item = menu_items()
+            .into_iter()
+            .find(|item| item.command == Command::SaveAsCollection)
+            .expect("the menu item");
+        assert_eq!(item.key, None);
+        assert_eq!(
+            crate::menu_key(item, &crate::keymap::KeyMap::default()),
+            None
+        );
     }
 
     #[test]

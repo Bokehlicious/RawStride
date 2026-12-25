@@ -1,4 +1,4 @@
-# T705. K10a2: Save as Smart Collection… — Open
+# T705. K10a2: Save as Smart Collection… — Ready for review
 
 - **Why:** ADR 0030 §5.10, K-Q183, K-Q212, K-Q221 and K-Q222.
 - **The user notices:** **Save as Smart Collection…** in the Catalog menu and in View ▸ Filter opens the window of
@@ -65,3 +65,4 @@
 | 2026-12-25 | Blocked | Added, task 7 of [`plans/k10a-chain.md`](plans/k10a-chain.md). Waits for its cold read |
 | 2026-12-25 | Blocked | Cold read (a fresh agent; the reviewer checked its findings in the code): it can be done with the named files. Written in: an empty tab is still a tab; typed text also decides whether the command is greyed; the rules come from the list, not the tab's copy; a blank search gives no rule; a text of its own while the catalog is not open; the places in the menus. Waits for the owner: from a folder's tab in Folders the collection can also find fewer images, when the folder is not in the catalog, or others, since exports are hidden by another rule there |
 | 2026-12-25 | Open | The owner approved both proposals: K-Q221 and K-Q222 (ADR 0030 §5.10). Written into point 3 and the tests |
+| 2026-12-25 | Ready for review | Points 1 to 7 and every test under "Tests to add" are written, 20 more tests. One function that only reads gives the filled-in rules and the reason of the greyed command, and counts text typed and not applied yet; a new field of a tab or a new kind of catalog tab does not compile until it is handled there. The line of K-Q221 is not shown when the catalog's list of folders cannot be read, and a folder that is gone is compared by the letter its disk last had. Checked on Linux only: the format, clippy for the Windows target, and the tests in a patched copy, where 26 deliberate breaks were each found by a test. The test of a real folder inside the catalog ran there on a made-up disk alone and needs Windows |

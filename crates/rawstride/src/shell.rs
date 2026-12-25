@@ -1098,6 +1098,9 @@ pub enum Command {
     SortDescending,
     LibraryMode(LibraryMode),
     SearchCatalog,
+    /// Opens the window of a new smart collection filled in from the active tab (Catalog menu and
+    /// View ▸ Filter, no key; ADR 0030 K-Q183, K-Q212, T705).
+    SaveAsCollection,
     UpdateCatalog,
     ReadCatalogAgain,
     /// Opens "Check for Updates…" from Help, without a key (ADR 0031 UC-Q2, T432).
@@ -1485,6 +1488,7 @@ pub const MENUS: &[Menu] = &[
                     alt: false,
                 }),
             ),
+            item(Command::SaveAsCollection, None),
             MenuEntry::Separator,
             item(Command::UpdateCatalog, None),
             item(Command::ReadCatalogAgain, None),
@@ -2290,6 +2294,7 @@ mod tests {
                         alt: false,
                     }),
                 ),
+                item(Command::SaveAsCollection, None),
                 MenuEntry::Separator,
                 item(Command::UpdateCatalog, None),
                 item(Command::ReadCatalogAgain, None),

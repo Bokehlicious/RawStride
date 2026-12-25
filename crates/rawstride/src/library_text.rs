@@ -10,7 +10,7 @@ use std::path::Path;
 pub use crate::catalog_text::catalog_opening_hover;
 use crate::catalog_text::{catalog_disk_text, month_name_text};
 use crate::catalog_volumes::RootState;
-use crate::collection_window::SaveBlocked;
+use crate::collection_window::{SaveBlocked, TabBlocked};
 use crate::shell::KeyChord;
 use crate::shell_text::key_text;
 use crate::smart_collections::CollectionError;
@@ -226,6 +226,8 @@ pub enum CollectionText {
     FoldersNotRead,
     /// Beside the folder of a rule (ADR 0030 K-Q207).
     FolderNotFound,
+    /// In a window opened from the tab of a folder that the catalog does not have (ADR 0030 K-Q221).
+    TabFolderNotInCatalog,
     /// The dialog of `collection_folders_lost_text` as the program closes (ADR 0030 K-Q218).
     UnsavedAtExitTitle,
     Save,
@@ -247,6 +249,9 @@ pub fn collection_text(text: CollectionText) -> &'static str {
         CollectionText::Choose => "Choose",
         CollectionText::FoldersNotRead => "The catalog's folders have not been read yet.",
         CollectionText::FolderNotFound => "Folder not found",
+        CollectionText::TabFolderNotInCatalog => {
+            "This folder is not in the catalog, so its images will not be found."
+        }
         CollectionText::UnsavedAtExitTitle => "Collections Not Saved",
         CollectionText::Save => "Save",
     }
@@ -279,6 +284,26 @@ pub fn collection_blocked_text(blocked: SaveBlocked) -> &'static str {
         SaveBlocked::NameInUse => "Another collection already has this name.",
         SaveBlocked::NoRules => "Add at least one rule.",
         SaveBlocked::Incomplete => "A rule is not complete.",
+    }
+}
+
+/// Why Save as Smart Collection… is greyed in the active tab (ADR 0030 K-Q183).
+pub fn tab_blocked_text(blocked: TabBlocked) -> &'static str {
+    match blocked {
+        TabBlocked::CatalogClosed => {
+            "A collection needs the catalog, which is not open here. See Catalog in Settings."
+        }
+        TabBlocked::EmptyTab => "This tab shows no folder and nothing from the catalog.",
+        TabBlocked::NoRule => {
+            "Last Import, Missing, Could Not Be Read and No Capture Date cannot be saved as a collection, since no rule describes them."
+        }
+        TabBlocked::CollectionGone => "This tab's collection has been removed.",
+        TabBlocked::CollectionUnavailable => {
+            "The rules of this tab's collection cannot be read. A newer version of RawStride may have changed them."
+        }
+        TabBlocked::Filtered => {
+            "This tab's collection matches any or none of its rules, so the tab's own search and filter cannot be added to it. Choose Show All to save the collection's rules alone."
+        }
     }
 }
 
@@ -691,9 +716,36 @@ mod tests {
             ),
             (CollectionText::FolderNotFound, "Folder not found"),
             (CollectionText::UnsavedAtExitTitle, "Collections Not Saved"),
+            (
+                CollectionText::TabFolderNotInCatalog,
+                "This folder is not in the catalog, so its images will not be found.",
+            ),
         ] {
             assert_eq!(collection_text(text), expected);
         }
+    }
+
+    #[test]
+    fn each_reason_that_a_tab_cannot_be_saved_as_a_collection_has_its_own_text() {
+        let reasons = [
+            (TabBlocked::CatalogClosed, "the catalog, which is not open"),
+            (TabBlocked::EmptyTab, "shows no folder"),
+            (
+                TabBlocked::NoRule,
+                "Last Import, Missing, Could Not Be Read and No Capture Date",
+            ),
+            (TabBlocked::CollectionGone, "has been removed"),
+            (TabBlocked::CollectionUnavailable, "cannot be read"),
+            (TabBlocked::Filtered, "any or none of its rules"),
+        ];
+        for (blocked, part) in reasons {
+            let text = tab_blocked_text(blocked);
+            assert!(text.contains(part) && text.ends_with('.'), "{text}");
+        }
+        // The window's own text speaks of what was typed there.
+        let closed = tab_blocked_text(TabBlocked::CatalogClosed);
+        assert_ne!(closed, collection_catalog_closed_text());
+        assert!(!closed.contains("typed"), "{closed}");
     }
 
     #[test]
