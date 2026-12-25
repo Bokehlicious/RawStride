@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T702](T702-tiff-memory-limit.md) | The memory limit of a TIFF counts the whole decode | Ready for review |
 
 ## Writing a task (owner and reviewer)
 
