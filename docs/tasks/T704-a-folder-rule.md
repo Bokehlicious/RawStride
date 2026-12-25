@@ -1,0 +1,64 @@
+# T704. K10a2: the Folder rule of a smart collection — Blocked
+
+- **Why:** ADR 0030 §5.10, K-Q180, K-Q207, K-Q211 and K-Q214. The rules, their file and their search have a
+  Folder rule since T669; the window can only show and remove one.
+- **The user notices:** Folder among the fields of a rule, chosen among the catalog's folders and disks. The rule
+  follows a folder that RawStride renames or moves. A folder that is gone is said to be not found.
+- **What must never happen:** a rule that silently stays at a folder's old place after RawStride moved it; a rule
+  moved although the catalog refused the change; a rule or collection lost, or another program's version of the
+  file written over; an image or folder changed.
+- **Crates:** `rawstride`. **Files:** in `crates/rawstride/src/`: `main.rs`, `collection_window.rs`,
+  `smart_collections.rs`, `library_catalog.rs`, `catalog_shell.rs`, `library_text.rs`, `filter_text.rs`, `lib.rs`;
+  `docs/glossary.md`; `docs/test-inventory.md`.
+- **Looks like:** the rule's row as the others (`draw_rule_row`); the list of folders as the chooser of Move Folder
+  To… (`draw_folder_choice`), with the catalog's disks and folders under each other as in the library
+  (`catalog_rows`).
+- **What:**
+  1. **Choosing.** Folder stands beside Any Text, Rating and Label. The list holds every disk and folder of the
+     catalog, also on disks not connected; a disk means everything on it. The rule covers the subfolders. It is
+     kept by the disk's identity and the path on it, never the drive letter. Until a folder is chosen the rule is
+     incomplete and Save is greyed. A Folder rule can now also be changed: its folder, or to another field.
+     Escape in the list closes the list only. The list is usable from the keyboard.
+  2. **Not found.** The row says that the folder was not found when the catalog no longer has it, or when the
+     library shows it as not found. A folder on a disk that is not connected is not "not found". The rule can be
+     saved all the same, and then finds what the catalog has there.
+  3. **Following.** When the catalog answers that a rename, a move or the undo of either is done
+     (`FollowFolderMove`), or Locate Folder… (`MoveFolder`) or This Volume Moved to… (`MoveVolume`), every Folder
+     rule on that folder or under it gets the new place, in every collection. `Sommar 2` does not follow `Sommar`.
+     The rule follows also when the catalog had nothing to move or dropped the rows. If the catalog refuses, the
+     rule stays. A change made while the catalog was off or opening follows when the catalog has made it
+     (`deferred_folder_changes`). A folder that RawStride deletes keeps its rule.
+  4. **Saving the new place** at once. If that fails, the user is told once for that change, the rule keeps its new
+     place in this session, and the place is saved with the next save and tried again at closing. The file's
+     protection against another program's change stays as it is.
+  5. **Letting go of the catalog.** Today `close_collections` runs before the catalog's last answers are taken, at
+     `on_exit`, when the catalog is turned off in Settings, and in `poll_catalog` when the writer has ended. The
+     rules of every change that the catalog has made are saved first, in all three. Closing must not wait longer
+     than it does today for the catalog's writer.
+  6. **An open window** follows too: what is typed is kept, Save neither brings the old place back nor is refused
+     because the collection was changed in this way. The same for the question of Remove….
+  7. **Tabs and numbers.** The collection's open tabs, in both sets, are searched as after a user's own search,
+     and its number is counted again. An answer to the old rule is never shown.
+- **Tests to add:**
+  - Plain Rust: the rule's move for the folder itself, a folder above, `Sommar 2`, another disk, a whole disk's
+    rule, several rules in one collection, All, Any and None; a failed save that keeps the new place and is saved
+    by the next one; a file changed by another program stays as that program wrote it.
+  - Through the drawing: a Folder rule made with a connected and a not connected disk, by mouse and keyboard;
+    changed; Escape in the list; Save greyed without a folder; the text for a folder not found.
+  - With the catalog's worker: rename, move, undo, a parent renamed, Locate Folder…, This Volume Moved to…, a
+    refusal, a change made while the catalog was off; tabs in both sets and the number afterwards.
+  - Point 5, each of the three ways, with the answer still untaken: the file, opened again, has the new place.
+  - An open Edit window and an open question of Remove… across a rename.
+- **Not in this task:** Save as Smart Collection… (the chain's task 7); groups (K10e); any change of "Filter…", of
+  the catalog's crate or of how folders are renamed and moved.
+- **Rules:** `AGENTS.md` §3, §5 and §7; `README.md` rules 13 and 14; `docs/TESTING.md` §4.8. The branch is
+  `k10a2/folder-rule-and-save`. The existing tests stay, except the one that says that a Folder rule can only be
+  removed: it is rewritten to what point 1 says.
+- **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` and `git status` show only files named above and
+  this task's file.
+
+## Log
+
+| Date | Status | Note |
+|---|---|---|
+| 2026-12-25 | Blocked | Added, task 6 of [`plans/k10a-chain.md`](plans/k10a-chain.md). The owner lets K10a2 be built before K10a1's hand check, on a branch of its own (2026-12-25). Waits for its cold read |

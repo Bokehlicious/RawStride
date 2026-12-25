@@ -190,7 +190,9 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
 
 ## Part K10a2
 
-6. **The Folder rule** (`rawstride`: the window, the folder changes). The user notices: Folder among
+Built before K10a1's hand check, on a branch of its own (the owner, 2026-12-25).
+
+6. **The Folder rule** (T704; `rawstride`: the window, the folder changes). The user notices: Folder among
    the fields, chosen among the catalog's folders and disks, also those not connected; a rule whose
    folder is gone says so in the window and finds nothing (K-Q207).
    - The folder is kept by its disk's identity, not its drive letter, as a catalog folder's tab.
