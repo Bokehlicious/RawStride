@@ -686,6 +686,8 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T687](T687-the-write-button-and-its-row-in-tasks.md) | The write button of Match GPX Track: the run starts from the window, with a row and Stop in Tasks, the status line, pins that move with each answer, and failures in Tasks (ADR 0028 L7, L7-Q41–L7-Q43, L7-Q46–L7-Q48) |
 | [T688](T688-the-summary-of-match-gpx-track.md) | The window Positions Written after Match GPX Track: how many images got a position, kept theirs, were left out, not reached or failed; it waits for its tab and for every other window (ADR 0028 L7, L7-Q49, L7-Q51–L7-Q53) |
 | [T689](T689-mark-written-images.md) | Mark Written Images in the window Positions Written: marks exactly the images that got a position and that the tab shows, for Remove Position (ADR 0028 L7, L7-Q1, L7-Q50, L7-Q51, L7-Q54, L7-Q55) |
+| [T690](T690-faster-collection-numbers.md) | The numbers of smart collections counted faster, with the same answers (ADR 0030 K10a1, K-Q213) |
+| [T691](T691-what-a-moving-date-means.md) | What This Year, Last Year and Last N Days mean on a given day, as an ordinary Capture Date row; the calculation only (ADR 0030 K10d, K-Q194) |
 | [T696](T696-file-name-filter.md) | A filter on File Name alone shows the images that nothing has been read from yet |
 | [T697](T697-the-librarys-drawing-in-its-own-file.md) | ADR 0034 Q-Z10 step 1: the library's drawing out of `main.rs`, in `library_view.rs` |
 | [T698](T698-the-info-panels-drawing-in-its-own-file.md) | ADR 0034 Q-Z10 step 2: the inspector's drawing out of `main.rs`, in `inspector_view.rs` |
