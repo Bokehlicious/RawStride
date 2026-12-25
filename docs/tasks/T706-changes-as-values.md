@@ -1,6 +1,6 @@
 # T706. H2: what to write, in RawStride's own form — Blocked
 
-- **Why:** ADR 0032 H2, Q-E24, Q-E27, Q-E28, Q-E31, and Q-E33 (proposed below, for the owner); task 3 of `plans/h2-chain.md`. A write plan holds only
+- **Why:** ADR 0032 H2, Q-E24, Q-E27, Q-E28, Q-E31, Q-E33; task 3 of `plans/h2-chain.md`. A write plan holds only
   ExifTool's arguments, as text. RawStride's own writer (T692–T695) needs the property and its value. After this task each plan for a sidecar has both.
 - **The user notices:** nothing. Nothing uses the values yet; ExifTool writes as before.
 - **What must never happen:** the values say something else than the arguments, or lack one of them, without a test or the plan saying so; a detail of
@@ -48,15 +48,9 @@
 - **Rules:** `AGENTS.md` §3, §4 (clean room: not from ExifTool's source), §5, §7. No new dependency. The branch is `h2/changes-as-values`.
 - **Done when:** `.\tools\check.ps1` is all OK, and `git status` shows only the files above and this task's file.
 
-## For the owner: Q-E33
-
-Another program may have saved a detail in a place, a person or an artwork that RawStride does not know. When the user changes a text in it, for example the
-city, RawStride cannot know whether the place was corrected or replaced by another. **Proposed:** such details stay when something is added or removed, when the entry is
-moved, and when the position changes; when a text that was there is changed they go, as they do today. The cost: a corrected spelling also loses them.
-The alternative, to let them stay, could give one place the details of another.
-
 ## Log
 
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-25 | Blocked | Written by the reviewer from the chain's list and the code. Waits for the owner's answer to Q-E33 and for its cold read |
+| 2026-12-25 | Blocked | The owner approved Q-E33 as proposed, and two agents: one for the cold read and one that builds. Waits for the cold read |
