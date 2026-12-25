@@ -1,6 +1,6 @@
-# T705. K10a2: Save as Smart Collection… — Blocked
+# T705. K10a2: Save as Smart Collection… — Open
 
-- **Why:** ADR 0030 §5.10, K-Q183 and K-Q212.
+- **Why:** ADR 0030 §5.10, K-Q183, K-Q212, K-Q221 and K-Q222.
 - **The user notices:** **Save as Smart Collection…** in the Catalog menu and in View ▸ Filter opens the window of
   a new collection, filled in with what the tab is searched and filtered by.
 - **What must never happen:** a condition of the tab left out or changed without the user being told; anything
@@ -21,7 +21,10 @@
      the search box and not applied yet counts, here and in what greys the command: one function reads the tab's
      conditions for all three uses, and applies nothing.
   3. **Not filled in:** the folder of a folder's tab, in Folders or in Catalog, and the map's boxes that narrow the
-     filmstrip only (ADR 0028 L3-Q18, L3-Q19). The window needs no text about it.
+     filmstrip only (ADR 0028 L3-Q18, L3-Q19). The window says nothing about that, but opened from a tab in Folders
+     whose folder is not under a catalog folder it says "This folder is not in the catalog, so its images will not
+     be found." for as long as it is open (K-Q221). Save is not greyed by it. Other differences are accepted
+     (K-Q222).
   4. **From a collection's tab:** with All, the collection's rules, its Folder rules too, and then the tab's own.
      With Any or None, only while the tab has no search or filter of its own; then its rules and its Any or None.
      It is a new collection in both cases. The rules come from the list of collections, not from the tab's copy,
@@ -41,6 +44,8 @@
   - With the catalog's worker: a tab of All Photos, a month, a search, and a collection with All, each with search,
     stars, labels and rows, saved unchanged: the new collection finds exactly the tab's images. A catalog folder's
     tab: also those outside the folder.
+  - The line of K-Q221: from a folder outside the catalog folders, and not from one inside, nor from a catalog tab,
+    New or Edit.
   - An empty tab; a search of spaces only; text typed and not applied in a tab of an Any collection; a collection
     edited while the answers are held. The test of typed text sets the time of typing anew just before the
     command and sees that the text is still not applied.
@@ -59,3 +64,4 @@
 |---|---|---|
 | 2026-12-25 | Blocked | Added, task 7 of [`plans/k10a-chain.md`](plans/k10a-chain.md). Waits for its cold read |
 | 2026-12-25 | Blocked | Cold read (a fresh agent; the reviewer checked its findings in the code): it can be done with the named files. Written in: an empty tab is still a tab; typed text also decides whether the command is greyed; the rules come from the list, not the tab's copy; a blank search gives no rule; a text of its own while the catalog is not open; the places in the menus. Waits for the owner: from a folder's tab in Folders the collection can also find fewer images, when the folder is not in the catalog, or others, since exports are hidden by another rule there |
+| 2026-12-25 | Open | The owner approved both proposals: K-Q221 and K-Q222 (ADR 0030 §5.10). Written into point 3 and the tests |
