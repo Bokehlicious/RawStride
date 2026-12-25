@@ -94,6 +94,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - The RAW/JPEG button in the status bar, the R key and View ▸ RAW ↔ JPEG are off while the current
   image is a JPEG or TIFF file, which is always shown as itself; the button's tooltip says why. The
   mode chosen for RAW files is kept.
+- Rating, turning, or moving thousands of marked images to `_picked` or `_rejected` no longer stops
+  the window for seconds.
 - A filter with File Name as its only row now shows every image whose name matches. Images that the
   program had not read anything from yet were left out.
 

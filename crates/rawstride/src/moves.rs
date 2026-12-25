@@ -3,7 +3,8 @@
 //! and the undo list. Plain Rust without I/O (GR11); the metadata worker moves the files (T170),
 //! the shell connects it (T173, T174). The texts are in `moves_text.rs`.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use rawstride_metadata::{Moved, Rating};
@@ -76,10 +77,19 @@ struct BatchImage {
     image: PathBuf,
     target: PathBuf,
     restore: Option<Rating>,
-    sent: bool,
-    /// Not sent and needs no answer (`skip`, T178).
-    skipped: bool,
     answer: Option<Result<Vec<Moved>, String>>,
+}
+
+/// Where the entries of one path are: each is in one of the lists until it is answered or skipped,
+/// both in the batch's order.
+#[derive(Clone, Debug, Default)]
+struct PathEntries {
+    unsent: VecDeque<usize>,
+    /// Sent and without an answer; the first unsent entry is sent first, so all come before
+    /// `unsent`.
+    sent: VecDeque<usize>,
+    /// The entries not skipped, answered or not.
+    held: usize,
 }
 
 /// The moves of one key press (U9-Q7): each image is moved all or nothing on its own, and the
@@ -88,22 +98,35 @@ struct BatchImage {
 pub struct Batch {
     kind: MoveKind,
     images: Vec<BatchImage>,
+    /// Compared as given.
+    by_path: HashMap<PathBuf, PathEntries>,
+    /// Every path's `unsent` together.
+    unsent: BTreeSet<usize>,
+    /// The entries without an answer and not skipped.
+    remaining: usize,
 }
 
 impl Batch {
     /// A batch of `kind` of `(image, target folder, rating to restore)`, in the order they are
     /// sent.
     pub fn new(kind: MoveKind, images: Vec<(PathBuf, PathBuf, Option<Rating>)>) -> Batch {
+        let mut by_path: HashMap<PathBuf, PathEntries> = HashMap::new();
+        for (index, (image, _, _)) in images.iter().enumerate() {
+            let entries = by_path.entry(image.clone()).or_default();
+            entries.unsent.push_back(index);
+            entries.held += 1;
+        }
         Batch {
             kind,
+            by_path,
+            unsent: (0..images.len()).collect(),
+            remaining: images.len(),
             images: images
                 .into_iter()
                 .map(|(image, target, restore)| BatchImage {
                     image,
                     target,
                     restore,
-                    sent: false,
-                    skipped: false,
                     answer: None,
                 })
                 .collect(),
@@ -120,9 +143,9 @@ impl Batch {
     /// for it; an image whose move failed stays held (its answer may be a JPG that its RAW
     /// partner moved along).
     pub fn contains(&self, image: &Path) -> bool {
-        self.images
-            .iter()
-            .any(|entry| !entry.skipped && entry.image == image)
+        self.by_path
+            .get(image)
+            .is_some_and(|entries| entries.held != 0)
     }
 
     /// The images not yet sent or skipped whose path has a rating write still waiting
@@ -130,55 +153,80 @@ impl Batch {
     /// out, with their targets, in the batch's order. An image with a waiting write waits, so its
     /// move reaches the worker after that write's answer (T170 point 4). Marks nothing: `sent` does.
     pub fn to_send(&self, is_waiting: impl Fn(&Path) -> bool) -> Vec<(PathBuf, PathBuf)> {
-        self.images
-            .iter()
-            .filter(|entry| {
-                !entry.sent && !entry.skipped && entry.answer.is_none() && !is_waiting(&entry.image)
-            })
-            .map(|entry| (entry.image.clone(), entry.target.clone()))
+        self.sendable(None, is_waiting)
+            .map(|(_, entry)| (entry.image.clone(), entry.target.clone()))
             .collect()
+    }
+
+    /// The first image `to_send` would give after the entry `after` (`None` starts from the first),
+    /// with its entry's index, so one image at a time can be sent, skipped or answered between the
+    /// calls.
+    pub fn next_to_send(
+        &self,
+        after: Option<usize>,
+        is_waiting: impl Fn(&Path) -> bool,
+    ) -> Option<(usize, PathBuf, PathBuf)> {
+        self.sendable(after, is_waiting)
+            .next()
+            .map(|(index, entry)| (index, entry.image.clone(), entry.target.clone()))
+    }
+
+    fn sendable(
+        &self,
+        after: Option<usize>,
+        is_waiting: impl Fn(&Path) -> bool,
+    ) -> impl Iterator<Item = (usize, &BatchImage)> {
+        self.unsent
+            .range((
+                after.map_or(Bound::Unbounded, Bound::Excluded),
+                Bound::Unbounded,
+            ))
+            .filter_map(|&index| Some((index, self.images.get(index)?)))
+            .filter(move |(_, entry)| !is_waiting(&entry.image))
     }
 
     /// Marks `image` as sent once the worker took its move; a full queue leaves it for the next
     /// `to_send`. An image not in the batch changes nothing.
     pub fn sent(&mut self, image: &Path) {
-        if let Some(entry) = self
-            .images
-            .iter_mut()
-            .find(|entry| !entry.sent && !entry.skipped && entry.image == image)
+        if let Some(entries) = self.by_path.get_mut(image)
+            && let Some(index) = entries.unsent.pop_front()
         {
-            entry.sent = true;
+            entries.sent.push_back(index);
+            self.unsent.remove(&index);
         }
     }
 
     /// Leaves `image` out: it is not sent and needs no answer, and `finish` lists it in neither
     /// list (T178). An image not in the batch, or one already sent or answered, changes nothing.
     pub fn skip(&mut self, image: &Path) {
-        if let Some(entry) = self.images.iter_mut().find(|entry| {
-            !entry.sent && !entry.skipped && entry.answer.is_none() && entry.image == image
-        }) {
-            entry.skipped = true;
+        if let Some(entries) = self.by_path.get_mut(image)
+            && let Some(index) = entries.unsent.pop_front()
+        {
+            entries.held -= 1;
+            self.unsent.remove(&index);
+            self.remaining -= 1;
         }
     }
 
-    /// Records the worker's answer for `image`. An image not in the batch, or one that has its
-    /// answer already, changes nothing.
+    /// Records the worker's answer for `image`, for its first entry without one, sent or not. An
+    /// image not in the batch, or one that has its answer already, changes nothing.
     pub fn answered(&mut self, image: &Path, result: Result<Vec<Moved>, String>) {
-        if let Some(entry) = self
-            .images
-            .iter_mut()
-            .find(|entry| !entry.skipped && entry.answer.is_none() && entry.image == image)
+        if let Some(entries) = self.by_path.get_mut(image)
+            && let Some(index) = entries
+                .sent
+                .pop_front()
+                .or_else(|| entries.unsent.pop_front())
+            && let Some(entry) = self.images.get_mut(index)
         {
-            entry.sent = true;
             entry.answer = Some(result);
+            self.unsent.remove(&index);
+            self.remaining -= 1;
         }
     }
 
     /// Whether every image has its answer or was skipped.
     pub fn done(&self) -> bool {
-        self.images
-            .iter()
-            .all(|entry| entry.skipped || entry.answer.is_some())
+        self.remaining == 0
     }
 
     /// The batch's result, in the batch's order: the images moved and the images that failed. An
@@ -189,28 +237,18 @@ impl Batch {
     /// list.
     pub fn finish(self) -> BatchResult {
         let mut result = BatchResult::default();
-        let moved_by: Vec<(usize, HashSet<&Path>)> = self
+        // Only a failure asks for its partner, and a failure has no moves of its own.
+        let froms: HashSet<&Path> = self
             .images
             .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| match &entry.answer {
-                Some(Ok(moves)) => Some((
-                    index,
-                    moves.iter().map(|moved| moved.from.as_path()).collect(),
-                )),
-                _ => None,
-            })
+            .filter_map(|entry| entry.answer.as_ref()?.as_ref().ok())
+            .flatten()
+            .map(|moved| moved.from.as_path())
             .collect();
-        let partner_moved = |index: usize, image: &Path| {
-            moved_by
-                .iter()
-                .any(|(other, froms)| *other != index && froms.contains(image))
-        };
         let partners: Vec<bool> = self
             .images
             .iter()
-            .enumerate()
-            .map(|(index, entry)| partner_moved(index, &entry.image))
+            .map(|entry| froms.contains(entry.image.as_path()))
             .collect();
         for (entry, partner) in self.images.into_iter().zip(partners) {
             match entry.answer {
@@ -1170,5 +1208,330 @@ mod tests {
         undo.folder_deleted(&sommar);
         let [first, second, third] = kept.map(UndoStep::Folder);
         assert_eq!(all_steps(&undo), [first, image, second, third]);
+    }
+
+    #[test]
+    fn an_image_twice_in_a_batch_is_two_entries_taken_in_order() {
+        let a = PathBuf::from("D:/x/a.ARW");
+        let entry = |target: &str| (a.clone(), PathBuf::from(target), None);
+        let mut batch = Batch::new(
+            MoveKind::Reject,
+            vec![entry("first"), entry("second"), entry("third")],
+        );
+        batch.sent(&a);
+        batch.skip(&a);
+        assert!(batch.contains(&a), "only the second is skipped");
+        assert_eq!(
+            batch.to_send(|_| false),
+            [(a.clone(), PathBuf::from("third"))]
+        );
+        batch.answered(&a, Err("first".to_owned()));
+        assert!(!batch.done());
+        // A stopped worker answers an entry that was not sent.
+        batch.answered(&a, Err("third".to_owned()));
+        assert!(batch.done());
+        assert!(batch.to_send(|_| false).is_empty());
+        batch.answered(&a, Err("no entry is left".to_owned()));
+        assert_eq!(
+            batch.finish().failed,
+            [(a.clone(), "first".to_owned()), (a, "third".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_failed_jpg_moved_along_by_a_later_raw_is_moved_and_keeps_its_rating() {
+        let jpg = PathBuf::from("D:/x/a.JPG");
+        let raw = PathBuf::from("D:/x/a.ARW");
+        let target = PathBuf::from("D:/x/_rejected");
+        let before = Some(Rating {
+            stars: Some(2),
+            label: None,
+        });
+        let mut batch = Batch::new(
+            MoveKind::Reject,
+            vec![
+                (jpg.clone(), target.clone(), before.clone()),
+                (raw.clone(), target, None),
+            ],
+        );
+        let moves = vec![
+            moved("D:/x/a.ARW", "D:/x/_rejected/a.ARW"),
+            moved("D:/x/a.JPG", "D:/x/_rejected/a.JPG"),
+        ];
+        batch.answered(&jpg, Err("the file is missing".to_owned()));
+        batch.answered(&raw, Ok(moves.clone()));
+        let result = batch.finish();
+        assert_eq!(
+            result.moved,
+            [
+                MovedImage {
+                    image: jpg,
+                    moved: Vec::new(),
+                    restore: before,
+                },
+                MovedImage {
+                    image: raw,
+                    moved: moves,
+                    restore: None,
+                },
+            ]
+        );
+        assert!(result.failed.is_empty());
+    }
+
+    #[test]
+    fn a_poll_of_a_large_batch_looks_only_at_the_images_left_to_send() {
+        let images: Vec<_> = (0..10_000)
+            .map(|i| PathBuf::from(format!("{i}.ARW")))
+            .collect();
+        let mut batch = Batch::new(
+            MoveKind::Pick,
+            images
+                .iter()
+                .map(|image| (image.clone(), PathBuf::new(), None))
+                .collect(),
+        );
+        let looked_at = std::cell::Cell::new(0);
+        let waiting = |image: &Path| {
+            looked_at.set(looked_at.get() + 1);
+            image == images[0] || image == images[2]
+        };
+        // The two that wait are passed over; the third try finds a full queue.
+        let mut after = None;
+        for expected in [1, 3, 4] {
+            let (index, image, _) = batch.next_to_send(after, waiting).unwrap();
+            assert_eq!(index, expected);
+            after = Some(index);
+            if index != 4 {
+                batch.sent(&image);
+            }
+        }
+        assert_eq!(looked_at.take(), 5);
+
+        for image in &images[4..] {
+            batch.sent(image);
+        }
+        assert_eq!(batch.next_to_send(None, waiting), None);
+        assert_eq!(looked_at.take(), 2, "only the two that still wait");
+        assert_eq!(batch.to_send(|_| false).len(), 2);
+    }
+
+    /// An entry of a batch as it was before T703, where every lookup searches the batch.
+    #[derive(Clone)]
+    struct ModelEntry {
+        image: PathBuf,
+        target: PathBuf,
+        restore: Option<Rating>,
+        sent: bool,
+        skipped: bool,
+        answer: Option<Result<Vec<Moved>, String>>,
+    }
+
+    struct Model(Vec<ModelEntry>);
+
+    impl Model {
+        fn contains(&self, image: &Path) -> bool {
+            self.0.iter().any(|e| !e.skipped && e.image == image)
+        }
+
+        fn to_send(&self, waiting: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+            self.0
+                .iter()
+                .filter(|e| !e.sent && !e.skipped && e.answer.is_none())
+                .filter(|e| !waiting.contains(&e.image))
+                .map(|e| (e.image.clone(), e.target.clone()))
+                .collect()
+        }
+
+        fn sent(&mut self, image: &Path) {
+            let mut entries = self.0.iter_mut();
+            if let Some(entry) = entries.find(|e| !e.sent && !e.skipped && e.image == image) {
+                entry.sent = true;
+            }
+        }
+
+        fn skip(&mut self, image: &Path) {
+            if let Some(entry) = self
+                .0
+                .iter_mut()
+                .find(|e| !e.sent && !e.skipped && e.answer.is_none() && e.image == image)
+            {
+                entry.skipped = true;
+            }
+        }
+
+        fn answered(&mut self, image: &Path, result: Result<Vec<Moved>, String>) {
+            if let Some(entry) = self
+                .0
+                .iter_mut()
+                .find(|e| !e.skipped && e.answer.is_none() && e.image == image)
+            {
+                entry.sent = true;
+                entry.answer = Some(result);
+            }
+        }
+
+        fn done(&self) -> bool {
+            self.0.iter().all(|e| e.skipped || e.answer.is_some())
+        }
+
+        fn finish(&self) -> BatchResult {
+            let mut result = BatchResult::default();
+            for (index, entry) in self.0.iter().enumerate() {
+                let with_another = || {
+                    self.0.iter().enumerate().any(|(other, e)| {
+                        other != index
+                            && matches!(&e.answer, Some(Ok(moves))
+                                if moves.iter().any(|moved| moved.from == entry.image))
+                    })
+                };
+                let moved = match &entry.answer {
+                    Some(Ok(moves)) => moves.clone(),
+                    Some(Err(_)) if with_another() => Vec::new(),
+                    Some(Err(reason)) => {
+                        result.failed.push((entry.image.clone(), reason.clone()));
+                        continue;
+                    }
+                    None => continue,
+                };
+                result.moved.push(MovedImage {
+                    image: entry.image.clone(),
+                    moved,
+                    restore: entry.restore.clone(),
+                });
+            }
+            result
+        }
+    }
+
+    #[test]
+    fn long_sequences_give_the_same_as_a_batch_that_searches_every_entry() {
+        let mut seed = 703_u64;
+        let mut random = move |below: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below
+        };
+        // The second is the same `Path` as the first; the third is not, in spite of its letters.
+        let images = [
+            "D:/x/a.ARW",
+            "D:/x//a.ARW",
+            "D:/x/A.ARW",
+            "D:/x/a.JPG",
+            "D:/x/b.ARW",
+            "D:/x/b.JPG",
+        ]
+        .map(PathBuf::from);
+        for round in 0..2_000 {
+            // Each entry has its own target and rating, which tell it from its duplicates.
+            let entries: Vec<_> = (0..random(12))
+                .map(|index| {
+                    let restore = Rating {
+                        stars: Some(index as i8),
+                        label: None,
+                    };
+                    (
+                        images[random(images.len())].clone(),
+                        PathBuf::from(index.to_string()),
+                        Some(restore),
+                    )
+                })
+                .collect();
+            let mut batch = Batch::new(MoveKind::Reject, entries.clone());
+            let mut model = Model(
+                entries
+                    .into_iter()
+                    .map(|(image, target, restore)| ModelEntry {
+                        image,
+                        target,
+                        restore,
+                        sent: false,
+                        skipped: false,
+                        answer: None,
+                    })
+                    .collect(),
+            );
+            for step in 0..40 {
+                let image = &images[random(images.len())];
+                let waiting: Vec<PathBuf> = (0..random(3))
+                    .map(|_| images[random(images.len())].clone())
+                    .collect();
+                match random(8) {
+                    0 => {
+                        batch.sent(image);
+                        model.sent(image);
+                    }
+                    1 => {
+                        batch.skip(image);
+                        model.skip(image);
+                    }
+                    2..=4 => {
+                        let result = if random(2) == 0 {
+                            Err(format!("{round}, {step}"))
+                        } else {
+                            Ok((0..random(4))
+                                .map(|_| Moved {
+                                    from: images[random(images.len())].clone(),
+                                    to: PathBuf::from("to"),
+                                })
+                                .collect())
+                        };
+                        // What a copy is told does not change the batch.
+                        batch.clone().answered(image, Err(String::new()));
+                        batch.answered(image, result.clone());
+                        model.answered(image, result);
+                    }
+                    _ => {
+                        // A poll as `send_moves` does it, against one over a list made at first.
+                        let outcomes: Vec<usize> = (0..12).map(|_| random(8)).collect();
+                        let mut expected = Vec::new();
+                        for ((image, target), outcome) in
+                            model.to_send(&waiting).into_iter().zip(&outcomes)
+                        {
+                            expected.push((image.clone(), target));
+                            match outcome {
+                                0 => break,
+                                1 => model.skip(&image),
+                                2 => model.answered(&image, Err("stopped".to_owned())),
+                                _ => model.sent(&image),
+                            }
+                        }
+                        let mut tried = Vec::new();
+                        let mut after = None;
+                        while let Some((index, image, target)) =
+                            batch.next_to_send(after, |path| waiting.iter().any(|w| w == path))
+                        {
+                            after = Some(index);
+                            let outcome = outcomes[tried.len()];
+                            tried.push((image.clone(), target));
+                            match outcome {
+                                0 => break,
+                                1 => batch.skip(&image),
+                                2 => batch.answered(&image, Err("stopped".to_owned())),
+                                _ => batch.sent(&image),
+                            }
+                        }
+                        assert_eq!(tried, expected, "{round}, {step}");
+                    }
+                }
+
+                let is_waiting = |path: &Path| waiting.iter().any(|w| w == path);
+                assert_eq!(
+                    batch.to_send(is_waiting),
+                    model.to_send(&waiting),
+                    "{round}, {step}"
+                );
+                assert_eq!(batch.done(), model.done(), "{round}, {step}");
+                for image in &images {
+                    assert_eq!(
+                        batch.contains(image),
+                        model.contains(image),
+                        "{round}, {step}"
+                    );
+                }
+                assert_eq!(batch.clone().finish(), model.finish(), "{round}, {step}");
+            }
+        }
     }
 }

@@ -19434,7 +19434,7 @@ impl Loupe {
     }
 
     /// Sends what the running batch or undo has not sent yet (T174 point 4): a batch's image waits
-    /// while a rating write for it is queued or sent without its answer (`Batch::to_send` with
+    /// while a rating write for it is queued or sent without its answer (`Batch::next_to_send` with
     /// `is_pending`, T178 point 6; the answers, and a failed write's rollback, are applied in the
     /// metadata cache's `poll`, before this); an image of an X batch that is no longer rejected
     /// (its write failed, or a later key cleared the reject) is skipped, with no message; a full
@@ -19448,7 +19448,11 @@ impl Loupe {
                     .iter()
                     .map(|extension| (*extension).to_owned())
                     .collect();
-                for (image, target) in batch.to_send(|path| metadata.is_pending(path)) {
+                let mut after = None;
+                while let Some((index, image, target)) =
+                    batch.next_to_send(after, |path| metadata.is_pending(path))
+                {
+                    after = Some(index);
                     if batch.kind() == MoveKind::Reject
                         && metadata.current_rating(&image).stars != Some(-1)
                     {

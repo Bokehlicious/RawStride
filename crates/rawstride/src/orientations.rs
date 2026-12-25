@@ -6,7 +6,7 @@
 //! `rating_text.rs`.
 
 use crate::FileRequests;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -16,7 +16,7 @@ use rawstride_metadata::{
 use rawstride_viewcore::geometry::turned;
 
 use crate::rating_text::{rotation_failure_message, rotation_failures_text, worker_stopped_text};
-use crate::ratings::{RatingRefused, absolute_path};
+use crate::ratings::{RatingRefused, WriteQueue, absolute_path};
 
 /// A metadata request writer for orientations, separated from ExifTool so the queue can be tested
 /// directly (as `RatingWriter`).
@@ -39,7 +39,7 @@ impl OrientationWriter for MetadataWorker {
 }
 
 #[derive(Clone, Debug)]
-struct OrientationWrite {
+struct SentWrite {
     path: PathBuf,
     orientation: u16,
 }
@@ -83,8 +83,8 @@ struct WriteFailure {
 #[derive(Clone, Debug, Default)]
 pub struct OrientationStore {
     entries: HashMap<PathBuf, OrientationEntry>,
-    queued: VecDeque<OrientationWrite>,
-    sent: BTreeMap<RequestId, OrientationWrite>,
+    queued: WriteQueue<u16>,
+    sent: BTreeMap<RequestId, SentWrite>,
     // Queued and sent writes can coexist for the same path.
     pending_counts: HashMap<PathBuf, usize>,
     // Keep the order used to report removed shown values when pruning.
@@ -136,9 +136,10 @@ impl OrientationStore {
             return Err(RatingRefused::Unsupported);
         }
         let mut targets: Vec<PathBuf> = Vec::with_capacity(supported.len());
+        let mut seen = HashSet::with_capacity(supported.len());
         for path in supported {
             let path = absolute_path(path)?;
-            if !targets.contains(&path) {
+            if seen.insert(path.clone()) {
                 targets.push(path);
             }
         }
@@ -192,12 +193,8 @@ impl OrientationStore {
             Some(orientation),
         );
 
-        if let Some(queued) = self.queued.iter_mut().find(|write| write.path == path) {
-            queued.orientation = orientation;
-        } else {
-            *self.pending_counts.entry(path.clone()).or_default() += 1;
-            self.queued
-                .push_back(OrientationWrite { path, orientation });
+        if self.queued.put(path.clone(), orientation) {
+            *self.pending_counts.entry(path).or_default() += 1;
         }
     }
 
@@ -209,20 +206,20 @@ impl OrientationStore {
     /// Sends writes in turn order. Back-pressure keeps the remaining writes queued.
     pub fn pump(&mut self, writer: &mut impl OrientationWriter) -> Vec<String> {
         let mut failures = Vec::new();
-        while let Some(write) = self.queued.front().cloned() {
-            match writer.write_orientation(write.path.clone(), write.orientation) {
+        while let Some((path, orientation)) = self.queued.front().cloned() {
+            match writer.write_orientation(path.clone(), orientation) {
                 Ok(id) => {
-                    let _ = self.queued.pop_front();
-                    if let Some(replaced) = self.sent.insert(id, write) {
+                    self.queued.pop_front();
+                    if let Some(replaced) = self.sent.insert(id, SentWrite { path, orientation }) {
                         self.complete_pending(&replaced.path);
                     }
                 }
                 Err(SubmitError::QueueFull) => break,
                 Err(SubmitError::Stopped) => {
-                    let _ = self.queued.pop_front();
-                    self.complete_pending(&write.path);
+                    self.queued.pop_front();
+                    self.complete_pending(&path);
                     if let Some(message) =
-                        self.fail_write(&write.path, None, worker_stopped_text().to_owned())
+                        self.fail_write(&path, None, worker_stopped_text().to_owned())
                     {
                         failures.push(message);
                     }
@@ -305,7 +302,7 @@ impl OrientationStore {
                     }
                 }
             }
-            let queued = self.queued.iter().any(|write| write.path == *path);
+            let queued = self.queued.contains(path);
             let newer_sent = self
                 .sent
                 .iter()
@@ -379,7 +376,7 @@ impl OrientationStore {
         self.sent
             .values()
             .map(|write| &write.path)
-            .chain(self.queued.iter().map(|write| &write.path))
+            .chain(self.queued.paths())
             .filter(|path| seen.insert(*path))
             .cloned()
             .collect()
@@ -443,7 +440,7 @@ impl OrientationStore {
     }
 
     fn has_newer_pending(&self, path: &Path, id: RequestId) -> bool {
-        self.queued.iter().any(|write| write.path == path)
+        self.queued.contains(path)
             || self
                 .sent
                 .iter()
@@ -558,17 +555,23 @@ pub fn rotation_key_action(key: egui::Key, ctrl: bool, shift: bool, alt: bool) -
 #[cfg(test)]
 mod tests {
     use super::{
-        EmbeddedOrientationReader, OrientationStore, OrientationWriter, rotation_key_action,
+        EmbeddedOrientationReader, OrientationEntry, OrientationStore, OrientationWriter,
+        rotation_key_action,
+    };
+    use crate::rating_text::{
+        rotation_failure_message, rotation_failures_text, worker_stopped_text,
     };
     use crate::ratings::RatingRefused;
-    use rawstride_metadata::{RequestId, SubmitError};
-    use std::collections::{HashMap, VecDeque};
+    use rawstride_metadata::{RequestId, SubmitError, supports_embedded};
+    use rawstride_viewcore::geometry::turned;
+    use std::collections::{BTreeMap, HashMap, VecDeque};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     #[derive(Clone, Copy)]
     enum WriteResponse {
         Accept,
+        QueueFull,
         Stopped,
     }
 
@@ -601,6 +604,7 @@ mod tests {
                     self.requests.push((id, path, orientation));
                     Ok(id)
                 }
+                WriteResponse::QueueFull => Err(SubmitError::QueueFull),
                 WriteResponse::Stopped => Err(SubmitError::Stopped),
             }
         }
@@ -1397,5 +1401,381 @@ mod tests {
         ];
         assert!(failed.contains(&in_order.5), "{:?}", in_order.5);
         assert!(failed.contains(&reverse.5), "{:?}", reverse.5);
+    }
+
+    #[test]
+    fn a_new_turn_of_a_queued_write_takes_its_place_in_the_queue() {
+        let [a, b, c] = ["a", "b", "c"].map(|name| image(&format!("turn-queue-{name}.ARW")));
+        let mut store = OrientationStore::default();
+        for path in [&a, &b, &c] {
+            read_value(&mut store, path, 1, 1);
+            let _ = turn(&mut store, path, true);
+        }
+        // a is taken, so the places of the others have moved.
+        let mut writer = FakeWriter {
+            responses: [WriteResponse::Accept, WriteResponse::QueueFull].into(),
+            ..FakeWriter::default()
+        };
+        store.pump(&mut writer);
+
+        let again = [c.clone(), a.clone(), b.clone()];
+        assert_eq!(store.turn_many(&again, true), Ok(vec![]));
+
+        store.pump(&mut writer);
+        assert_eq!(
+            writer.requests,
+            [(1, a.clone(), 6), (2, b, 3), (3, c, 3), (4, a, 3)]
+        );
+    }
+
+    /// The store as it was before T703: every lookup searches the writes.
+    #[derive(Default)]
+    struct Model {
+        entries: HashMap<PathBuf, OrientationEntry>,
+        queued: Vec<(PathBuf, u16)>,
+        sent: BTreeMap<RequestId, (PathBuf, u16)>,
+        changes: Vec<(PathBuf, Option<u16>)>,
+        failures: Vec<(String, String)>,
+    }
+
+    impl Model {
+        fn show(&mut self, path: &Path, value: Option<u16>) {
+            if let Some(entry) = self.entries.get_mut(path)
+                && entry.shown != value
+            {
+                entry.shown = value;
+                self.changes.push((path.to_path_buf(), value));
+            }
+        }
+
+        fn show_confirmed(&mut self, path: &Path) {
+            self.show(path, self.entries.get(path).and_then(|e| e.confirmed));
+        }
+
+        fn put(&mut self, path: &Path, value: u16) {
+            self.show(path, Some(value));
+            match self.queued.iter_mut().find(|write| write.0 == path) {
+                Some(write) => write.1 = value,
+                None => self.queued.push((path.to_path_buf(), value)),
+            }
+        }
+
+        fn turn_many(&mut self, paths: &[PathBuf], clockwise: bool) -> Vec<PathBuf> {
+            self.failures.clear();
+            let mut ask = Vec::new();
+            for (index, path) in paths.iter().enumerate() {
+                if paths[..index].contains(path) {
+                    continue;
+                }
+                let entry = self.entries.entry(path.clone()).or_default();
+                if let Some(start) = entry.shown.or(entry.confirmed).or(entry.embedded) {
+                    self.put(path, turned(start, clockwise));
+                    continue;
+                }
+                entry.waiting = (entry.waiting + if clockwise { 1 } else { 3 }) % 4;
+                if !entry.requested {
+                    entry.requested = true;
+                    ask.push(path.clone());
+                }
+            }
+            ask
+        }
+
+        fn embedded_read(&mut self, path: &Path, orientation: Option<u16>) {
+            let Some(entry) = self.entries.get_mut(path) else {
+                return;
+            };
+            let embedded = orientation.filter(|value| (1..=8).contains(value));
+            entry.embedded = embedded.or(Some(1));
+            entry.requested = false;
+            let turns = std::mem::take(&mut entry.waiting);
+            if let Some(start) = entry.shown.or(entry.confirmed).or(entry.embedded)
+                && turns != 0
+            {
+                self.put(path, (0..turns).fold(start, |value, _| turned(value, true)));
+            }
+        }
+
+        fn newer(&self, path: &Path, id: RequestId) -> bool {
+            self.queued.iter().any(|write| write.0 == path)
+                || self
+                    .sent
+                    .iter()
+                    .any(|(sent, write)| *sent > id && write.0 == path)
+        }
+
+        fn fail(&mut self, path: &Path, newer: bool, error: &str) -> String {
+            if !newer {
+                self.show_confirmed(path);
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            self.failures.push((name.clone(), error.to_owned()));
+            rotation_failure_message(&name, error)
+        }
+
+        fn pump(&mut self, writer: &mut FakeWriter) -> Vec<String> {
+            let mut failures = Vec::new();
+            while let Some((path, value)) = self.queued.first().cloned() {
+                match writer.write_orientation(path.clone(), value) {
+                    Ok(id) => {
+                        self.queued.remove(0);
+                        self.sent.insert(id, (path, value));
+                    }
+                    Err(SubmitError::QueueFull) => break,
+                    Err(SubmitError::Stopped) => {
+                        self.queued.remove(0);
+                        failures.push(self.fail(&path, false, worker_stopped_text()));
+                    }
+                }
+            }
+            failures
+        }
+
+        fn written(
+            &mut self,
+            id: RequestId,
+            path: &Path,
+            result: Result<(), String>,
+        ) -> Option<String> {
+            if self.sent.get(&id)?.0 != path {
+                return None;
+            }
+            let (_, value) = self.sent.remove(&id)?;
+            let newer = self.newer(path, id);
+            if let Err(error) = result {
+                return Some(self.fail(path, newer, &error));
+            }
+            if let Some(entry) = self.entries.get_mut(path) {
+                entry.confirmed = Some(value);
+                if supports_embedded(path) {
+                    entry.confirmed_by_write = true;
+                    entry.embedded = Some(value);
+                }
+                if !newer {
+                    self.show_confirmed(path);
+                }
+            }
+            None
+        }
+
+        fn read(&mut self, id: RequestId, values: &HashMap<PathBuf, u16>, paths: &[PathBuf]) {
+            for path in paths {
+                let entry = self.entries.entry(path.clone()).or_default();
+                let value = values.get(path).copied();
+                if let Some(value) = value.filter(|value| (1..=8).contains(value)) {
+                    entry.confirmed = Some(value);
+                    entry.confirmed_by_write = false;
+                } else if !entry.confirmed_by_write {
+                    entry.confirmed = None;
+                }
+                if !self.newer(path, id) {
+                    self.show_confirmed(path);
+                }
+            }
+        }
+
+        fn fail_sent(&mut self) -> Vec<String> {
+            let mut failures = Vec::new();
+            while let Some((id, (path, _))) = self.sent.pop_first() {
+                let newer = self.newer(&path, id);
+                failures.push(self.fail(&path, newer, worker_stopped_text()));
+            }
+            failures
+        }
+
+        fn pending_paths(&self) -> Vec<PathBuf> {
+            let mut paths: Vec<PathBuf> = Vec::new();
+            for (path, _) in self.sent.values().chain(&self.queued) {
+                if !paths.contains(path) {
+                    paths.push(path.clone());
+                }
+            }
+            paths
+        }
+
+        fn prune(&mut self, keep: &Path) {
+            let pending = self.pending_paths();
+            let mut dropped: Vec<_> = self.entries.keys().cloned().collect();
+            dropped.retain(|path| path != keep && !pending.contains(path));
+            dropped.sort();
+            for path in dropped {
+                if let Some(entry) = self.entries.remove(&path)
+                    && entry.shown.is_some()
+                {
+                    self.changes.push((path, None));
+                }
+            }
+        }
+
+        fn failure_text(&self) -> Option<String> {
+            let (name, error) = self.failures.last()?;
+            Some(match self.failures.len() {
+                1 => rotation_failure_message(name, error),
+                count => rotation_failures_text(count, name, error),
+            })
+        }
+    }
+
+    #[test]
+    fn long_sequences_give_the_same_as_a_store_that_searches_every_write() {
+        let mut seed = 703_u64;
+        let mut random = move |below: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below
+        };
+        // Each image in two spellings that are the same `Path`: a write keeps the first one.
+        let images: Vec<PathBuf> = ["0.ARW", "1.JPG", "2.ARW", "3.JPG", "4.DNG"]
+            .into_iter()
+            .flat_map(|name| {
+                [
+                    std::env::temp_dir().join(name),
+                    std::env::temp_dir().join(".").join(name),
+                ]
+            })
+            .collect();
+        assert_eq!(images[0], images[1]);
+        assert_ne!(images[0].as_os_str(), images[1].as_os_str());
+        let spelled = |writer: FakeWriter| -> Vec<_> {
+            writer
+                .requests
+                .into_iter()
+                .map(|(id, path, value)| (id, path.into_os_string(), value))
+                .collect()
+        };
+
+        let mut store = OrientationStore::default();
+        let mut model = Model::default();
+        let mut next_id = 1;
+        for step in 0..30_000 {
+            let path = images[random(images.len())].clone();
+            let some: Vec<PathBuf> = (0..1 + random(6))
+                .map(|_| images[random(images.len())].clone())
+                .collect();
+            // Mostly the number of a sent write, else one that may be unknown.
+            let id = match model.sent.keys().nth(random(4)) {
+                Some(id) => *id,
+                None => 1 + random(40) as RequestId,
+            };
+            match random(16) {
+                0..=4 => {
+                    let clockwise = random(3) != 0;
+                    let expected = model.turn_many(&some, clockwise);
+                    assert_eq!(store.turn_many(&some, clockwise), Ok(expected), "{step}");
+                }
+                5 | 6 => {
+                    let value = Some(random(10) as u16).filter(|value| *value != 0);
+                    store.embedded_read(&path, value);
+                    model.embedded_read(&path, value);
+                }
+                7..=9 => {
+                    let mut responses: VecDeque<_> = (0..random(5))
+                        .map(|_| match random(8) {
+                            0 => WriteResponse::Stopped,
+                            _ => WriteResponse::Accept,
+                        })
+                        .collect();
+                    responses.push_back(WriteResponse::QueueFull);
+                    // Now and then the numbers start again, so a sent write is replaced.
+                    if random(100) == 0 {
+                        next_id = 1;
+                    }
+                    let [mut writer, mut expected] = [(); 2].map(|()| FakeWriter {
+                        responses: responses.clone(),
+                        next_id,
+                        requests: Vec::new(),
+                    });
+                    // What a copy sends does not change the store.
+                    store.clone().pump(&mut FakeWriter::default());
+                    assert_eq!(store.pump(&mut writer), model.pump(&mut expected), "{step}");
+                    next_id = writer.next_id;
+                    assert_eq!(spelled(writer), spelled(expected), "{step}");
+                }
+                10..=12 => {
+                    // Sometimes for another path than the one sent.
+                    let path = match model.sent.get(&id) {
+                        Some((sent, _)) if random(8) != 0 => sent.clone(),
+                        _ => path,
+                    };
+                    let result = match random(3) {
+                        0 => Err(format!("failed {step}")),
+                        _ => Ok(()),
+                    };
+                    assert_eq!(
+                        store.sent_turn(id, &path),
+                        model
+                            .sent
+                            .get(&id)
+                            .filter(|write| write.0 == path)
+                            .map(|write| write.1)
+                    );
+                    assert_eq!(
+                        store.written(id, &path, result.clone()),
+                        model.written(id, &path, result),
+                        "{step}"
+                    );
+                }
+                13 => {
+                    let values = some
+                        .iter()
+                        .skip(1)
+                        .map(|path| (path.clone(), random(10) as u16))
+                        .collect();
+                    store.read(id, &values, &some);
+                    model.read(id, &values, &some);
+                }
+                14 => {
+                    store.prune(|kept| kept == path);
+                    model.prune(&path);
+                }
+                _ if random(10) == 0 => {
+                    assert_eq!(store.fail_sent(), model.fail_sent(), "{step}")
+                }
+                _ => {
+                    let pending = model.pending_paths();
+                    store.forget_embedded(&some);
+                    for path in &some {
+                        if let Some(entry) = model.entries.get_mut(path)
+                            && !pending.contains(path)
+                            && !entry.requested
+                            && entry.waiting == 0
+                        {
+                            entry.embedded = None;
+                        }
+                    }
+                }
+            }
+
+            assert_eq!(
+                store.take_changes(),
+                std::mem::take(&mut model.changes),
+                "{step}"
+            );
+            assert_eq!(
+                store.pending(),
+                model.queued.len() + model.sent.len(),
+                "{step}"
+            );
+            assert_eq!(store.pending_paths(), model.pending_paths(), "{step}");
+            assert_eq!(store.failure_text(), model.failure_text(), "{step}");
+            for path in &images {
+                // All fields of the entry.
+                assert_eq!(
+                    format!("{:?}", store.entries.get(path)),
+                    format!("{:?}", model.entries.get(path)),
+                    "{step}"
+                );
+                // The number of unanswered writes, also when they are several.
+                let writes = model.queued.iter().chain(model.sent.values());
+                let count = writes.filter(|write| write.0 == *path).count();
+                assert_eq!(store.is_pending(path), count != 0, "{step}");
+                assert_eq!(
+                    store.pending_counts.get(path).copied().unwrap_or(0),
+                    count,
+                    "{step}"
+                );
+            }
+        }
     }
 }
