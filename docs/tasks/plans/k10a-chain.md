@@ -218,7 +218,7 @@ Built before K10a1's hand check, on a branch of its own (the owner, 2026-12-25).
      the catalog opens in the same session, as the catalog does (`deferred_folder_changes`). Renamed by
      another program, or RawStride closed before the catalog opened again: the folder is not found.
    - Chain review: the collection's open tabs are searched as after a user's own search (task 5).
-7. **Saving what a tab shows** (`rawstride`: the menu, the window's opening, the texts). The user
+7. **Saving what a tab shows** (T705; `rawstride`: the menu, the window's opening, the texts). The user
    notices: **Save as Smart Collection…** in the Catalog menu and in View ▸ Filter (K-Q212), which opens
    the window filled in with the tab's search, stars, labels and rows, the name empty.
    - Everything a tab can hold has a rule: a search of several words is one text rule, read as the

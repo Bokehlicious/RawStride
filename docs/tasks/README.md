@@ -91,11 +91,12 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
+| [T705](T705-save-as-smart-collection.md) | K10a2: Save as Smart Collection… | Blocked |
 | – | L7 awaits the owner's hand check, with a look at the library and the inspector (T697, T698) and the corrections T699 and T700 | – |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T705 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T706 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
