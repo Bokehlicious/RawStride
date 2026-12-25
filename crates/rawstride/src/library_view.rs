@@ -7,6 +7,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use eframe::egui;
+use rawstride::collection_window::RuleFolders;
 use rawstride::icons::{LibraryIcon, icon_colour, icon_of_drive, icon_shapes};
 use rawstride::library::{FolderList, Library, TreeRowKind};
 use rawstride::library_catalog::{
@@ -1301,6 +1302,92 @@ pub(crate) fn draw_folder_target(
     } else {
         item.on_hover_text(library_text(LibraryText::FolderNotFound))
     }
+}
+
+/// The catalog's disks and folders for a rule of a collection (ADR 0030 K-Q180), under each other
+/// as in the library's Catalog section; each can be chosen, also on a disk not connected. False
+/// when there is none.
+pub(crate) fn draw_rule_folders(
+    ui: &mut egui::Ui,
+    rows: &[CatalogRow],
+    list: &mut RuleFolders,
+    colours: &Palette,
+) -> bool {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let height = ui.spacing().interact_size.y;
+    let triangle_width = ui.spacing().icon_width;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut width = ui.available_width();
+    let rows: Vec<_> = list
+        .expansion
+        .visible_rows(rows)
+        .into_iter()
+        .filter(|(_, row)| row.id.rule_place().is_some())
+        .map(|(depth, row)| {
+            let (triangle_x, name_x) = tree_row_layout(depth, TREE_INDENT, triangle_width);
+            let row_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            let text_x = icon_and_name_x(name_x, row_rect).1;
+            let galley = ui.painter().layout_no_wrap(
+                row.text.clone(),
+                font.clone(),
+                egui::Color32::PLACEHOLDER,
+            );
+            width = tree_row_width(width, text_x + galley.size().x);
+            (row, triangle_x, name_x, galley)
+        })
+        .collect();
+    let any = !rows.is_empty();
+    // A floating area's first frame only measures it.
+    let reveal = list.reveal && !ui.is_sizing_pass();
+    let mut toggled = None;
+    for (index, (row, triangle_x, name_x, galley)) in rows.into_iter().enumerate() {
+        let (_, rect) = ui.allocate_space(egui::vec2(width, height));
+        let id = ui.make_persistent_id(("rule-folder", &row.id));
+        let response = ui.interact(rect, id, egui::Sense::click());
+        if response.clicked() {
+            list.selected = Some(row.id.clone());
+        }
+        let selected = list.selected.as_ref() == Some(&row.id);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::TreeItem, ui.is_enabled(), selected, &row.text)
+        });
+        if reveal && (selected || (index == 0 && list.selected.is_none())) {
+            response.request_focus();
+            response.scroll_to_me(Some(egui::Align::Center));
+        } else if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
+        let triangle = row
+            .expandable()
+            .then(|| tree_triangle(ui, rect, id, triangle_x, triangle_width));
+        let expanded = list.expansion.is_open(&row.id);
+        if triangle.as_ref().is_some_and(egui::Response::clicked) {
+            toggled = Some(row.id.clone());
+        }
+        let hovered = response.hovered() || triangle.as_ref().is_some_and(egui::Response::hovered);
+        paint_folder_row(ui, rect, selected, hovered, colours);
+        let (icon_square, text_x) = icon_and_name_x(rect.left() + name_x, rect);
+        let icon = match &row.id {
+            CatalogRowId::Disk(_) => row.drive.map_or(LibraryIcon::FixedDrive, icon_of_drive),
+            _ => LibraryIcon::Folder,
+        };
+        let text_y = rect.center().y - galley.size().y / 2.0;
+        TreeContents {
+            row: response,
+            triangle: triangle.map(|triangle| (triangle, expanded)),
+            icon: Some((icon, icon_square)),
+            name: egui::pos2(text_x, text_y),
+            galley,
+        }
+        .paint(ui, selected, colours);
+    }
+    if reveal {
+        list.reveal = false;
+    }
+    if let Some(id) = toggled {
+        list.expansion.toggle(id);
+    }
+    any
 }
 
 /// The favourites or the recent folders (U4-Q3, U4-Q4): each by a folder's icon (U19-Q8) and its

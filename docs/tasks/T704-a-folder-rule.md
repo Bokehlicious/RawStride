@@ -1,4 +1,4 @@
-# T704. K10a2: the Folder rule of a smart collection — Open
+# T704. K10a2: the Folder rule of a smart collection — Ready for review
 
 - **Why:** ADR 0030 §5.10, K-Q180, K-Q207, K-Q211, K-Q214 and K-Q218–K-Q220. The rules, their file and their search have a
   Folder rule since T669; the window can only show and remove one.
@@ -85,3 +85,4 @@
 | 2026-12-25 | Blocked | Added, task 6 of [`plans/k10a-chain.md`](plans/k10a-chain.md). The owner lets K10a2 be built before K10a1's hand check, on a branch of its own (2026-12-25). Waits for its cold read |
 | 2026-12-25 | Blocked | Cold read (a fresh agent; the reviewer checked its findings in the code): it can be done with two more files, `filter_window.rs` and `library_view.rs`. Written in: how the last answers are had before the catalog is let go of; an old list that could bring the old place back; the copies in the window and the question; Escape in the list; what "not found" means under a missing catalog folder. Waits for the owner on three cases: the new place cannot be saved while RawStride closes; another program has changed the file of collections; RawStride is closed in the moment a folder is renamed |
 | 2026-12-25 | Open | The owner approved all three proposals: K-Q218, K-Q219 and K-Q220 (ADR 0030 §5.10). Written into point 4, the tests and "Not in this task" |
+| 2026-12-25 | Ready for review | Points 1 to 7 and every test under "Tests to add" are written, 35 more tests. A Folder rule is chosen in a list of the catalog's disks and folders; the rules, the open window and the question of Remove… follow in the poll that takes the catalog's answer, and are saved at once. Letting go of the catalog waits for the folder changes in flight alone, whose answers stay for the usual poll. When the last save fails, a dialog names the collections as RawStride closes; the status line and Tasks do when the catalog is turned off or lost. Checked on Linux only: the format, clippy for the Windows target, and the tests in a patched copy, where 19 deliberate breaks were each found by a test. The test that renames a real folder, and the older tests of the collections' window, need Windows and have not been run |

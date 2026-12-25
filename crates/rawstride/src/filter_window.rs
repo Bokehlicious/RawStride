@@ -66,6 +66,8 @@ pub enum Missing {
     Pick,
     Number,
     Date,
+    /// The folder of a collection's rule.
+    Folder,
 }
 
 impl From<RowError> for Missing {

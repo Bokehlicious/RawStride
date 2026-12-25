@@ -128,6 +128,7 @@ pub fn missing_text(missing: Missing) -> String {
         Missing::Pick => "Pick at least one value",
         Missing::Number => "Enter a number",
         Missing::Date => "Enter a date as YYYY-MM-DD",
+        Missing::Folder => "Choose a folder",
     }
     .to_owned()
 }
@@ -301,6 +302,7 @@ mod tests {
             (Missing::Pick, "Pick at least one value"),
             (Missing::Number, "Enter a number"),
             (Missing::Date, "Enter a date as YYYY-MM-DD"),
+            (Missing::Folder, "Choose a folder"),
         ] {
             assert_eq!(missing_text(missing), label);
         }

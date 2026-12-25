@@ -34,7 +34,7 @@ use inspector_view::{draw_label_value_rows, draw_location_details, location_stat
 use library_view::ICON_GAP;
 use library_view::{
     CatalogLibraryView, FoldersOpen, LibraryAction, LibraryDrag, LibrarySection,
-    draw_folder_target, draw_library,
+    draw_folder_target, draw_library, draw_rule_folders,
 };
 #[cfg(test)]
 use library_view::{TREE_INDENT, can_add_recent_to_favourites};
@@ -62,9 +62,11 @@ use rawstride::focus::FocusCache;
 use rawstride::library::{Drive, Library, folder_key, read_drives, suppress_no_disk_dialogs};
 use rawstride::library_catalog::{
     CatalogRow, CatalogRowId, CollectionRow, LibraryCatalog, collection_rows, known_missing_folder,
+    rule_folder_not_found,
 };
 use rawstride::library_text::{
     CollectionText, LibraryText, collection_blocked_text, collection_catalog_closed_text,
+    collection_folders_lost_text, collection_folders_not_saved_text,
     collection_remove_changed_text, collection_remove_error_text, collection_save_error_text,
     collection_text, collections_error_text, folder_rule_text, library_text, match_text,
     refresh_hover_text, remove_collection_question_text,
@@ -3556,6 +3558,12 @@ struct Loupe {
     /// The collections while the catalog is open here (ADR 0030 K-Q26), or the text that says why
     /// their file could not be read (K-Q208).
     collections: Option<Result<ReadCollections, String>>,
+    /// The library's rows are from before a folder that the catalog has moved: the list of a Folder
+    /// rule opens only with rows asked for after it, and no folder is said to be not found.
+    library_rows_old: bool,
+    /// The catalog's moves of folders that the collections have followed before their answers are
+    /// polled, by their writes' numbers.
+    folder_moves_followed: HashSet<u64>,
     /// The collections were read again and their open tabs have not taken it yet
     /// (`follow_collections`).
     collections_follow_due: bool,
@@ -5529,7 +5537,7 @@ impl Loupe {
         self.catalog_places = None;
         self.catalog_value_lists.clear();
         self.clear_stored_thumbnails();
-        self.close_collections();
+        self.let_go_of_collections();
         let result = self.catalog.start_new(&date);
         if self.catalog.state() == &CatalogState::Open {
             self.catalog_opened();
@@ -5612,12 +5620,16 @@ impl Loupe {
             self.clear_catalog_import_number();
             self.catalog_index.stop();
             self.clear_stored_thumbnails();
-            self.close_collections();
+            let lost = self.close_collections();
             for error in self.catalog.turn_off() {
                 self.tasks
                     .add_error(&catalog_write_error_text(&error), ClockTime::now());
             }
             self.close_catalog_mode_tabs();
+            if let Some(text) = lost {
+                // The tab now shown has cleared the status line.
+                self.folder_error(text);
+            }
         }
     }
 
@@ -6599,10 +6611,19 @@ impl Loupe {
 
     fn poll_catalog(&mut self) {
         let mut writes = self.catalog.poll_with_reports();
-        if self.catalog.state() != &CatalogState::Open {
-            // Its writer has ended by itself.
-            self.close_collections();
+        let closed = self.catalog.state() != &CatalogState::Open;
+        let mut moved = Vec::new();
+        for (number, result) in &writes.batches {
+            if !self.folder_moves_followed.remove(number) && result.is_ok() {
+                moved.extend(self.follow_folder_move(*number));
+            }
         }
+        let not_saved = if closed {
+            // Its writer has ended by itself.
+            self.close_collections()
+        } else {
+            self.save_followed_folders(&moved)
+        };
         for error in writes.thumbnail_errors {
             if let Some(notice) = self.catalog_index.thumbnail_failed(error) {
                 self.add_catalog_index_notice(notice);
@@ -6731,6 +6752,13 @@ impl Loupe {
             missing_changed |= result
                 .as_ref()
                 .is_ok_and(|report| report.missing_changed > 0);
+        }
+        if !closed && !moved.is_empty() {
+            self.collections_saved();
+        }
+        if let Some(text) = not_saved {
+            // After the text of the move itself.
+            self.folder_error(text);
         }
         if self.index_after_folder_changes && self.folder_catalog.is_empty() {
             self.index_after_folder_changes = false;
@@ -7335,7 +7363,7 @@ impl Loupe {
     /// Reads the file of smart collections, each time this window gets the catalog; only the
     /// window that has it does (ADR 0030 K-Q26).
     fn read_collections(&mut self) {
-        self.close_collections();
+        self.let_go_of_collections();
         self.collections = Some(
             SmartCollections::open(self.collections_path.clone())
                 .map(|list| ReadCollections {
@@ -7515,19 +7543,130 @@ impl Loupe {
         }
     }
 
-    /// Before this window lets go of the catalog, or as soon as it learns that it is lost.
-    fn close_collections(&mut self) {
+    /// The change that the catalog was sent under `number`, when it moves a folder or a disk.
+    fn sent_folder_move(&self, number: u64) -> Option<CatalogChange> {
+        if let Some((_, change)) = self.folder_catalog.get(&number) {
+            return matches!(change, CatalogChange::FollowFolderMove { .. })
+                .then(|| change.clone());
+        }
+        if let Some(moved) = &self.locate_pending
+            && moved.number == number
+        {
+            return Some(CatalogChange::MoveFolder {
+                volume_key: moved.volume_key.clone(),
+                from: moved.from.clone(),
+                to: moved.place.path.clone(),
+            });
+        }
+        let moved = self.move_volume_pending.as_ref()?;
+        (moved.number == number).then(|| CatalogChange::MoveVolume {
+            from: moved.volume_key.clone(),
+            to: moved.place.volume_key.clone(),
+            label: moved.place.label.clone(),
+            letter: Some(moved.place.letter),
+        })
+    }
+
+    /// The catalog has made the change `number`: when it moved a folder or a disk, the Folder rules
+    /// on it follow in every collection, and in the copies that the window of a collection and the
+    /// question of Remove… hold (ADR 0030 K-Q207, K-Q211). Gives the names of the collections
+    /// that it moved; nothing is written.
+    fn follow_folder_move(&mut self, number: u64) -> Vec<String> {
+        let Some(change) = self.sent_folder_move(number) else {
+            return Vec::new();
+        };
+        self.library_rows_old = true;
+        if let Some(mut window) = self.collection_window.take() {
+            window.draft.follow(&change, |volume_key, folder| {
+                self.rule_folder_text(volume_key, folder)
+            });
+            self.collection_window = Some(window);
+        }
+        if let Some(question) = &mut self.remove_collection_question {
+            question.collection.follow(&change);
+        }
+        match &mut self.collections {
+            Some(Ok(read)) => read.list.follow(&change),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Writes the new places of the folders in the collections `moved`, or says why they could not
+    /// be saved (ADR 0030 K-Q219); without such a collection nothing is written.
+    fn save_followed_folders(&mut self, moved: &[String]) -> Option<String> {
+        let Some(Ok(read)) = &mut self.collections else {
+            return None;
+        };
+        if moved.is_empty() {
+            return None;
+        }
+        let error = read.list.save_followed().err()?;
+        let mut names: Vec<String> = Vec::new();
+        for name in moved {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        Some(collection_folders_not_saved_text(&names, &error))
+    }
+
+    /// Before this window lets go of the catalog, or as soon as it learns that it is lost. The
+    /// folders that the catalog has moved are followed and saved first, also when its answer is
+    /// still on the way; the answer stays for the next poll. Gives the text for the user when
+    /// their new places could not be saved now either (ADR 0030 K-Q218).
+    fn close_collections(&mut self) -> Option<String> {
+        if matches!(self.collections, Some(Ok(_))) {
+            let sent: Vec<u64> = self
+                .folder_catalog
+                .keys()
+                .copied()
+                .chain(self.locate_pending.as_ref().map(|moved| moved.number))
+                .chain(self.move_volume_pending.as_ref().map(|moved| moved.number))
+                .filter(|&number| self.sent_folder_move(number).is_some())
+                .collect();
+            for number in self.catalog.wait_for(&sent) {
+                if self.folder_moves_followed.insert(number) {
+                    self.follow_folder_move(number);
+                }
+            }
+        }
+        let mut lost = None;
         if let Some(Ok(mut read)) = self.collections.take() {
+            if let Err(error) = read.list.save_followed() {
+                let names = read.list.unsaved_names();
+                lost = Some(collection_folders_lost_text(&names, &error));
+            }
             read.list.close();
         }
         self.collections_follow_due = false;
-        // The waiting count would open the file again, and gets no answer once it is dropped.
+        self.drop_waiting_collection_count();
+        self.collection_numbers.close();
+        lost
+    }
+
+    /// `close_collections` while RawStride goes on.
+    fn let_go_of_collections(&mut self) {
+        if let Some(text) = self.close_collections() {
+            self.folder_error(text);
+        }
+    }
+
+    /// The waiting count would open the file again, and gets no answer once it is dropped.
+    fn drop_waiting_collection_count(&mut self) {
         if let Ok(queries) = &self.catalog_queries
             && queries.drop_waiting_collection()
         {
             self.collection_numbers.dropped();
         }
-        self.collection_numbers.close();
+    }
+
+    /// The library's rows, for the folders of a collection's rules; `None` while they are not read,
+    /// or are from before a folder that the catalog has moved.
+    fn rule_folder_rows(&self) -> Option<&[CatalogRow]> {
+        if self.library_rows_old || self.catalog.state() != &CatalogState::Open {
+            return None;
+        }
+        self.library_catalog_rows.as_ref()?.as_deref().ok()
     }
 
     /// Writes the numbers as known now into the collections' rows.
@@ -8723,6 +8862,7 @@ impl Loupe {
                             name.clone_from(&row.name);
                         }
                         self.library_catalog_rows = Some(result);
+                        self.library_rows_old = false;
                     }
                 }
             }
@@ -15557,6 +15697,7 @@ impl Loupe {
             window_id,
         );
         let width = screen.width().min(760.0);
+        let folder_rows = self.rule_folder_rows();
         let title = match window.draft.edited() {
             Some(_) => CollectionText::EditTitle,
             None => CollectionText::NewTitle,
@@ -15599,20 +15740,26 @@ impl Loupe {
                         });
                 });
                 ui.separator();
-                let mut remove = None;
+                let mut clicked = None;
                 egui::ScrollArea::vertical()
                     .max_height(screen.height() * 0.55)
                     .show(ui, |ui| {
                         for (index, rule) in window.draft.rules_mut().iter_mut().enumerate() {
                             ui.push_id(index, |ui| {
-                                if draw_rule_row(ui, rule, lists) {
-                                    remove = Some(index);
+                                if let Some(click) = draw_rule_row(ui, rule, lists, folder_rows) {
+                                    clicked = Some((index, click));
                                 }
                             });
                         }
                     });
-                if let Some(index) = remove {
-                    window.draft.remove_rule(index);
+                match clicked {
+                    Some((index, RuleClick::Remove)) => window.draft.remove_rule(index),
+                    Some((index, RuleClick::ChooseFolder)) => {
+                        if let Some(rows) = folder_rows {
+                            window.draft.open_folders(index, rows);
+                        }
+                    }
+                    None => {}
                 }
                 ui.separator();
                 if ui
@@ -15639,6 +15786,7 @@ impl Loupe {
                     cancel = ui.button(filter_text(FilterText::Cancel)).clicked();
                 });
             });
+        self.draw_folder_list(ctx, &mut window.draft);
         if cancel || !open {
             release_window(ctx);
             return;
@@ -15661,6 +15809,50 @@ impl Loupe {
             self.repaint_for_unasked_values(ctx, &window.draft.value_list_fields());
         }
         self.collection_window = Some(window);
+    }
+
+    /// Draws the open list of the catalog's folders for a rule of the collection's window, over it as
+    /// `draw_folder_choice` over the program. Escape and Cancel close the list alone.
+    fn draw_folder_list(&self, ctx: &egui::Context, draft: &mut CollectionDraft) {
+        let Some(list) = draft.folders_mut() else {
+            return;
+        };
+        let Some(rows) = self.rule_folder_rows() else {
+            draft.close_folders();
+            return;
+        };
+        let colours = palette(self.settings.shell.theme);
+        let modal = egui::Modal::new(egui::Id::unique("rule-folders")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() * 0.9).min(DELETE_WINDOW_WIDTH));
+            ui.heading(collection_text(CollectionText::FoldersTitle));
+            ui.label(collection_text(CollectionText::FoldersAbout));
+            egui::ScrollArea::both()
+                .max_height(ctx.content_rect().height() * 0.55)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if !draw_rule_folders(ui, rows, list, &colours) {
+                        ui.label(collection_text(CollectionText::NoFolders));
+                    }
+                });
+            ui.horizontal_wrapped(|ui| {
+                let choose = ui.add_enabled(
+                    list.selected.is_some(),
+                    egui::Button::new(collection_text(CollectionText::Choose)),
+                );
+                let cancel = ui.button(filter_text(FilterText::Cancel));
+                (choose.clicked(), cancel.clicked())
+            })
+            .inner
+        });
+        let (choose, cancel) = modal.inner;
+        if choose {
+            draft.choose_folder(|volume_key, folder| self.rule_folder_text(volume_key, folder));
+        } else if cancel || modal.should_close() {
+            draft.close_folders();
+        } else {
+            return;
+        }
+        ctx.request_repaint();
     }
 
     /// Whether a dialog holds the program: the metadata window (modal, D16), the template window
@@ -24221,8 +24413,13 @@ impl Loupe {
                 continue;
             }
             if let Some(window) = &mut self.collection_window {
-                // As the filter window: an open list takes Escape.
-                if key == egui::Key::Escape && !ctrl && !alt && !egui::Popup::is_any_open(&ctx) {
+                // As the filter window: an open list takes Escape, also the list of folders.
+                if key == egui::Key::Escape
+                    && !ctrl
+                    && !alt
+                    && !egui::Popup::is_any_open(&ctx)
+                    && !window.draft.folders_open()
+                {
                     window.escape = true;
                 }
                 continue;
@@ -27767,43 +27964,50 @@ fn draw_filter_condition(ui: &mut egui::Ui, row: &mut DraftRow) {
         });
 }
 
-/// Draws one rule of a collection's window as `draw_filter_row` draws a row; true when Remove was
-/// clicked. A folder's rule can only be removed.
-fn draw_rule_row(ui: &mut egui::Ui, rule: &mut DraftRule, lists: ValueLists) -> bool {
-    let mut remove = false;
+/// What was clicked in a rule's row.
+enum RuleClick {
+    Remove,
+    ChooseFolder,
+}
+
+/// Draws one rule of a collection's window as `draw_filter_row` draws a row. `folder_rows` are the
+/// catalog's folders, `None` while they are not known.
+fn draw_rule_row(
+    ui: &mut egui::Ui,
+    rule: &mut DraftRule,
+    lists: ValueLists,
+    folder_rows: Option<&[CatalogRow]>,
+) -> Option<RuleClick> {
+    let mut click = None;
     ui.horizontal_wrapped(|ui| {
         let field = rule.field();
-        if field == RuleField::Folder {
-            ui.label(rule_field_label(field));
-        } else {
-            let mut chosen = None;
-            egui::ComboBox::from_id_salt("field")
-                .selected_text(rule_field_label(field))
-                .show_ui(ui, |ui| {
-                    let mut choice = |ui: &mut egui::Ui, choice| {
-                        if ui
-                            .selectable_label(field == choice, rule_field_label(choice))
-                            .clicked()
-                        {
-                            chosen = Some(choice);
-                        }
-                    };
-                    for beside in RuleField::BESIDE_ROWS {
-                        choice(ui, beside);
+        let mut chosen = None;
+        egui::ComboBox::from_id_salt("field")
+            .selected_text(rule_field_label(field))
+            .show_ui(ui, |ui| {
+                let mut choice = |ui: &mut egui::Ui, choice| {
+                    if ui
+                        .selectable_label(field == choice, rule_field_label(choice))
+                        .clicked()
+                    {
+                        chosen = Some(choice);
                     }
-                    for group in [Group::Name, Group::Exif, Group::Iptc] {
-                        ui.strong(group_label(group));
-                        for row in FilterField::ALL
-                            .into_iter()
-                            .filter(|row| row.group() == group)
-                        {
-                            choice(ui, RuleField::Row(row));
-                        }
+                };
+                for beside in RuleField::BESIDE_ROWS {
+                    choice(ui, beside);
+                }
+                for group in [Group::Name, Group::Exif, Group::Iptc] {
+                    ui.strong(group_label(group));
+                    for row in FilterField::ALL
+                        .into_iter()
+                        .filter(|row| row.group() == group)
+                    {
+                        choice(ui, RuleField::Row(row));
                     }
-                });
-            if let Some(chosen) = chosen {
-                rule.set_field(chosen);
-            }
+                }
+            });
+        if let Some(chosen) = chosen {
+            rule.set_field(chosen);
         }
         match rule.draft_mut() {
             RuleDraft::Row(row) => {
@@ -27850,16 +28054,37 @@ fn draw_rule_row(ui: &mut egui::Ui, rule: &mut DraftRule, lists: ValueLists) -> 
                     }
                 }
             }
-            RuleDraft::Folder { shown, .. } => {
-                ui.label(shown.as_str());
+            RuleDraft::Folder(place) => {
+                if let Some(place) = place {
+                    ui.label(place.shown.as_str());
+                    if folder_rows.is_some_and(|rows| {
+                        rule_folder_not_found(rows, &place.volume_key, &place.folder)
+                    }) {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            collection_text(CollectionText::FolderNotFound),
+                        );
+                    }
+                }
+                let choose = ui
+                    .add_enabled(
+                        folder_rows.is_some(),
+                        egui::Button::new(collection_text(CollectionText::ChooseFolder)),
+                    )
+                    .on_disabled_hover_text(collection_text(CollectionText::FoldersNotRead));
+                if choose.clicked() {
+                    click = Some(RuleClick::ChooseFolder);
+                }
             }
         }
-        remove = ui.button(filter_text(FilterText::Remove)).clicked();
+        if ui.button(filter_text(FilterText::Remove)).clicked() {
+            click = Some(RuleClick::Remove);
+        }
     });
     if let Err(missing) = rule.rule() {
         ui.colored_label(ui.visuals().error_fg_color, missing_text(missing));
     }
-    remove
+    click
 }
 
 /// Draws one row of the filter window (field, condition, value, Remove) and what it still
@@ -30183,7 +30408,7 @@ impl eframe::App for Loupe {
     /// Waits up to 5 s for rating writes and the editor's write still on their way to disk, then
     /// lists the ones that were not saved (ADR 0013 Q6, R4, T105).
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.close_collections();
+        self.drop_waiting_collection_count();
         let unsaved = metadata::finish_pending_writes(
             &mut self.metadata,
             &mut self.metadata_worker,
@@ -30217,6 +30442,16 @@ impl eframe::App for Loupe {
                 save_settings_with_library(path, &self.settings, &self.library.saved())
         {
             eprintln!("rawstride: the settings could not be saved at exit: {error}");
+        }
+        // Last, so that the catalog's writer has worked during the waits above; this window still
+        // holds the catalog.
+        if let Some(text) = self.close_collections() {
+            let _ = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title(collection_text(CollectionText::UnsavedAtExitTitle))
+                .set_description(text)
+                .set_buttons(rfd::MessageButtons::Ok)
+                .show();
         }
     }
 }
@@ -30733,6 +30968,8 @@ fn prepare_loupe(
             scroll_to_catalog: None,
             library_catalog_number: 0,
             library_catalog_rows: None,
+            library_rows_old: false,
+            folder_moves_followed: HashSet::new(),
             collections_path,
             collections: None,
             collections_follow_due: false,
@@ -77793,6 +78030,1320 @@ mod tests {
                                         question
                                     );
                                     search.click_label("Cancel");
+                                }
+                            }
+
+                            /// The Folder rules of the collections (T704). The catalog's folders are on made-up disks, so
+                            /// nothing here needs a real one; only the last test renames a real folder.
+                            mod folder_rules {
+                                use super::*;
+                                use crate::{
+                                    CatalogChange, CollectionText, LocateWrite, MoveVolumeWrite,
+                                    collection_text, rule_field_label,
+                                };
+                                use rawstride::library::{Drive, DriveKind};
+                                use rawstride::library_catalog::catalog_rows;
+                                use rawstride::library_text::{
+                                    collection_folders_lost_text, collection_folders_not_saved_text,
+                                };
+                                use rawstride::{CatalogDraft, CatalogPlace};
+                                use rawstride_catalog::{LibrarySummary, RootRow};
+
+                                /// The catalog's disk; it is not connected.
+                                const DISK: &str = "NTFS:0704-0001";
+                                const OTHER_DISK: &str = "NTFS:0704-0002";
+
+                                fn place(volume_key: &str, folder: &str) -> Rule {
+                                    Rule::Folder {
+                                        volume_key: volume_key.into(),
+                                        folder: folder.into(),
+                                    }
+                                }
+
+                                fn on_disk(folder: &str) -> RuleSet {
+                                    with(Match::All, vec![place(DISK, folder)])
+                                }
+
+                                fn renamed(from: &str, to: &str) -> CatalogChange {
+                                    Change::FollowFolderMove {
+                                        volume_key: DISK.into(),
+                                        from: from.into(),
+                                        to: to.into(),
+                                    }
+                                }
+
+                                fn add_root(path: &str) -> Change {
+                                    Change::AddRoot {
+                                        volume_key: DISK.into(),
+                                        label: Some("Archive".into()),
+                                        letter: None,
+                                        path: path.into(),
+                                    }
+                                }
+
+                                fn image(folder: &str, file_name: &str) -> Change {
+                                    Change::Upsert(ImageRecord {
+                                        volume_key: DISK.into(),
+                                        folder: folder.into(),
+                                        file_name: file_name.into(),
+                                        size: 1,
+                                        mtime_ns: 1,
+                                        sidecar_size: None,
+                                        sidecar_mtime_ns: None,
+                                        unreadable: false,
+                                        file_type: Some("JPEG".into()),
+                                        stars: None,
+                                        label: None,
+                                        capture_time: Some(100),
+                                        xmp_capture_time: None,
+                                        orientation: None,
+                                        camera: None,
+                                        lens: None,
+                                        focal_length: None,
+                                        aperture: None,
+                                        exposure_time: None,
+                                        iso: None,
+                                        title: None,
+                                        headline: None,
+                                        description: None,
+                                        copyright_notice: None,
+                                        city: None,
+                                        country: None,
+                                        location: None,
+                                        latitude: None,
+                                        longitude: None,
+                                        keywords: Vec::new(),
+                                        person_shown: Vec::new(),
+                                        creators: Vec::new(),
+                                        other_languages: Vec::new(),
+                                    })
+                                }
+
+                                /// The disk `E:` with the catalog folder `Birds` and its subfolder `Birds\Day`, and the disk
+                                /// `Archive`, not connected, with `Trip`. `Birds` is on its disk when `exists`.
+                                fn two_disks(
+                                    exists: bool,
+                                ) -> Vec<rawstride::library_catalog::CatalogRow>
+                                {
+                                    let root =
+                                        |volume_key: &str, label: &str, path: &str| RootRow {
+                                            volume_key: volume_key.into(),
+                                            label: Some(label.into()),
+                                            last_letter: None,
+                                            last_seen: None,
+                                            path: path.into(),
+                                        };
+                                    let drive = Drive {
+                                        letter: 'E',
+                                        kind: DriveKind::Fixed,
+                                        label: Some("Photos".into()),
+                                        volume_key: Some(OTHER_DISK.into()),
+                                        has_disk: true,
+                                    };
+                                    let summary = LibrarySummary {
+                                        folders: vec![(OTHER_DISK.into(), r"Birds\Day".into())],
+                                        months: Vec::new(),
+                                        undated: false,
+                                        missing: 0,
+                                        unreadable: 0,
+                                    };
+                                    let roots = vec![
+                                        root(OTHER_DISK, "Photos", "Birds"),
+                                        root(DISK, "Archive", "Trip"),
+                                    ];
+                                    catalog_rows(summary, roots, &[drive], |_| exists)
+                                }
+
+                                fn row_text(volume_key: &str) -> String {
+                                    let rows = two_disks(true);
+                                    let row = rows.iter().find(|row| {
+                                        row.id == crate::CatalogRowId::Disk(volume_key.into())
+                                    });
+                                    row.expect("the disk's row").text.clone()
+                                }
+
+                                /// The three ways to let go of the catalog.
+                                #[derive(Clone, Copy, Debug, PartialEq)]
+                                enum LetGo {
+                                    Exit,
+                                    Settings,
+                                    WriterEnded,
+                                }
+
+                                const EACH_END: [LetGo; 3] =
+                                    [LetGo::Exit, LetGo::Settings, LetGo::WriterEnded];
+
+                                impl SearchWindow {
+                                    /// In the mode Catalog, with two images in `Sommar`, one of them in its subfolder `Dag`,
+                                    /// and one in `Sommar 2`.
+                                    fn on_made_up_disk(
+                                        name: &str,
+                                        collections: &[(&str, RuleSet)],
+                                    ) -> Self {
+                                        let mut window = Window::new(name);
+                                        window.open();
+                                        let mut search = Self {
+                                            window,
+                                            paths: Default::default(),
+                                        };
+                                        search.window.loupe.catalog_follow_interval =
+                                            Duration::ZERO;
+                                        search.write_changes(vec![
+                                            add_root("Sommar"),
+                                            add_root("Sommar 2"),
+                                            image("Sommar", "one.jpg"),
+                                            image(r"Sommar\Dag", "two.jpg"),
+                                            image("Sommar 2", "three.jpg"),
+                                        ]);
+                                        search.edit_collections(|list| {
+                                            for (name, rules) in collections {
+                                                list.add(name, rules.clone()).unwrap();
+                                            }
+                                        });
+                                        search.lose_catalog();
+                                        search.open_catalog();
+                                        search.show_catalog_mode();
+                                        search
+                                    }
+
+                                    fn open_catalog(&mut self) {
+                                        let loupe = &mut self.window.loupe;
+                                        loupe.catalog.turn_on();
+                                        assert_eq!(loupe.catalog.state(), &CatalogState::Open);
+                                        loupe.catalog_opened();
+                                    }
+
+                                    /// Sends the change as the program does after its folder was renamed or moved, by hand or
+                                    /// back again; its answer is not taken.
+                                    fn send_move(&mut self, change: CatalogChange) {
+                                        let folder = self.window.dir.0.clone();
+                                        self.window.loupe.send_folder_follow(folder, change);
+                                        assert_eq!(self.window.loupe.folder_catalog.len(), 1);
+                                    }
+
+                                    /// Sends the change of a Locate Folder… that has been checked.
+                                    fn send_locate(&mut self, from: &str, to: &str) {
+                                        let change = Change::MoveFolder {
+                                            volume_key: DISK.into(),
+                                            from: from.into(),
+                                            to: to.into(),
+                                        };
+                                        let loupe = &mut self.window.loupe;
+                                        let number = loupe.catalog.write(vec![change]).unwrap();
+                                        loupe.locate_pending = Some(LocateWrite {
+                                            number,
+                                            volume_key: DISK.into(),
+                                            from: from.into(),
+                                            place: CatalogPlace {
+                                                volume_key: DISK.into(),
+                                                label: None,
+                                                letter: 'E',
+                                                path: to.into(),
+                                            },
+                                            folder: self.window.dir.0.clone(),
+                                        });
+                                    }
+
+                                    /// Sends the change of a This Volume Moved to… that has been confirmed.
+                                    fn send_volume(&mut self, to: &str) {
+                                        let change = Change::MoveVolume {
+                                            from: DISK.into(),
+                                            to: to.into(),
+                                            label: Some("New".into()),
+                                            letter: Some('E'),
+                                        };
+                                        let loupe = &mut self.window.loupe;
+                                        let number = loupe.catalog.write(vec![change]).unwrap();
+                                        loupe.move_volume_pending = Some(MoveVolumeWrite {
+                                            number,
+                                            volume_key: DISK.into(),
+                                            place: CatalogPlace {
+                                                volume_key: to.into(),
+                                                label: Some("New".into()),
+                                                letter: 'E',
+                                                path: String::new(),
+                                            },
+                                            paths: vec!["Sommar".into(), "Sommar 2".into()],
+                                            old_name: "Archive".into(),
+                                        });
+                                    }
+
+                                    /// Polls the catalog alone until it has answered every write; no query's answer is taken.
+                                    fn take_move(&mut self) {
+                                        until_named("the catalog's answer to the move", || {
+                                            self.window.loupe.poll_catalog();
+                                            !self.window.loupe.catalog.has_pending_writes()
+                                        });
+                                        let loupe = &self.window.loupe;
+                                        assert!(loupe.folder_catalog.is_empty());
+                                        assert!(
+                                            loupe.locate_pending.is_none()
+                                                && loupe.move_volume_pending.is_none()
+                                        );
+                                        assert!(loupe.folder_moves_followed.is_empty());
+                                    }
+
+                                    fn follow_move(&mut self, from: &str, to: &str) {
+                                        self.send_move(renamed(from, to));
+                                        self.take_move();
+                                    }
+
+                                    fn errors(&self) -> Vec<String> {
+                                        let errors = self.window.loupe.tasks.errors();
+                                        errors.map(|error| format!("{error:?}")).collect()
+                                    }
+
+                                    /// The rules in the program's memory, by the collections' names.
+                                    fn in_memory(&self) -> Vec<(String, Option<RuleSet>)> {
+                                        let Some(Ok(read)) = &self.window.loupe.collections else {
+                                            panic!("the collections are not read");
+                                        };
+                                        let entries = read.list.collections().iter();
+                                        entries
+                                            .map(|entry| {
+                                                (entry.name().to_owned(), entry.rules().cloned())
+                                            })
+                                            .collect()
+                                    }
+
+                                    /// The files of catalog tab `id`, in either set.
+                                    fn tab_files(&self, id: u64) -> Vec<String> {
+                                        let tab =
+                                            self.window.loupe.tabs.catalog_tab_by_id(id).unwrap();
+                                        let mut names: Vec<_> = (0..tab.files.len())
+                                            .map(|index| {
+                                                let known =
+                                                    tab.files.catalog_identity(index).unwrap();
+                                                known.file_name.to_owned()
+                                            })
+                                            .collect();
+                                        names.sort();
+                                        names
+                                    }
+
+                                    /// Lets go of the catalog; what the way gives when the collections could not be saved.
+                                    fn let_go(&mut self, way: LetGo) -> Option<String> {
+                                        let loupe = &mut self.window.loupe;
+                                        loupe.message = None;
+                                        match way {
+                                            // Not `on_exit`, whose dialog a test cannot answer.
+                                            LetGo::Exit => return loupe.close_collections(),
+                                            LetGo::Settings => {
+                                                let stored = loupe.catalog.roots().unwrap();
+                                                loupe.save_catalog_page(
+                                                    CatalogDraft::new(false, &stored),
+                                                    &stored,
+                                                    true,
+                                                );
+                                                assert_eq!(
+                                                    loupe.catalog.state(),
+                                                    &CatalogState::Off
+                                                );
+                                            }
+                                            LetGo::WriterEnded => {
+                                                loupe.catalog.turn_off();
+                                                assert!(loupe.collections.is_some());
+                                                loupe.poll_catalog();
+                                            }
+                                        }
+                                        assert!(loupe.collections.is_none());
+                                        loupe.message.clone()
+                                    }
+
+                                    /// The rows of the library as given, which the open window's list and texts read.
+                                    fn show_rows(
+                                        &mut self,
+                                        rows: Option<Vec<rawstride::library_catalog::CatalogRow>>,
+                                    ) {
+                                        let loupe = &mut self.window.loupe;
+                                        loupe.library_catalog_rows = rows.map(Ok);
+                                        loupe.library_rows_old = false;
+                                    }
+
+                                    fn draws_alone(&mut self, text: &str) -> bool {
+                                        (0..4)
+                                            .map(|_| {
+                                                visible_menu_label(
+                                                    &self.windows_alone(Vec::new()),
+                                                    text,
+                                                )
+                                                .is_some()
+                                            })
+                                            .last()
+                                            .unwrap()
+                                    }
+
+                                    fn place_alone(&mut self, label: &str) -> egui::Pos2 {
+                                        let shapes = (0..4)
+                                            .map(|_| self.windows_alone(Vec::new()))
+                                            .last()
+                                            .unwrap();
+                                        visible_menu_label(&shapes, label).unwrap_or_else(|| {
+                                            let texts: Vec<_> = shapes
+                                                .iter()
+                                                .filter_map(|shape| match &shape.shape {
+                                                    egui::Shape::Text(text) => Some((
+                                                        text.galley.text().to_owned(),
+                                                        text.pos,
+                                                        shape.clip_rect,
+                                                    )),
+                                                    _ => None,
+                                                })
+                                                .collect();
+                                            panic!("expected visible label {label}; saw {texts:?}")
+                                        })
+                                    }
+
+                                    /// The middle of the triangle that expands the row named `label`.
+                                    fn triangle(&mut self, label: &str) -> egui::Pos2 {
+                                        let row = self.place_alone(label);
+                                        let shapes = self.windows_alone(Vec::new());
+                                        let mut found: Vec<_> = shapes
+                                            .iter()
+                                            .filter_map(|shape| match &shape.shape {
+                                                egui::Shape::Path(path)
+                                                    if path.points.len() == 3 =>
+                                                {
+                                                    Some(
+                                                        egui::Rect::from_points(&path.points)
+                                                            .center(),
+                                                    )
+                                                }
+                                                _ => None,
+                                            })
+                                            .filter(|pos| {
+                                                (pos.y - row.y).abs() < 6.0 && pos.x < row.x
+                                            })
+                                            .collect();
+                                        found.sort_by(|a, b| a.x.total_cmp(&b.x));
+                                        *found
+                                            .first()
+                                            .unwrap_or_else(|| panic!("no triangle at {label}"))
+                                    }
+
+                                    fn click_place(&mut self, pos: egui::Pos2) {
+                                        for pressed in [true, false] {
+                                            self.windows_alone(pointer_event(pos, pressed));
+                                        }
+                                    }
+
+                                    fn key_alone(&mut self, key: egui::Key) {
+                                        for pressed in [true, false] {
+                                            self.windows_alone(vec![egui::Event::Key {
+                                                key,
+                                                physical_key: None,
+                                                pressed,
+                                                repeat: false,
+                                                modifiers: egui::Modifiers::NONE,
+                                            }]);
+                                        }
+                                    }
+
+                                    /// Tab until the widget at `pos` has the keyboard.
+                                    fn tab_to(&mut self, pos: egui::Pos2, what: &str) {
+                                        for _ in 0..30 {
+                                            let ctx = &self.window.ctx;
+                                            let focused = ctx.memory(|memory| memory.focused());
+                                            let rect = focused
+                                                .and_then(|id| ctx.read_response(id))
+                                                .map(|response| response.rect);
+                                            // The window itself can have the keyboard too, and holds every place.
+                                            if rect.is_some_and(|rect| {
+                                                rect.height() < 40.0 && rect.contains(pos)
+                                            }) {
+                                                return;
+                                            }
+                                            self.key_alone(egui::Key::Tab);
+                                            self.windows_alone(Vec::new());
+                                        }
+                                        panic!("Tab does not reach {what}");
+                                    }
+
+                                    /// Makes the first rule of the open window a folder's, with the list of fields.
+                                    fn make_folder_rule(&mut self) {
+                                        let field = self.draft().rules_mut()[0].field();
+                                        self.click_alone(&rule_field_label(field));
+                                        self.click_alone(&rule_field_label(RuleField::Folder));
+                                        assert_eq!(
+                                            self.draft().rules_mut()[0].field(),
+                                            RuleField::Folder
+                                        );
+                                    }
+
+                                    fn first_rule(&mut self) -> Option<Rule> {
+                                        self.draft().rules_mut()[0].rule().ok()
+                                    }
+                                }
+
+                                // ---------- choosing ----------
+
+                                #[test]
+                                fn a_folder_rule_is_made_by_mouse_and_keyboard_on_a_disk_connected_or_not()
+                                 {
+                                    let choose_folder =
+                                        collection_text(CollectionText::ChooseFolder);
+                                    let choose = collection_text(CollectionText::Choose);
+                                    for keyboard in [false, true] {
+                                        for (disk, folder) in [
+                                            (OTHER_DISK, Some("Birds")),
+                                            (DISK, Some("Trip")),
+                                            (DISK, None),
+                                        ] {
+                                            let what =
+                                                format!("keyboard {keyboard}, {disk} {folder:?}");
+                                            let mut search = SearchWindow::on_made_up_disk(
+                                                "folder-rule-made",
+                                                &[],
+                                            );
+                                            search.show_rows(Some(two_disks(true)));
+                                            search.open_new();
+                                            search.draft().name = "There".into();
+                                            search.make_folder_rule();
+                                            // No folder yet: it says so, and Save is greyed.
+                                            assert!(
+                                                search.draws_alone("Choose a folder"),
+                                                "{what}"
+                                            );
+                                            search.click_alone("Save");
+                                            assert!(
+                                                search.window_open() && search.saved().is_empty(),
+                                                "{what}"
+                                            );
+
+                                            let disk_row = row_text(disk);
+                                            if keyboard {
+                                                let button = search.place_alone(choose_folder);
+                                                search.tab_to(button, "the button");
+                                                search.key_alone(egui::Key::Enter);
+                                                // The first row has the keyboard at once.
+                                                let first =
+                                                    search.place_alone(&row_text(OTHER_DISK));
+                                                let focused = search
+                                                    .window
+                                                    .ctx
+                                                    .memory(|memory| memory.focused());
+                                                let focused = search
+                                                    .window
+                                                    .ctx
+                                                    .read_response(focused.unwrap());
+                                                assert!(
+                                                    focused.unwrap().rect.contains(first),
+                                                    "{what}"
+                                                );
+                                            } else {
+                                                search.click_alone(choose_folder);
+                                            }
+                                            assert!(search.draft().folders_open(), "{what}");
+                                            let row = if let Some(folder) = folder {
+                                                let triangle = search.triangle(&disk_row);
+                                                if keyboard {
+                                                    // The row itself is reached first and holds the triangle.
+                                                    search.tab_to(triangle, "the disk");
+                                                    search.key_alone(egui::Key::Tab);
+                                                    search.key_alone(egui::Key::Enter);
+                                                } else {
+                                                    search.click_place(triangle);
+                                                }
+                                                folder
+                                            } else {
+                                                &disk_row
+                                            };
+                                            let row = search.place_alone(row);
+                                            if keyboard {
+                                                search.tab_to(row, "the row");
+                                                search.key_alone(egui::Key::Space);
+                                                let button = search.place_alone(choose);
+                                                search.tab_to(button, "Choose");
+                                                search.key_alone(egui::Key::Enter);
+                                            } else {
+                                                search.click_place(row);
+                                                search.click_alone(choose);
+                                            }
+                                            assert!(!search.draft().folders_open(), "{what}");
+                                            let rule = place(disk, folder.unwrap_or_default());
+                                            assert_eq!(
+                                                search.first_rule(),
+                                                Some(rule.clone()),
+                                                "{what}"
+                                            );
+                                            search.click_alone("Save");
+                                            assert!(!search.window_open(), "{what}");
+                                            let rules = with(Match::All, vec![rule]);
+                                            assert_eq!(
+                                                search.saved(),
+                                                [("There".into(), Some(rules))],
+                                                "{what}"
+                                            );
+                                        }
+                                    }
+                                }
+
+                                #[test]
+                                fn a_folder_rule_gets_another_folder_or_another_field_in_edit() {
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        "folder-rule-changed",
+                                        &[(
+                                            "There",
+                                            with(Match::All, vec![place(OTHER_DISK, r"Birds\Day")]),
+                                        )],
+                                    );
+                                    search.show_rows(Some(two_disks(true)));
+                                    search.open_edit("There");
+                                    search
+                                        .click_alone(collection_text(CollectionText::ChooseFolder));
+                                    // Open at the rule's folder, with what is above it expanded.
+                                    search.click_alone("Birds");
+                                    search.click_alone(collection_text(CollectionText::Choose));
+                                    assert_eq!(
+                                        search.first_rule(),
+                                        Some(place(OTHER_DISK, "Birds"))
+                                    );
+                                    // Cancel in the list keeps the folder.
+                                    search
+                                        .click_alone(collection_text(CollectionText::ChooseFolder));
+                                    search.click_alone(&row_text(DISK));
+                                    search.draft().close_folders();
+                                    assert_eq!(
+                                        search.first_rule(),
+                                        Some(place(OTHER_DISK, "Birds"))
+                                    );
+                                    search.click_alone("Save");
+                                    let saved = with(Match::All, vec![place(OTHER_DISK, "Birds")]);
+                                    assert_eq!(search.saved(), [("There".into(), Some(saved))]);
+
+                                    search.open_edit("There");
+                                    search.click_alone(&rule_field_label(RuleField::Folder));
+                                    search.click_alone(&rule_field_label(RuleField::Label));
+                                    assert_eq!(
+                                        search.draft().rules_mut()[0].field(),
+                                        RuleField::Label
+                                    );
+                                    assert!(!search.draws_alone(collection_text(
+                                        CollectionText::ChooseFolder
+                                    )));
+                                }
+
+                                #[test]
+                                fn escape_in_the_list_of_folders_closes_the_list_alone() {
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        "folder-rule-escape",
+                                        &[("There", on_disk("Sommar"))],
+                                    );
+                                    search.open_edit("There");
+                                    search.draft().name = "Kept".into();
+                                    let title = collection_text(CollectionText::FoldersTitle);
+                                    search.settle_worker();
+                                    search
+                                        .click_alone(collection_text(CollectionText::ChooseFolder));
+                                    assert!(search.draws_alone(title));
+                                    search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                                    assert!(search.window_open());
+                                    assert!(
+                                        !search.draft().folders_open()
+                                            && !search.draws_alone(title)
+                                    );
+                                    assert_eq!(search.draft().name, "Kept");
+                                    assert_eq!(search.first_rule(), Some(place(DISK, "Sommar")));
+                                    search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                                    assert!(!search.window_open());
+                                }
+
+                                #[test]
+                                fn a_folder_not_found_is_said_beside_its_path_as_the_rows_change_and_can_be_saved()
+                                 {
+                                    let not_found = collection_text(CollectionText::FolderNotFound);
+                                    let mut search =
+                                        SearchWindow::on_made_up_disk("folder-rule-not-found", &[]);
+                                    search.open_new();
+                                    search.draft().name = "There".into();
+                                    search.draft().rules_mut()[0].set_field(RuleField::Folder);
+                                    for (disk, folder, shown) in [
+                                        // Connected and there, connected and gone, gone from the catalog.
+                                        (OTHER_DISK, "Birds", [false, true]),
+                                        (OTHER_DISK, r"Birds\Day", [false, true]),
+                                        (OTHER_DISK, "Bird", [true, true]),
+                                        // A disk not connected is not a folder not found.
+                                        (DISK, "Trip", [false, false]),
+                                        (DISK, "", [false, false]),
+                                    ] {
+                                        *search.draft().rules_mut()[0].draft_mut() =
+                                            RuleDraft::Folder(Some(
+                                                rawstride::collection_window::RuleFolder {
+                                                    volume_key: disk.into(),
+                                                    folder: folder.into(),
+                                                    shown: "the path".into(),
+                                                },
+                                            ));
+                                        // Nothing is said before the rows are read.
+                                        search.show_rows(None);
+                                        assert!(!search.draws_alone(not_found), "{disk} {folder}");
+                                        for (exists, shown) in [true, false].into_iter().zip(shown)
+                                        {
+                                            search.show_rows(Some(two_disks(exists)));
+                                            assert_eq!(
+                                                search.draws_alone(not_found),
+                                                shown,
+                                                "{disk} {folder}, {exists}"
+                                            );
+                                            assert!(search.draws_alone("the path"));
+                                        }
+                                        // Nor by rows from before a move.
+                                        search.window.loupe.library_rows_old = true;
+                                        assert!(!search.draws_alone(not_found), "{disk} {folder}");
+                                    }
+                                    *search.draft().rules_mut()[0].draft_mut() = RuleDraft::Folder(
+                                        Some(rawstride::collection_window::RuleFolder {
+                                            volume_key: DISK.into(),
+                                            folder: "Gone".into(),
+                                            shown: "the path".into(),
+                                        }),
+                                    );
+                                    search.show_rows(Some(two_disks(true)));
+                                    assert!(search.draws_alone(not_found));
+                                    search.click_alone("Save");
+                                    assert_eq!(
+                                        search.saved(),
+                                        [("There".into(), Some(on_disk("Gone")))]
+                                    );
+                                }
+
+                                // ---------- following ----------
+
+                                /// The collection `There` of `folder`, with a tab of it in one set and of its twin `Also` in the other, after `send` has been sent and its
+                                /// answer taken: its rule is on `expected`, saved, and it still has both images.
+                                #[track_caller]
+                                fn assert_follows(
+                                    what: &str,
+                                    folder: &str,
+                                    expected: (&str, &str),
+                                    send: impl FnOnce(&mut SearchWindow),
+                                ) {
+                                    let neighbour = on_disk("Sommar 2");
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        &format!("folder-rule-{what}"),
+                                        &[
+                                            ("Also", on_disk(folder)),
+                                            ("There", on_disk(folder)),
+                                            ("Two", neighbour.clone()),
+                                        ],
+                                    );
+                                    search.window.loupe.show_library_mode(LibraryMode::Folders);
+                                    let hidden = search.open_collection("Also");
+                                    assert_eq!(
+                                        search.window.loupe.tabs.mode(),
+                                        LibraryMode::Folders
+                                    );
+                                    search.show_catalog_mode();
+                                    let shown = search.open_collection("There");
+                                    let set = search.window.loupe.tabs.tabs();
+                                    let in_shown_set = |id| {
+                                        set.iter().any(|tab| {
+                                            tab.catalog
+                                                .as_ref()
+                                                .is_some_and(|search| search.id == id)
+                                        })
+                                    };
+                                    assert!(in_shown_set(shown) && !in_shown_set(hidden));
+                                    search.count_collections();
+                                    let count = if folder.is_empty() { 3 } else { 2 };
+                                    let rows = [
+                                        format!("Also ({count})"),
+                                        format!("There ({count})"),
+                                        "Two (1)".into(),
+                                    ];
+                                    assert_eq!(search.row_names(), rows, "{what}");
+                                    let files = search.tab_files(shown);
+                                    assert_eq!(files.len(), count, "{what}");
+
+                                    send(&mut search);
+                                    search.take_move();
+                                    let neighbour = if expected.0 == DISK {
+                                        neighbour
+                                    } else {
+                                        with(Match::All, vec![place(expected.0, "Sommar 2")])
+                                    };
+                                    let rules =
+                                        with(Match::All, vec![place(expected.0, expected.1)]);
+                                    let all = [
+                                        ("Also".to_owned(), Some(rules.clone())),
+                                        ("There".to_owned(), Some(rules)),
+                                        ("Two".to_owned(), Some(neighbour)),
+                                    ];
+                                    assert_eq!(search.saved(), all, "{what}");
+                                    assert_eq!(search.in_memory(), all, "{what}");
+                                    search.wait_for_answer("the images of the followed collection");
+                                    for id in [hidden, shown] {
+                                        assert_eq!(search.tab_files(id), files, "{what}");
+                                    }
+                                    search.window.finish();
+                                    search.count_collections();
+                                    assert_eq!(search.row_names(), rows, "{what}");
+                                }
+
+                                #[test]
+                                fn a_rule_follows_a_rename_a_move_and_a_parent_with_its_tabs_and_number()
+                                 {
+                                    for (what, folder, to, expected) in [
+                                        ("rename", "Sommar", "Nytt", "Nytt"),
+                                        (
+                                            "move",
+                                            "Sommar",
+                                            r"Arkiv\2026\Sommar",
+                                            r"Arkiv\2026\Sommar",
+                                        ),
+                                    ] {
+                                        assert_follows(what, folder, (DISK, expected), |search| {
+                                            search.send_move(renamed("Sommar", to));
+                                        });
+                                    }
+                                    // The folder above the rule's is renamed.
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        "folder-rule-parent",
+                                        &[("Day", on_disk(r"Sommar\Dag"))],
+                                    );
+                                    let day = search.open_collection("Day");
+                                    search.follow_move("Sommar", "Nytt");
+                                    assert_eq!(
+                                        search.saved(),
+                                        [("Day".into(), Some(on_disk(r"Nytt\Dag")))]
+                                    );
+                                    search.wait_for_answer("the images of the subfolder");
+                                    assert_eq!(search.tab_files(day), ["two.jpg"]);
+                                }
+
+                                #[test]
+                                fn a_rule_follows_the_undo_back() {
+                                    assert_follows("undo", "Sommar", (DISK, "Sommar"), |search| {
+                                        search.follow_move("Sommar", "Nytt");
+                                        assert_eq!(search.saved()[0].1, Some(on_disk("Nytt")));
+                                        search.send_move(renamed("Nytt", "Sommar"));
+                                    });
+                                }
+
+                                #[test]
+                                fn a_rule_follows_locate_folder() {
+                                    assert_follows("locate", "Sommar", (DISK, "Nytt"), |search| {
+                                        search.send_locate("Sommar", "Nytt");
+                                    });
+                                }
+
+                                #[test]
+                                fn a_rule_follows_this_volume_moved_to() {
+                                    for folder in ["Sommar", ""] {
+                                        assert_follows(
+                                            "volume",
+                                            folder,
+                                            (OTHER_DISK, folder),
+                                            |search| {
+                                                search.send_volume(OTHER_DISK);
+                                            },
+                                        );
+                                    }
+                                }
+
+                                #[test]
+                                fn a_rule_follows_a_change_made_while_the_catalog_was_off() {
+                                    assert_follows("off", "Sommar", (DISK, "Nytt"), |search| {
+                                        search.lose_catalog();
+                                        let folder = search.window.dir.0.clone();
+                                        search
+                                            .window
+                                            .loupe
+                                            .deferred_folder_changes
+                                            .push((folder, renamed("Sommar", "Nytt")));
+                                        search.open_catalog();
+                                        assert_eq!(search.window.loupe.folder_catalog.len(), 1);
+                                    });
+                                }
+
+                                #[test]
+                                fn a_rule_follows_also_when_the_catalog_had_nothing_to_move() {
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        "folder-rule-nothing",
+                                        &[("There", on_disk("Vinter"))],
+                                    );
+                                    search.follow_move("Vinter", "Nytt");
+                                    assert_eq!(
+                                        search.saved(),
+                                        [("There".into(), Some(on_disk("Nytt")))]
+                                    );
+                                }
+
+                                #[test]
+                                fn a_refused_change_leaves_the_rule_the_window_and_the_file() {
+                                    for way in ["follow", "locate"] {
+                                        let mut search = SearchWindow::on_made_up_disk(
+                                            "folder-rule-refused",
+                                            &[("There", on_disk("Sommar"))],
+                                        );
+                                        let file = search.file();
+                                        search.open_edit("There");
+                                        // The catalog refuses a change from a whole disk, which would move every folder.
+                                        match way {
+                                            "follow" => search.send_move(renamed("", "Nytt")),
+                                            _ => search.send_locate("", "Nytt"),
+                                        }
+                                        search.take_move();
+                                        assert_eq!(search.file(), file, "{way}");
+                                        assert_eq!(
+                                            search.in_memory(),
+                                            [("There".into(), Some(on_disk("Sommar")))]
+                                        );
+                                        assert_eq!(
+                                            search.first_rule(),
+                                            Some(place(DISK, "Sommar")),
+                                            "{way}"
+                                        );
+                                        assert!(!search.window.loupe.library_rows_old, "{way}");
+                                    }
+                                }
+
+                                #[test]
+                                fn a_deleted_folder_keeps_its_rule() {
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        "folder-rule-deleted",
+                                        &[("There", on_disk("Sommar"))],
+                                    );
+                                    let file = search.file();
+                                    let change = Change::RemoveFolder {
+                                        volume_key: DISK.into(),
+                                        path: "Sommar".into(),
+                                    };
+                                    search.send_move(change);
+                                    search.take_move();
+                                    assert_eq!(search.file(), file);
+                                    assert_eq!(
+                                        search.in_memory(),
+                                        [("There".into(), Some(on_disk("Sommar")))]
+                                    );
+                                }
+
+                                #[test]
+                                fn an_answer_to_the_old_rule_is_never_shown_after_a_move() {
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        "folder-rule-old-answer",
+                                        &[("There", on_disk("Sommar"))],
+                                    );
+                                    let there = search.open_collection("There");
+                                    // The images after the move, by the rule from before it: none.
+                                    search.leave_answer(|search| {
+                                        search
+                                            .window
+                                            .loupe
+                                            .catalog
+                                            .write(vec![renamed("Sommar", "Nytt")])
+                                            .unwrap();
+                                        // Its answer: the catalog has moved the folder before the query is sent.
+                                        until_named(
+                                            "the folder to be moved in the catalog",
+                                            || {
+                                                search
+                                                    .window
+                                                    .loupe
+                                                    .catalog
+                                                    .poll_with_reports()
+                                                    .batches
+                                                    .len()
+                                                    == 1
+                                            },
+                                        );
+                                        search.send_refresh();
+                                    });
+                                    // The rule follows as the poll takes the program's own change, which moves nothing more.
+                                    search.send_move(renamed("Sommar", "Nytt"));
+                                    search.take_move();
+                                    let request = search.search().request;
+                                    search.window.loupe.poll_catalog_queries();
+                                    assert_ne!(
+                                        search.search().answered,
+                                        request,
+                                        "the old answer is not taken"
+                                    );
+                                    search.wait_for_answer("the answer to the new rule");
+                                    assert_eq!(search.tab_files(there), ["one.jpg", "two.jpg"]);
+                                }
+
+                                // ---------- saving ----------
+
+                                #[test]
+                                fn a_failed_save_keeps_the_new_place_is_told_once_and_is_saved_later()
+                                 {
+                                    for later in ["Save", "exit"] {
+                                        let mut search = SearchWindow::on_made_up_disk(
+                                            "folder-rule-blocked",
+                                            &[
+                                                ("There", on_disk("Sommar")),
+                                                ("Two", on_disk(r"Sommar\Dag")),
+                                            ],
+                                        );
+                                        let file = search.file();
+                                        let blocked = search.block_file();
+                                        search.open_edit("There");
+                                        search.draft().name = "Typed".into();
+                                        search.follow_move("Sommar", "Nytt");
+                                        assert_eq!(search.file(), file);
+                                        let names = ["There".to_owned(), "Two".to_owned()];
+                                        let message =
+                                            search.window.loupe.message.clone().expect("a message");
+                                        assert!(
+                message.starts_with("The folder's new place could not be saved in the collections There, Two: "),
+                "{message}"
+            );
+                                        assert_eq!(search.errors().len(), 1);
+                                        search.window.loupe.poll_catalog();
+                                        search.follow_move("Vinter", "Kall");
+                                        assert_eq!(
+                                            search.errors().len(),
+                                            1,
+                                            "told once for the change"
+                                        );
+                                        assert_eq!(
+                                            search.in_memory(),
+                                            [
+                                                ("There".into(), Some(on_disk("Nytt"))),
+                                                ("Two".into(), Some(on_disk(r"Nytt\Dag"))),
+                                            ]
+                                        );
+                                        // The window still is about the collection in memory.
+                                        assert_eq!(search.draft().name, "Typed");
+                                        assert_eq!(search.first_rule(), Some(place(DISK, "Nytt")));
+
+                                        std::fs::remove_dir(&blocked).unwrap();
+                                        let name = if later == "Save" {
+                                            search.click_alone("Save");
+                                            assert!(!search.window_open());
+                                            "Typed"
+                                        } else {
+                                            assert_eq!(search.let_go(LetGo::Exit), None);
+                                            "There"
+                                        };
+                                        assert_eq!(
+                                            search.saved(),
+                                            [
+                                                (name.into(), Some(on_disk("Nytt"))),
+                                                ("Two".into(), Some(on_disk(r"Nytt\Dag"))),
+                                            ],
+                                            "{later}"
+                                        );
+                                        assert_eq!(names.len(), 2);
+                                    }
+                                }
+
+                                #[test]
+                                fn another_programs_file_stays_as_written_and_the_message_says_what_to_do()
+                                 {
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        "folder-rule-other-program",
+                                        &[("There", on_disk("Sommar"))],
+                                    );
+                                    search.edit_collections(|list| {
+                                        list.add("Theirs", any(&[1])).unwrap();
+                                    });
+                                    let file = search.file();
+                                    search.follow_move("Sommar", "Nytt");
+                                    let names = ["There".to_owned()];
+                                    assert_eq!(
+                                        search.window.loupe.message,
+                                        Some(collection_folders_not_saved_text(
+                                            &names,
+                                            &CollectionError::FileChanged
+                                        ))
+                                    );
+                                    assert_eq!(
+                                        search.in_memory(),
+                                        [("There".into(), Some(on_disk("Nytt")))]
+                                    );
+                                    assert_eq!(
+                                        search.let_go(LetGo::Exit),
+                                        Some(collection_folders_lost_text(
+                                            &names,
+                                            &CollectionError::FileChanged
+                                        ))
+                                    );
+                                    assert_eq!(search.file(), file);
+                                }
+
+                                // ---------- letting go of the catalog ----------
+
+                                #[test]
+                                fn letting_go_of_the_catalog_first_saves_the_moves_still_on_their_way()
+                                 {
+                                    for way in EACH_END {
+                                        for change in ["follow", "locate", "volume"] {
+                                            let what = format!("{way:?}, {change}");
+                                            let mut search = SearchWindow::on_made_up_disk(
+                                                "folder-rule-let-go",
+                                                &[("There", on_disk("Sommar"))],
+                                            );
+                                            let moved = match change {
+                                                "follow" => {
+                                                    search.send_move(renamed("Sommar", "Nytt"));
+                                                    on_disk("Nytt")
+                                                }
+                                                "locate" => {
+                                                    search.send_locate("Sommar", "Nytt");
+                                                    on_disk("Nytt")
+                                                }
+                                                _ => {
+                                                    search.send_volume(OTHER_DISK);
+                                                    with(
+                                                        Match::All,
+                                                        vec![place(OTHER_DISK, "Sommar")],
+                                                    )
+                                                }
+                                            };
+                                            let text = search.let_go(way);
+                                            assert_eq!(
+                                                search.saved(),
+                                                [("There".into(), Some(moved.clone()))],
+                                                "{what}"
+                                            );
+                                            assert!(
+                                                text.is_none_or(
+                                                    |text| !text.contains("could not be saved")
+                                                ),
+                                                "{what}"
+                                            );
+                                            // The usual poll takes the answer, and the opened file has the new place.
+                                            search.take_move();
+                                            assert!(
+                                                search.errors().is_empty(),
+                                                "{what}: {:?}",
+                                                search.errors()
+                                            );
+                                            if way != LetGo::Exit {
+                                                search.open_catalog();
+                                                assert_eq!(
+                                                    search.in_memory(),
+                                                    [("There".into(), Some(moved))],
+                                                    "{what}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+
+                                #[test]
+                                fn the_programs_exit_saves_a_move_still_on_its_way() {
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        "folder-rule-exit",
+                                        &[("There", on_disk("Sommar"))],
+                                    );
+                                    search.send_move(renamed("Sommar", "Nytt"));
+                                    eframe::App::on_exit(&mut search.window.loupe, None);
+                                    assert_eq!(
+                                        search.saved(),
+                                        [("There".into(), Some(on_disk("Nytt")))]
+                                    );
+                                    assert!(search.window.loupe.collections.is_none());
+                                }
+
+                                #[test]
+                                fn a_refusal_still_on_its_way_moves_nothing_and_keeps_its_error() {
+                                    for way in EACH_END {
+                                        let mut search = SearchWindow::on_made_up_disk(
+                                            "folder-rule-let-go-refused",
+                                            &[("There", on_disk("Sommar"))],
+                                        );
+                                        let file = search.file();
+                                        search.send_move(renamed("", "Nytt"));
+                                        search.let_go(way);
+                                        assert_eq!(search.file(), file, "{way:?}");
+                                        search.take_move();
+                                        // Turning the catalog off tells of every error once more, as before.
+                                        let times = if way == LetGo::Settings { 2 } else { 1 };
+                                        assert_eq!(
+                                            search.errors().len(),
+                                            times,
+                                            "{way:?}: {:?}",
+                                            search.errors()
+                                        );
+                                    }
+                                }
+
+                                #[test]
+                                fn a_last_save_that_fails_names_the_collections_in_each_way() {
+                                    for way in EACH_END {
+                                        let mut search = SearchWindow::on_made_up_disk(
+                                            "folder-rule-lost",
+                                            &[
+                                                ("There", on_disk("Sommar")),
+                                                ("Two", on_disk("Sommar 2")),
+                                            ],
+                                        );
+                                        let blocked = search.block_file();
+                                        search.send_move(renamed("Sommar", "Nytt"));
+                                        let text = search.let_go(way).expect("a text");
+                                        assert!(
+                text.starts_with("The new place of a renamed or moved folder could not be saved in the collection There: "),
+                "{way:?}: {text}"
+            );
+                                        std::fs::remove_dir(blocked).unwrap();
+                                        assert_eq!(
+                                            search.saved()[0].1,
+                                            Some(on_disk("Sommar")),
+                                            "{way:?}"
+                                        );
+                                    }
+                                    // Without a move there is nothing to try and nothing to say.
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        "folder-rule-nothing-lost",
+                                        &[("There", on_disk("Sommar"))],
+                                    );
+                                    search.block_file();
+                                    assert_eq!(search.let_go(LetGo::Exit), None);
+                                }
+
+                                // ---------- the open window and question ----------
+
+                                #[test]
+                                fn an_open_edit_window_follows_a_move_and_saves_the_new_place() {
+                                    let mut search = SearchWindow::on_made_up_disk(
+                                        "folder-rule-window",
+                                        &[("There", on_disk(r"Sommar\Dag"))],
+                                    );
+                                    search.open_edit("There");
+                                    search.draft().name = "Typed".into();
+                                    search.follow_move("Sommar", "Nytt");
+                                    let shown =
+                                        search.window.loupe.rule_folder_text(DISK, r"Nytt\Dag");
+                                    assert!(search.draws_alone(&shown));
+                                    search.click_alone("Save");
+                                    assert!(!search.window_open());
+                                    assert_eq!(
+                                        search.saved(),
+                                        [("Typed".into(), Some(on_disk(r"Nytt\Dag")))]
+                                    );
+                                }
+
+                                #[test]
+                                fn an_open_remove_question_follows_a_move_also_when_the_save_failed()
+                                 {
+                                    for fails in [false, true] {
+                                        let mut search = SearchWindow::on_made_up_disk(
+                                            "folder-rule-question",
+                                            &[("There", on_disk("Sommar"))],
+                                        );
+                                        let blocked = fails.then(|| search.block_file());
+                                        search.ask_remove("There");
+                                        search.follow_move("Sommar", "Nytt");
+                                        if let Some(blocked) = blocked {
+                                            std::fs::remove_dir(blocked).unwrap();
+                                        }
+                                        search.click_alone("Remove");
+                                        assert!(
+                                            search
+                                                .window
+                                                .loupe
+                                                .remove_collection_question
+                                                .is_none()
+                                        );
+                                        assert!(search.saved().is_empty(), "{fails}");
+                                    }
+                                }
+
+                                #[test]
+                                fn a_list_open_while_a_move_is_answered_cannot_choose_the_old_place()
+                                 {
+                                    let mut search =
+                                        SearchWindow::on_made_up_disk("folder-rule-old-list", &[]);
+                                    let choose_folder =
+                                        collection_text(CollectionText::ChooseFolder);
+                                    search.settle_worker();
+                                    search.open_new();
+                                    search.draft().rules_mut()[0].set_field(RuleField::Folder);
+                                    search.click_alone(choose_folder);
+                                    let old = crate::CatalogRowId::Folder {
+                                        volume_key: DISK.into(),
+                                        path: "Sommar".into(),
+                                    };
+                                    search.draft().folders_mut().unwrap().selected =
+                                        Some(old.clone());
+                                    search.follow_move("Sommar", "Nytt");
+                                    assert!(!search.draft().folders_open());
+                                    assert_eq!(search.first_rule(), None);
+                                    // The rows are still the old ones, so the list does not open again.
+                                    search.click_alone(choose_folder);
+                                    assert!(!search.draft().folders_open());
+
+                                    // The answer to the request after the move.
+                                    until_named("the library's rows after the move", || {
+                                        search.window.loupe.poll_catalog_queries();
+                                        !search.window.loupe.library_rows_old
+                                    });
+                                    search.click_alone(choose_folder);
+                                    assert!(search.draft().folders_open());
+                                    let Some(Ok(rows)) = &search.window.loupe.library_catalog_rows
+                                    else {
+                                        panic!("the library's rows");
+                                    };
+                                    let folders = &rows[..];
+                                    assert!(rawstride::library_catalog::rule_folder_not_found(
+                                        folders, DISK, "Sommar"
+                                    ));
+                                    assert!(!rawstride::library_catalog::rule_folder_not_found(
+                                        folders, DISK, "Nytt"
+                                    ));
+                                }
+
+                                // ---------- a real folder ----------
+
+                                /// Needs a disk with a volume key, so it runs on Windows alone.
+                                #[test]
+                                fn a_real_folder_renamed_renamed_back_and_located_is_followed() {
+                                    let Some(search) = SearchWindow::new("folder-rule-real") else {
+                                        return;
+                                    };
+                                    let old = search.paths[0].parent().unwrap().to_owned();
+                                    let new = old.with_file_name("Moved");
+                                    let photos = rawstride::catalog_place(&old).unwrap();
+                                    let moved = format!(
+                                        "{}Moved",
+                                        photos.path.strip_suffix("Photos").unwrap()
+                                    );
+                                    let rules = |folder: &str| {
+                                        with(Match::All, vec![place(&photos.volume_key, folder)])
+                                    };
+                                    let mut search =
+                                        search.fill_collections(&[("There", rules(&photos.path))]);
+                                    search.show_catalog_mode();
+                                    let rename = |from: &Path, to: &Path| {
+                                        until_named("the folder to be renamed", || {
+                                            std::fs::rename(from, to).is_ok()
+                                        });
+                                    };
+                                    for (from, to, path) in
+                                        [(&old, &new, &moved), (&new, &old, &photos.path)]
+                                    {
+                                        rename(from, to);
+                                        search.window.loupe.follow_folder_in_catalog(from, to);
+                                        assert!(!search.window.loupe.folder_catalog.is_empty());
+                                        search.window.finish();
+                                        assert_eq!(
+                                            search.saved(),
+                                            [("There".into(), Some(rules(path)))]
+                                        );
+                                    }
+                                    rename(&old, &new);
+                                    let loupe = &mut search.window.loupe;
+                                    loupe.locate_catalog_folder_at(
+                                        &photos.volume_key,
+                                        &photos.path,
+                                        &new,
+                                    );
+                                    until_named("the folder to be located", || {
+                                        loupe.poll_catalog();
+                                        loupe.poll_locate_folder();
+                                        loupe.locate_check.is_none()
+                                            && loupe.locate_pending.is_none()
+                                    });
+                                    search.window.finish();
+                                    assert_eq!(
+                                        search.saved(),
+                                        [("There".into(), Some(rules(&moved)))]
+                                    );
+                                    search.open_collection("There");
+                                    assert_eq!(search.names().len(), 3);
                                 }
                             }
                         }

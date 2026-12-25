@@ -216,6 +216,18 @@ pub enum CollectionText {
     Name,
     Match,
     AddRule,
+    /// The button of a Folder rule, and the list of the catalog's folders that it opens.
+    ChooseFolder,
+    FoldersTitle,
+    FoldersAbout,
+    NoFolders,
+    Choose,
+    /// The hover text of the greyed button.
+    FoldersNotRead,
+    /// Beside the folder of a rule (ADR 0030 K-Q207).
+    FolderNotFound,
+    /// The dialog of `collection_folders_lost_text` as the program closes (ADR 0030 K-Q218).
+    UnsavedAtExitTitle,
     Save,
 }
 
@@ -226,6 +238,16 @@ pub fn collection_text(text: CollectionText) -> &'static str {
         CollectionText::Name => "Name",
         CollectionText::Match => "Match",
         CollectionText::AddRule => "Add Rule",
+        CollectionText::ChooseFolder => "Choose Folder…",
+        CollectionText::FoldersTitle => "Choose Folder",
+        CollectionText::FoldersAbout => {
+            "The rule finds the images in the folder and its subfolders. A disk stands for everything on it."
+        }
+        CollectionText::NoFolders => "The catalog has no folders yet.",
+        CollectionText::Choose => "Choose",
+        CollectionText::FoldersNotRead => "The catalog's folders have not been read yet.",
+        CollectionText::FolderNotFound => "Folder not found",
+        CollectionText::UnsavedAtExitTitle => "Collections Not Saved",
         CollectionText::Save => "Save",
     }
 }
@@ -302,6 +324,64 @@ pub fn collection_remove_changed_text(name: &str) -> String {
     format!(
         "The collection {name} was not removed: it has been changed or removed in the file of collections."
     )
+}
+
+/// The collections in a text, at most twenty of them.
+fn collection_names_text(names: &[String]) -> String {
+    const LIMIT: usize = 20;
+    match names.get(..LIMIT) {
+        Some(first) if names.len() > LIMIT => {
+            let more = names.len() - LIMIT;
+            format!("{} and {more} more", first.join(", "))
+        }
+        _ => names.join(", "),
+    }
+}
+
+/// The new place of a moved folder could not be saved in the rules of the collections `names`
+/// (ADR 0030 K-Q207, K-Q219). It is tried again until RawStride closes.
+pub fn collection_folders_not_saved_text(names: &[String], error: &CollectionError) -> String {
+    let listed = collection_names_text(names);
+    match (error, names) {
+        (CollectionError::FileChanged, [_]) => format!(
+            "The folder's new place could not be saved in the collection {listed}: another program has changed the file of collections. Turn the catalog off and on in Settings, or start RawStride again, so that the file is read again, and then choose the folder again in the collection."
+        ),
+        (CollectionError::FileChanged, _) => format!(
+            "The folder's new place could not be saved in the collections {listed}: another program has changed the file of collections. Turn the catalog off and on in Settings, or start RawStride again, so that the file is read again, and then choose the folder again in each collection."
+        ),
+        (error, [_]) => {
+            let reason = collection_write_reason(error);
+            format!(
+                "The folder's new place could not be saved in the collection {listed}: {reason}. The collection uses the new place, and RawStride tries to save it again with the next change of a collection and when it closes."
+            )
+        }
+        (error, _) => {
+            let reason = collection_write_reason(error);
+            format!(
+                "The folder's new place could not be saved in the collections {listed}: {reason}. The collections use the new place, and RawStride tries to save it again with the next change of a collection and when it closes."
+            )
+        }
+    }
+}
+
+/// The last try, as RawStride closes or lets go of the catalog, failed too (ADR 0030 K-Q218,
+/// K-Q219).
+pub fn collection_folders_lost_text(names: &[String], error: &CollectionError) -> String {
+    let listed = collection_names_text(names);
+    let reason = match error {
+        CollectionError::FileChanged => {
+            "another program has changed the file of collections".to_owned()
+        }
+        error => collection_write_reason(error),
+    };
+    match names {
+        [_] => format!(
+            "The new place of a renamed or moved folder could not be saved in the collection {listed}: {reason}. When the catalog is open again, choose the folder again in the collection."
+        ),
+        _ => format!(
+            "The new place of a renamed or moved folder could not be saved in the collections {listed}: {reason}. When the catalog is open again, choose the folder again in each collection."
+        ),
+    }
 }
 
 fn collection_write_reason(error: &CollectionError) -> String {
@@ -592,6 +672,81 @@ mod tests {
                 "{blocked:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_list_of_folders_has_its_own_texts() {
+        for (text, expected) in [
+            (CollectionText::ChooseFolder, "Choose Folder…"),
+            (CollectionText::FoldersTitle, "Choose Folder"),
+            (
+                CollectionText::FoldersAbout,
+                "The rule finds the images in the folder and its subfolders. A disk stands for everything on it.",
+            ),
+            (CollectionText::NoFolders, "The catalog has no folders yet."),
+            (CollectionText::Choose, "Choose"),
+            (
+                CollectionText::FoldersNotRead,
+                "The catalog's folders have not been read yet.",
+            ),
+            (CollectionText::FolderNotFound, "Folder not found"),
+            (CollectionText::UnsavedAtExitTitle, "Collections Not Saved"),
+        ] {
+            assert_eq!(collection_text(text), expected);
+        }
+    }
+
+    #[test]
+    fn a_folders_new_place_that_was_not_saved_names_one_or_several_collections() {
+        let one = ["Osprey".to_owned()];
+        let two = ["Osprey".to_owned(), "Owls".to_owned()];
+        let full = || CollectionError::Save(io::Error::from(io::ErrorKind::StorageFull));
+        assert_eq!(
+            collection_folders_not_saved_text(&one, &full()),
+            "The folder's new place could not be saved in the collection Osprey: the disk is full. The collection uses the new place, and RawStride tries to save it again with the next change of a collection and when it closes."
+        );
+        assert_eq!(
+            collection_folders_not_saved_text(&two, &full()),
+            "The folder's new place could not be saved in the collections Osprey, Owls: the disk is full. The collections use the new place, and RawStride tries to save it again with the next change of a collection and when it closes."
+        );
+        // K-Q219: nothing is tried again over another program's file.
+        assert_eq!(
+            collection_folders_not_saved_text(&one, &CollectionError::FileChanged),
+            "The folder's new place could not be saved in the collection Osprey: another program has changed the file of collections. Turn the catalog off and on in Settings, or start RawStride again, so that the file is read again, and then choose the folder again in the collection."
+        );
+        assert_eq!(
+            collection_folders_not_saved_text(&two, &CollectionError::FileChanged),
+            "The folder's new place could not be saved in the collections Osprey, Owls: another program has changed the file of collections. Turn the catalog off and on in Settings, or start RawStride again, so that the file is read again, and then choose the folder again in each collection."
+        );
+        // K-Q218: the last try.
+        for (error, reason) in [
+            (full(), "the disk is full"),
+            (
+                CollectionError::FileChanged,
+                "another program has changed the file of collections",
+            ),
+        ] {
+            assert_eq!(
+                collection_folders_lost_text(&one, &error),
+                format!(
+                    "The new place of a renamed or moved folder could not be saved in the collection Osprey: {reason}. When the catalog is open again, choose the folder again in the collection."
+                )
+            );
+            assert_eq!(
+                collection_folders_lost_text(&two, &error),
+                format!(
+                    "The new place of a renamed or moved folder could not be saved in the collections Osprey, Owls: {reason}. When the catalog is open again, choose the folder again in each collection."
+                )
+            );
+        }
+        let many: Vec<_> = (1..=23).map(|number| format!("C{number}")).collect();
+        let text = collection_folders_lost_text(&many, &full());
+        assert!(
+            text.contains("C19, C20 and 3 more: the disk is full"),
+            "{text}"
+        );
+        let text = collection_folders_lost_text(&many[..20], &full());
+        assert!(text.contains("C19, C20: the disk is full"), "{text}");
     }
 
     #[test]

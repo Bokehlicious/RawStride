@@ -1,12 +1,16 @@
 //! The draft of the window that makes or edits a smart collection (ADR 0030 §5.10, K-Q180, K-Q181,
 //! K-Q184), without UI or I/O. A rule the user has not touched is saved exactly as it was.
 
+use rawstride_catalog::Change;
 use rawstride_core::rating_filter::{LabelFilter, StarCondition, StarFilter};
 use rawstride_core::smart_collection::{Match, Rule, RuleError, RuleSet};
 
 use crate::filter_window::{DraftRow, Missing};
+use crate::library_catalog::{CatalogRow, CatalogRowId, LibraryCatalog};
 use crate::meta_filter::Field;
-use crate::smart_collections::{CollectionError, CollectionId, SmartCollection, checked_name};
+use crate::smart_collections::{
+    CollectionError, CollectionId, SmartCollection, checked_name, followed_place, followed_rule,
+};
 
 /// What a rule looks at: a field of "Filter…", or one of the four beside them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,14 +19,34 @@ pub enum RuleField {
     AnyText,
     Rating,
     Label,
-    /// Only read from the file: the window cannot make one.
+    /// A folder with its subfolders, or a whole disk.
     Folder,
     Row(Field),
 }
 
 impl RuleField {
     /// The fields that can be chosen beside those of "Filter…".
-    pub const BESIDE_ROWS: [Self; 3] = [Self::AnyText, Self::Rating, Self::Label];
+    pub const BESIDE_ROWS: [Self; 4] = [Self::AnyText, Self::Rating, Self::Label, Self::Folder];
+}
+
+/// The folder of a rule. An empty `folder` is everything on the disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleFolder {
+    pub volume_key: String,
+    pub folder: String,
+    /// The folder's path as shown.
+    pub shown: String,
+}
+
+/// The open list of the catalog's folders for one rule.
+#[derive(Clone, Debug)]
+pub struct RuleFolders {
+    /// The rule's index.
+    rule: usize,
+    pub expansion: LibraryCatalog,
+    pub selected: Option<CatalogRowId>,
+    /// The selected row, or the first one, is to be shown and given the keyboard.
+    pub reveal: bool,
 }
 
 /// A rule's condition and value as the window shows them.
@@ -31,12 +55,8 @@ pub enum RuleDraft {
     AnyText(String),
     Rating(StarFilter, StarCondition),
     Label(LabelFilter),
-    Folder {
-        volume_key: String,
-        folder: String,
-        /// The folder's path as shown.
-        shown: String,
-    },
+    /// `None` until a folder has been chosen.
+    Folder(Option<RuleFolder>),
     Row(DraftRow),
 }
 
@@ -60,11 +80,11 @@ impl DraftRule {
             Rule::AnyText(text) => RuleDraft::AnyText(text.clone()),
             Rule::Rating(stars, condition) => RuleDraft::Rating(*stars, *condition),
             Rule::Label(labels) => RuleDraft::Label(*labels),
-            Rule::Folder { volume_key, folder } => RuleDraft::Folder {
+            Rule::Folder { volume_key, folder } => RuleDraft::Folder(Some(RuleFolder {
                 volume_key: volume_key.clone(),
                 folder: folder.clone(),
                 shown: folder_text(volume_key, folder),
-            },
+            })),
             Rule::Row(row) => RuleDraft::Row(DraftRow::from_row(row)),
         };
         Self {
@@ -78,7 +98,7 @@ impl DraftRule {
             RuleDraft::AnyText(_) => RuleField::AnyText,
             RuleDraft::Rating(..) => RuleField::Rating,
             RuleDraft::Label(_) => RuleField::Label,
-            RuleDraft::Folder { .. } => RuleField::Folder,
+            RuleDraft::Folder(_) => RuleField::Folder,
             RuleDraft::Row(row) => RuleField::Row(row.field()),
         }
     }
@@ -87,14 +107,32 @@ impl DraftRule {
         &mut self.draft
     }
 
-    /// Changes the field, clearing the value; a condition both fields have is kept. A folder's rule
-    /// can only be removed, and none can be made.
+    /// Moves the rule's folder, and the rule as Edit opened it, as the catalog has made `change`.
+    fn follow(&mut self, change: &Change, folder_text: &impl Fn(&str, &str) -> String) {
+        if let Some(opened) = &mut self.opened
+            && let Some(followed) = followed_rule(opened, change)
+        {
+            *opened = followed;
+        }
+        if let RuleDraft::Folder(Some(place)) = &mut self.draft
+            && let Some((volume_key, folder)) =
+                followed_place(&place.volume_key, &place.folder, change)
+        {
+            *place = RuleFolder {
+                shown: folder_text(&volume_key, &folder),
+                volume_key,
+                folder,
+            };
+        }
+    }
+
+    /// Changes the field, clearing the value; a condition both fields have is kept.
     pub fn set_field(&mut self, field: RuleField) {
-        if self.field() == field || self.field() == RuleField::Folder {
+        if self.field() == field {
             return;
         }
         self.draft = match (field, &mut self.draft) {
-            (RuleField::Folder, _) => return,
+            (RuleField::Folder, _) => RuleDraft::Folder(None),
             (RuleField::Row(field), RuleDraft::Row(row)) => {
                 row.set_field(field);
                 return;
@@ -125,14 +163,10 @@ impl DraftRule {
             (RuleDraft::Label(labels), _) => Rule::Label(*labels),
             (RuleDraft::AnyText(text), _) if text.trim().is_empty() => return Err(Missing::Value),
             (RuleDraft::AnyText(text), _) => Rule::AnyText(text.clone()),
-            (
-                RuleDraft::Folder {
-                    volume_key, folder, ..
-                },
-                _,
-            ) => Rule::Folder {
-                volume_key: volume_key.clone(),
-                folder: folder.clone(),
+            (RuleDraft::Folder(None), _) => return Err(Missing::Folder),
+            (RuleDraft::Folder(Some(place)), _) => Rule::Folder {
+                volume_key: place.volume_key.clone(),
+                folder: place.folder.clone(),
             },
         })
     }
@@ -158,6 +192,7 @@ pub struct CollectionDraft {
     rules: Vec<DraftRule>,
     /// The collection as Edit opened it; `None` for a new one.
     edited: Option<SmartCollection>,
+    folders: Option<RuleFolders>,
 }
 
 impl CollectionDraft {
@@ -168,6 +203,7 @@ impl CollectionDraft {
             mode: Match::All,
             rules: vec![DraftRule::new()],
             edited: None,
+            folders: None,
         }
     }
 
@@ -187,7 +223,75 @@ impl CollectionDraft {
                 .map(|rule| DraftRule::open(rule, &folder_text))
                 .collect(),
             edited: Some(collection.clone()),
+            folders: None,
         })
+    }
+
+    /// Follows a folder that the catalog has moved, as the collections do: what is typed is kept,
+    /// and the edited collection is still the one that was opened. The list of folders is closed,
+    /// since it was made before the change.
+    pub fn follow(&mut self, change: &Change, folder_text: impl Fn(&str, &str) -> String) {
+        if let Some(edited) = &mut self.edited {
+            edited.follow(change);
+        }
+        for rule in &mut self.rules {
+            rule.follow(change, &folder_text);
+        }
+        self.folders = None;
+    }
+
+    /// Opens the list of the catalog's folders for a rule, at the folder it has.
+    pub fn open_folders(&mut self, rule: usize, rows: &[CatalogRow]) {
+        let Some(RuleDraft::Folder(place)) = self.rules.get(rule).map(|rule| &rule.draft) else {
+            return;
+        };
+        let mut expansion = LibraryCatalog::default();
+        let selected = place.as_ref().and_then(|place| {
+            let id = if place.folder.is_empty() {
+                CatalogRowId::Disk(place.volume_key.clone())
+            } else {
+                CatalogRowId::Folder {
+                    volume_key: place.volume_key.clone(),
+                    path: place.folder.clone(),
+                }
+            };
+            expansion.reveal(rows, &id).map(|row| row.id.clone())
+        });
+        self.folders = Some(RuleFolders {
+            rule,
+            expansion,
+            selected,
+            reveal: true,
+        });
+    }
+
+    pub fn folders_open(&self) -> bool {
+        self.folders.is_some()
+    }
+
+    pub fn folders_mut(&mut self) -> Option<&mut RuleFolders> {
+        self.folders.as_mut()
+    }
+
+    pub fn close_folders(&mut self) {
+        self.folders = None;
+    }
+
+    /// Gives the rule of the list the folder selected in it, and closes the list.
+    pub fn choose_folder(&mut self, folder_text: impl Fn(&str, &str) -> String) {
+        let Some(RuleFolders { rule, selected, .. }) = self.folders.take() else {
+            return;
+        };
+        let place = selected.as_ref().and_then(CatalogRowId::rule_place);
+        if let Some((volume_key, folder)) = place
+            && let Some(rule) = self.rules.get_mut(rule)
+        {
+            rule.draft = RuleDraft::Folder(Some(RuleFolder {
+                volume_key: volume_key.to_owned(),
+                folder: folder.to_owned(),
+                shown: folder_text(volume_key, folder),
+            }));
+        }
     }
 
     /// The edited collection; `None` for a new one.
@@ -540,28 +644,148 @@ mod tests {
         assert_eq!(rule.field(), RuleField::Row(Field::City));
     }
 
-    #[test]
-    fn a_folder_rule_can_only_be_removed() {
-        let folder = Rule::Folder {
+    fn in_folder(volume_key: &str, folder: &str) -> Rule {
+        Rule::Folder {
+            volume_key: volume_key.into(),
+            folder: folder.into(),
+        }
+    }
+
+    /// The disk with the catalog folder `Birds`, its subfolder `Birds\\Day` and `Trip`.
+    fn rows() -> Vec<CatalogRow> {
+        let root = |path: &str| rawstride_catalog::RootRow {
             volume_key: "disk".into(),
-            folder: "Birds".into(),
+            label: Some("Archive".into()),
+            last_letter: Some('E'),
+            last_seen: None,
+            path: path.into(),
         };
+        let summary = rawstride_catalog::LibrarySummary {
+            folders: ["Birds", r"Birds\Day"]
+                .map(|path| ("disk".into(), path.into()))
+                .into(),
+            months: Vec::new(),
+            undated: false,
+            missing: 0,
+            unreadable: 0,
+        };
+        let roots = vec![root("Birds"), root("Trip")];
+        crate::library_catalog::catalog_rows(summary, roots, &[], |_| true)
+    }
+
+    fn row_id(path: &str) -> CatalogRowId {
+        CatalogRowId::Folder {
+            volume_key: "disk".into(),
+            path: path.into(),
+        }
+    }
+
+    #[test]
+    fn a_folder_rule_can_be_made_changed_and_removed() {
+        assert!(RuleField::BESIDE_ROWS.contains(&RuleField::Folder));
         let mut rule = DraftRule::new();
         rule.set_field(RuleField::Folder);
-        assert_eq!(rule.field(), RuleField::Row(Field::FileName));
+        assert_eq!(rule.field(), RuleField::Folder);
+        assert_eq!(rule.rule(), Err(Missing::Folder));
 
+        let folder = in_folder("disk", r"Birds\Day");
         let text = Rule::AnyText("owl".into());
         let list = collections(vec![("One", set(vec![folder.clone(), text.clone()]))]);
         let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        assert!(matches!(
+            draft.rules_mut()[0].draft_mut(),
+            RuleDraft::Folder(Some(place)) if place.shown == r"disk:Birds\Day"
+        ));
+        // The list opens at the rule's folder, and a disk is everything on it.
+        for (id, changed) in [
+            (row_id("Trip"), in_folder("disk", "Trip")),
+            (CatalogRowId::Disk("disk".into()), in_folder("disk", "")),
+        ] {
+            draft.open_folders(0, &rows());
+            assert!(draft.folders_open());
+            draft.folders_mut().unwrap().selected = Some(id);
+            draft.choose_folder(folder_text);
+            assert!(!draft.folders_open());
+            assert_eq!(draft.rules_mut()[0].rule(), Ok(changed.clone()));
+            assert_eq!(draft.result(&list), Ok(set(vec![changed, text.clone()])));
+        }
+
         let rule = &mut draft.rules_mut()[0];
         rule.set_field(RuleField::AnyText);
-        assert_eq!(rule.field(), RuleField::Folder);
-        assert!(
-            matches!(rule.draft_mut(), RuleDraft::Folder { shown, .. } if shown == "disk:Birds")
-        );
-        assert_eq!(rule.rule(), Ok(folder));
+        assert_eq!(rule.field(), RuleField::AnyText);
+        // The folder is not kept for a rule that is made a folder's again.
+        rule.set_field(RuleField::Folder);
+        assert_eq!(draft.result(&list), Err(SaveBlocked::Incomplete));
         draft.remove_rule(0);
         assert_eq!(draft.result(&list), Ok(set(vec![text])));
+    }
+
+    #[test]
+    fn the_list_of_folders_opens_at_the_rules_folder_and_closing_it_changes_nothing() {
+        let folder = in_folder("disk", r"Birds\Day");
+        let list = collections(vec![("One", set(vec![folder.clone()]))]);
+        let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        draft.open_folders(0, &rows());
+        let open = draft.folders_mut().unwrap();
+        assert_eq!(open.selected, Some(row_id(r"Birds\Day")));
+        assert!(open.expansion.is_open(&CatalogRowId::Disk("disk".into())));
+        assert!(open.expansion.is_open(&row_id("Birds")));
+        open.selected = Some(row_id("Trip"));
+        draft.close_folders();
+        assert_eq!(draft.rules_mut()[0].rule(), Ok(folder.clone()));
+
+        // Without a folder nothing is selected, and a rule of another field has no list.
+        draft.add_rule();
+        draft.open_folders(1, &rows());
+        draft.open_folders(2, &rows());
+        assert!(!draft.folders_open());
+        draft.rules_mut()[1].set_field(RuleField::Folder);
+        draft.open_folders(1, &rows());
+        assert_eq!(draft.folders_mut().unwrap().selected, None);
+        draft.choose_folder(folder_text);
+        assert_eq!(draft.rules_mut()[1].rule(), Err(Missing::Folder));
+        assert_eq!(draft.rules_mut()[0].rule(), Ok(folder));
+    }
+
+    #[test]
+    fn a_draft_follows_a_moved_folder_with_what_was_typed_and_can_be_saved() {
+        let change = Change::FollowFolderMove {
+            volume_key: "disk".into(),
+            from: "Birds".into(),
+            to: r"Archive\Birds".into(),
+        };
+        let day = in_folder("disk", r"Birds\Day");
+        let mut list = collections(vec![("One", set(vec![day.clone(), day.clone()]))]);
+        let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        draft.name = "Two".into();
+        draft.open_folders(1, &rows());
+        draft.folders_mut().unwrap().selected = Some(row_id("Birds"));
+        draft.choose_folder(folder_text);
+        draft.open_folders(0, &rows());
+
+        assert!(list[0].follow(&change));
+        assert_eq!(draft.result(&list), Err(SaveBlocked::Changed));
+        draft.follow(&change, folder_text);
+        assert!(!draft.folders_open(), "the list is from before the change");
+        assert!(matches!(
+            draft.rules_mut()[0].draft_mut(),
+            RuleDraft::Folder(Some(place)) if place.shown == r"disk:Archive\Birds\Day"
+        ));
+        assert_eq!(draft.name, "Two");
+        assert_eq!(
+            draft.result(&list),
+            Ok(set(vec![
+                in_folder("disk", r"Archive\Birds\Day"),
+                in_folder("disk", r"Archive\Birds"),
+            ]))
+        );
+        assert_eq!(
+            draft.rules_mut()[0].opened,
+            Some(in_folder("disk", r"Archive\Birds\Day"))
+        );
+        // Another collection in the file is still another.
+        let changed = collections(vec![("One", set(vec![Rule::AnyText("owl".into())]))]);
+        assert_eq!(draft.result(&changed), Err(SaveBlocked::Changed));
     }
 
     #[test]
