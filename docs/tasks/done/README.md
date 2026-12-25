@@ -701,3 +701,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T702](T702-tiff-memory-limit.md) | The memory limit of a TIFF counts the whole decode, and JPEG data in a TIFF must fit it (ADR 0015 Q4) |
 | [T703](T703-large-batches.md) | Rating, turning and moving thousands of images without a stall |
 | [T704](T704-a-folder-rule.md) | The Folder rule of a smart collection, which follows a folder that RawStride renames, moves or locates |
+| [T705](T705-save-as-smart-collection.md) | Save as Smart Collection…, which fills in a new collection with what a tab is searched and filtered by |

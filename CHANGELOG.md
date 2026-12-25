@@ -51,7 +51,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   and the number of images in each. The plus sign on its heading makes one: a name, and rules of
   which an image must match all, any or none. A click opens a tab with the images that match, and
   the tab and the number follow the catalog. A rule can ask for a folder or a disk, and follows when
-  RawStride renames or moves the folder. Edit… and Remove… are in a collection's right-click
+  RawStride renames or moves the folder. Save as Smart Collection…, in the Catalog menu and in
+  View ▸ Filter, makes one of what a tab is searched and filtered by. Edit… and Remove… are in a collection's right-click
   menu; removing a collection removes no image.
 
 #### Interface

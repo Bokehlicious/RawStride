@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T705](T705-save-as-smart-collection.md) | K10a2: Save as Smart Collection… | Ready for review |
-| – | L7 awaits the owner's hand check, with a look at the library and the inspector (T697, T698) and the corrections T699 and T700 | – |
+| – | None open: K10a1 and K10a2 await the owner's hand checks. L7 awaits the owner's hand check, with a look at the library and the inspector (T697, T698) and the corrections T699 and T700 | – |
 
 ## Writing a task (owner and reviewer)
 
