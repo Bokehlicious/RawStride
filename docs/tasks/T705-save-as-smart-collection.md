@@ -8,24 +8,31 @@
 - **Crates:** `rawstride`. **Files:** in `crates/rawstride/src/`: `main.rs`, `shell.rs`, `shell_text.rs`,
   `collection_window.rs`, `library_text.rs`, `lib.rs`; `docs/glossary.md`; `docs/test-inventory.md`.
 - **Looks like:** the menu items around it (`menu_item`, `filter_menu`), greyed with a reason as Rename Folder… is
-  (`folder_item`); the window as New opens it (`open_collection_window`).
+  (`folder_item`), in both menus; `filter_menu` gives a choice, not a command; the window as New opens it (`open_collection_window`).
 - **What:**
-  1. **The command** stands in the Catalog menu and in View ▸ Filter, without a default key (K-Q212). It works from
-     a folder's tab in Folders and from a catalog tab. It opens no window over another dialog.
-  2. **What is filled in**, as rules of a new collection with All and an empty name: the search as one Any Text
-     rule, with all its words; the stars as one Rating rule, "not rejected", "unrated" and "rejected" among them;
+  1. **The command** stands in the Catalog menu below Search the Catalog…, and in View ▸ Filter below Filter…. It
+     has no default key (K-Q212) and no key action, as the View menu's Folders and Catalog (K-Q157). It works from
+     a folder's tab in Folders and from a catalog tab; the preview has no menu bar. It opens no window over another
+     dialog.
+  2. **What is filled in**, as rules of a new collection with All and an empty name, in this order: the search, when
+     it has at least one word, as one Any Text rule, its text as typed; the stars as one Rating rule, "not rejected", "unrated" and "rejected" among them;
      the labels as one Label rule; every filter row, exactly as it is, to the same second and the same number. A
      month's tab has its month as a Capture Date row and keeps it, if the user has not removed it. Text typed in
-     the search box and not applied yet counts.
+     the search box and not applied yet counts, here and in what greys the command: one function reads the tab's
+     conditions for all three uses, and applies nothing.
   3. **Not filled in:** the folder of a folder's tab, in Folders or in Catalog, and the map's boxes that narrow the
      filmstrip only (ADR 0028 L3-Q18, L3-Q19). The window needs no text about it.
   4. **From a collection's tab:** with All, the collection's rules, its Folder rules too, and then the tab's own.
      With Any or None, only while the tab has no search or filter of its own; then its rules and its Any or None.
-     It is a new collection in both cases.
+     It is a new collection in both cases. The rules come from the list of collections, not from the tab's copy,
+     which waits while a move, a delete or a compare holds the answers. A collection no longer in the list greys
+     the command.
   5. **A tab without search and filter** opens the window with one empty rule, as New does.
   6. **Greyed, with the reason** as hover text: in Last Import, Missing, Could Not Be Read and No Capture Date; in a
      tab of a collection with Any or None that has a search or filter of its own; while the catalog is not open
-     here or the file of collections could not be read (K-Q208); without a tab.
+     here or the file of collections could not be read (K-Q208); in an empty tab, with neither a folder nor a catalog
+     list (closing the last tab leaves one). "The catalog is not open" gets a text of its own here: the window's
+     speaks of what was typed.
   7. **Untouched rules** are saved exactly as the tab has them, also where the window shows a number or a date
      rounded, as Edit does. Save, its reasons and what follows are New's (K-Q184, K-Q209).
 - **Tests to add:**
@@ -34,8 +41,11 @@
   - With the catalog's worker: a tab of All Photos, a month, a search, and a collection with All, each with search,
     stars, labels and rows, saved unchanged: the new collection finds exactly the tab's images. A catalog folder's
     tab: also those outside the folder.
+  - An empty tab; a search of spaces only; text typed and not applied in a tab of an Any collection; a collection
+    edited while the answers are held. The test of typed text sets the time of typing anew just before the
+    command and sees that the text is still not applied.
   - Through the menus: both places, enabled and greyed with each reason; from Folders; Cancel changes nothing; the
-    tab and the collection it shows are as before after Save; a search typed and not yet applied.
+    tab and the collection it shows are as before after Save.
 - **Not in this task:** groups (K10e); a choice to replace the collection the tab shows; any change of "Filter…".
 - **Rules:** `AGENTS.md` §3, §5 and §7; `README.md` rules 13 and 14; `docs/TESTING.md` §4.8. The branch is
   `k10a2/folder-rule-and-save`. The existing tests stay, except lists of all commands or menu items, which get the
@@ -48,3 +58,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-25 | Blocked | Added, task 7 of [`plans/k10a-chain.md`](plans/k10a-chain.md). Waits for its cold read |
+| 2026-12-25 | Blocked | Cold read (a fresh agent; the reviewer checked its findings in the code): it can be done with the named files. Written in: an empty tab is still a tab; typed text also decides whether the command is greyed; the rules come from the list, not the tab's copy; a blank search gives no rule; a text of its own while the catalog is not open; the places in the menus. Waits for the owner: from a folder's tab in Folders the collection can also find fewer images, when the folder is not in the catalog, or others, since exports are hidden by another rule there |
