@@ -48,9 +48,41 @@
 - **Rules:** `AGENTS.md` §3, §4 (clean room: not from ExifTool's source), §5, §7. No new dependency. The branch is `h2/changes-as-values`.
 - **Done when:** `.\tools\check.ps1` is all OK, and `git status` shows only the files above and this task's file.
 
+## Cold read, 2026-12-25: corrections, to be worked into What before it is built
+
+The reviewer has opened the code behind 1, 2, 4, 5 and 7. Where they differ from What above, these hold.
+
+1. **The values as read from the file are not kept** where the plan is made: `Metadata::set` replaces them, and what is shown can come from
+   the camera's XMP, the GPS tags or Exif instead of the sidecar. The reading must keep, for each structure and list of structures, the value of the
+   **sidecar only**, before the reconciliation, with its empty and unreadable fields for each entry. A property the sidecar lacks has no old entries.
+   It is kept in `Metadata`, not in `FileState`. Files: also `read.rs`, `reconcile.rs`, `value.rs`.
+2. **Point 6's rule could give one place the details of another** (Lund and Sweden becoming Kiruna and Sweden) and lost them where Q-E33 keeps them (an entry
+   with only a position; an item added in a field). The rule instead, with position and empty fields left out of every comparison:
+   (a) entries with the same texts are a group; with as many old as new they are paired, equal ones first and then in order; else all its new ones are
+   new, but a single old one goes to the first new one. (b) Of the rest, a new entry comes from an old one when every text in both is the same, at least one is, the new one
+   has only added or only removed something (fields, items, languages, nested entries), and each fits only the other. (c) An old and a new entry with
+   nothing but a position are paired when each is the only one. (d) Every other entry is new. The same rule in the nested lists of a paired entry. A single structure always keeps
+   what is unknown in it. Accepted: two entries with equal texts that change positions with each other.
+3. **An old entry with only unknown fields** is read as empty and dropped by the editor. It is not one the user removed: it is given with its `from` and no fields, before the entry
+   that followed it. It goes when the whole property is cleared.
+4. **A field that was not edited is given as kept**, at every depth (the chain asks for it; Q-E27): else untouched coordinates are rewritten.
+5. **Empty fields:** an empty text is read; an empty date goes without a trace; an unreadable date is recorded without the entry's number; an empty number or list has the whole property
+   refused. The entry's number is kept beside the notice, whose path stays. A refused property cannot be given, except when it is removed.
+6. **An unreadable date in an entry whose text is changed** goes, by Q-E33; the chain's list said that it stays.
+7. **The default plan says "not for a sidecar"**, so that a plan made by hand never reaches the engine. A RAW plan without changes says "a sidecar, no changes".
+8. **Position:** exact decimal arithmetic on the text (degrees times 60), no floats; `-0`, `+5`, `.5` and exponents are accepted input. An altitude is a whole number over a power of ten, both at most
+   4,294,967,295, with the most decimals that fit. The edge case "minutes that round to 60" is 59.99999999999999. ExifTool's own form is compared as numbers with a stated tolerance; so in 4b.
+9. **PLUS:** only the six properties and fields named in `vocabulary.rs` get the prefix.
+10. **Cannot be given:** also an empty item in a list, an empty changed field in a paired entry and a coordinate outside its range. Forbidden characters and languages are left to the engine's refusal.
+11. **`template_file.rs` needs no change:** its plan has the values of its own arguments; `AddTo` is outside (H3b). Rotation and capture time make their plans in functions without ExifTool, so that they can be tested.
+12. **Tests:** expected values also written out; every plan that can be given is accepted by `new_sidecar`; with ExifTool also an existing sidecar with an entry of only unknown fields before a known one.
+    For 4b: the number and the values of the old entries are compared with the engine's before `from` is used.
+13. **Proposed split:** first the values for everything but structures the sidecar already has ("cannot be given yet"); then 1–6 above.
+
 ## Log
 
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-25 | Blocked | Written by the reviewer from the chain's list and the code. Waits for the owner's answer to Q-E33 and for its cold read |
 | 2026-12-25 | Blocked | The owner approved Q-E33 as proposed, and two agents: one for the cold read and one that builds. Waits for the cold read |
+| 2026-12-25 | Blocked | Cold read (a fresh agent): not ready to build; its findings are above. The split waits for the owner's yes |
