@@ -89,7 +89,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 
 ## Part H2b: the writing
 
-3. **The split (owner, 2026-12-25):** **3a** (T706) everything but structures; **3b** structures that get a value, after the owner's answer to Q-E33. Until 3b
+3. **The split (owner, 2026-12-25):** **3a** (T706, done 2026-12-25) everything but structures; **3b** structures that get a value, after the owner's answer to Q-E33. Until 3b
    is done such a write goes to ExifTool. 3b must be done before H9. What T706's cold read found for it is in its own section below.
    **What to write, in RawStride's own form** (`write_plan.rs`, `capture_time.rs`, `edit.rs`). Each plan for a sidecar
    also holds its XMP changes as values, beside ExifTool's arguments. Nothing uses them yet.
@@ -108,7 +108,9 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      `CiAdrExtadr=""`.
    - Dates, numbers, `True`/`False` and the vocabulary codes are written in XMP's form, not in the form
      ExifTool shows (ADR 0032 §4, "ExifTool's value forms").
-4. **RawStride writes the copy** (`safe_write.rs`: the inner seam, a writer and a verifier; `settings.rs`).
+   From T706: an edit that sets a position also sets Location Created, a structure, so it cannot be given until 3b.
+4. **From T706, 4b:** a plan gives the removal of image regions, which the engine refuses (`NotWritten`); ExifTool then makes the write.
+   **RawStride writes the copy** (`safe_write.rs`: the inner seam, a writer and a verifier; `settings.rs`).
    - The split: **4a** the comparison before the replace, for ExifTool's writing too; it
      needs no engine and closes a gap that is there today, so it can come first in H2b. **4b** the writer, its
      checks, the fallback and the switch. **4c** the line the user sees.
