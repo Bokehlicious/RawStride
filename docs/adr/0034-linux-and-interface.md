@@ -79,6 +79,15 @@
   target, `eframe` and `rfd` without a Linux feature, the two vcpkg build scripts, and `pwlr.cpp`'s
   `wchar_t` path. 234 of 3,406 tests run only on Windows. The map's size estimate for Z3 is about
   3–4 weeks (a hypothesis).
+- **A trial build (2026-12-25;
+  [`docs/analyses/2026-12-25-linux-trial-build.md`](../analyses/2026-12-25-linux-trial-build.md)),
+  in a copy that was not kept, corrects the map:** with small changes to the build the program
+  builds, starts and shows folders, RAW previews and the map on Linux. `pwlr.cpp`'s stream class
+  exists only on Windows (the map said everywhere), and `main.rs` calls four Windows-only
+  functions outside any `cfg`. With trial Unix versions of `fileops.rs`'s five functions the safe
+  write's tests pass, except two about locked files. 983 of 5,831 tests run only on Windows. New
+  since the map: the catalog's disks and its lock, the folder changes, the online map's tiles and
+  the update check. Z3 stays parked.
 - **The build:** LibRaw through vcpkg and the C++ shim, and ExifTool (Perl) as a shipped program,
   are the heavy parts (ADR 0032 and ADR 0033 remove them).
 - **Packaging:** an AppImage or a Flatpak.
