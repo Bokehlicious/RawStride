@@ -216,7 +216,12 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
   Windows code behind `#[cfg(windows)]` with a `not(windows)` branch, as now. The full list is the
   map of 2026-12-02 (T402, ADR 0034 Z1,
   [`docs/analyses/2026-12-02-windows-code-map.md`](../analyses/2026-12-02-windows-code-map.md));
-  the survey below is corrected by it. Survey of the code, 2026-11-17, nothing built off Windows:
+  the survey below is corrected by it. A trial build on Linux, 2026-12-25, corrects both and adds
+  what has come since
+  ([`docs/analyses/2026-12-25-linux-trial-build.md`](../analyses/2026-12-25-linux-trial-build.md)):
+  the program builds and starts there with small changes, and the largest parts left are the
+  catalog's disks and lock, the folder changes and the safe write's file functions. Survey of the
+  code, 2026-11-17, nothing built off Windows:
   - *Build*: `rust-toolchain.toml` lists only the MSVC target; `.cargo/config.toml`,
     `pw-libraw/build.rs` and `pw-libjpeg/build.rs` assume the `x64-windows-static-md` triplet and
     `*.lib` names (`lib*.a` on Unix; `ws2_32` Windows only). LibRaw's OpenMP (ADR 0006): `libgomp`
