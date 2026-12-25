@@ -24,8 +24,15 @@
        does not look at the whole batch when little is left to send, as in `DeleteBatch` (T615): entries that wait
        for a write are passed over and looked at again, later entries still go;
      - `deletes.rs`: `DeleteBatch::contains`.
+     `send_moves` stops at a full queue after about eight images, so it must not first copy all that are left: it goes
+     through them one by one, as `DeleteBatch::to_send` allows. `Batch::to_send` keeps its signature, since existing
+     tests call it; a second function beside it is fine.
   4. What is kept beside a queue or a batch can never disagree with it: each place that adds, sends, answers, skips,
      fails or drops an entry keeps both in step, a stopped worker and a full queue included.
+  5. Three things that are easy to lose: an X image that is no longer rejected when its turn comes is skipped, never
+     moved, and that is looked at only when no write of it waits; only a *later* sent write (by its number) protects a
+     shown value, so a count per path is not enough; `Batch` compares paths exactly everywhere, unlike
+     `DeleteBatch::finish`.
 - **Tests to add:**
   - for each of the two stores and for the batch of moves: long made-up sequences of all operations, from a fixed
     seed, with few paths so that repeats and duplicates are common, compared after each step with a plain model that
@@ -48,3 +55,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-25 | Open | Added. The number: T677–T702 are on other branches |
+| 2026-12-25 | Open | Cold read: nothing that stops the task and no question for the owner; how `send_moves` goes through a batch (point 3) and point 5 added. Its list of today's behaviours goes with the task to the agent. The known limit is the reviewer's to update |
