@@ -676,6 +676,10 @@ under the headings below; not asked about again unless seen in use.
   the catalog is off, in another RawStride window, or just before closing stays in the catalog as
   Missing until Remove from Catalog… takes it out. (T468's review.) A task only if seen in
   use.
+- **A smart collection's folder when RawStride is closed in the moment the folder is renamed.** *You notice:*
+  the collection finds nothing there, and its window says that the folder was not found; choose the
+  folder again. *Details:* the folder can get its new name after RawStride has stopped listening
+  (K-Q220, accepted by the owner). A task only if seen in use.
 - **A disk connected while a catalog tab is open.** *You notice:* its images stay offline in the
   tab until F5, a new search, filter or sort, or a click on the tab's entry in the library.
   *Details:* no drive change runs a tab's query again (K-Q111). (T525.) A task only if seen in use.

@@ -1,6 +1,6 @@
-# T704. K10a2: the Folder rule of a smart collection — Blocked
+# T704. K10a2: the Folder rule of a smart collection — Open
 
-- **Why:** ADR 0030 §5.10, K-Q180, K-Q207, K-Q211 and K-Q214. The rules, their file and their search have a
+- **Why:** ADR 0030 §5.10, K-Q180, K-Q207, K-Q211, K-Q214 and K-Q218–K-Q220. The rules, their file and their search have a
   Folder rule since T669; the window can only show and remove one.
 - **The user notices:** Folder among the fields of a rule, chosen among the catalog's folders and disks. The rule
   follows a folder that RawStride renames or moves. A folder that is gone is said to be not found.
@@ -37,6 +37,9 @@
   4. **Saving the new place** at once. If that fails, the user is told once for that change, the rule keeps its new
      place in this session, and the place is saved with the next save and tried again at closing. The file's
      protection against another program's change stays as it is. Nothing is written when no rule changed.
+     When the last try, at closing, fails too, a dialog names the collections, as the one for image changes that
+     were not saved does in `on_exit` (K-Q218). When another program has changed the file, the message names the
+     collections and says that their folder must be chosen again once the file has been read again (K-Q219).
   5. **Letting go of the catalog.** Today `close_collections` runs before the catalog's last answers are taken, at
      `on_exit`, when the catalog is turned off in Settings, and in `poll_catalog` when the writer has ended. The
      rules of every change that the catalog has made are saved first, in all three. The answers can be missing
@@ -63,9 +66,12 @@
   - Point 5, each of the three ways, with the answer still untaken: the file, opened again, has the new place. A
     writer that ended by itself: `turn_off` on the catalog with the collections still open, then the poll.
   - A list open while a rename is answered cannot choose the old place.
+  - The texts of K-Q218 and K-Q219, with one and with several collections; the dialog itself is not opened by a
+    test, so whether it is due is decided in a function a test can call.
   - An open Edit window and an open question of Remove… across a rename.
 - **Not in this task:** Save as Smart Collection… (the chain's task 7); groups (K10e); any change of "Filter…", of
-  the catalog's crate or of how folders are renamed and moved.
+  the catalog's crate or of how folders are renamed and moved;
+  closing in the moment of a rename (K-Q220, accepted).
 - **Rules:** `AGENTS.md` §3, §5 and §7; `README.md` rules 13 and 14; `docs/TESTING.md` §4.8. The branch is
   `k10a2/folder-rule-and-save`. The existing tests stay, except the one that says that a Folder rule can only be
   removed: it is rewritten to what point 1 says.
@@ -78,3 +84,4 @@
 |---|---|---|
 | 2026-12-25 | Blocked | Added, task 6 of [`plans/k10a-chain.md`](plans/k10a-chain.md). The owner lets K10a2 be built before K10a1's hand check, on a branch of its own (2026-12-25). Waits for its cold read |
 | 2026-12-25 | Blocked | Cold read (a fresh agent; the reviewer checked its findings in the code): it can be done with two more files, `filter_window.rs` and `library_view.rs`. Written in: how the last answers are had before the catalog is let go of; an old list that could bring the old place back; the copies in the window and the question; Escape in the list; what "not found" means under a missing catalog folder. Waits for the owner on three cases: the new place cannot be saved while RawStride closes; another program has changed the file of collections; RawStride is closed in the moment a folder is renamed |
+| 2026-12-25 | Open | The owner approved all three proposals: K-Q218, K-Q219 and K-Q220 (ADR 0030 §5.10). Written into point 4, the tests and "Not in this task" |

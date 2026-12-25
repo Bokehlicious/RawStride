@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T704](T704-a-folder-rule.md) | K10a2: the Folder rule of a smart collection | Blocked |
+| [T704](T704-a-folder-rule.md) | K10a2: the Folder rule of a smart collection | Open |
 | – | L7 awaits the owner's hand check, with a look at the library and the inspector (T697, T698) and the corrections T699 and T700 | – |
 
 ## Writing a task (owner and reviewer)
