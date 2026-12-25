@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T706](T706-changes-as-values.md) | H2: what to write, in RawStride's own form | Blocked |
+| [T706](T706-changes-as-values.md) | H2: what to write, in RawStride's own form (not structures) | Open |
 | – | L7 awaits the owner's hand check, with a look at the library and the inspector (T697, T698) and the corrections T699 and T700 | – |
 
 ## Writing a task (owner and reviewer)

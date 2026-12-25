@@ -89,7 +89,9 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 
 ## Part H2b: the writing
 
-3. **What to write, in RawStride's own form** (`write_plan.rs`, `capture_time.rs`, `edit.rs`). Each plan for a sidecar
+3. **The split (owner, 2026-12-25):** **3a** (T706) everything but structures; **3b** structures that get a value, after the owner's answer to Q-E33. Until 3b
+   is done such a write goes to ExifTool. 3b must be done before H9. What T706's cold read found for it is in its own section below.
+   **What to write, in RawStride's own form** (`write_plan.rs`, `capture_time.rs`, `edit.rs`). Each plan for a sidecar
    also holds its XMP changes as values, beside ExifTool's arguments. Nothing uses them yet.
    - Test: for every property and every kind of write, the values and the arguments say the same thing. A new
      argument without a value fails the test.
@@ -159,6 +161,31 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    check on copies: a rating, a label, a rotation, a title and keywords, a corrected capture time and a
    template on RAW files whose sidecars come from DxO PhotoLab and from Photo Mechanic, then read again in those
    programs; a RAW file without a sidecar; and one `latency.ps1` run.
+
+## For task 3b: what T706's cold read found
+
+The reviewer has opened the code behind 1, 2, 4 and 5. Points 2 and 6 follow the first answer to Q-E33 and are written anew after the owner's decision.
+
+1. **The values as read from the file are not kept** where the plan is made: `Metadata::set` replaces them, and what is shown can come from
+   the camera's XMP, the GPS tags or Exif instead of the sidecar. The reading must keep, for each structure and list of structures, the value of the
+   **sidecar only**, before the reconciliation, with its empty and unreadable fields for each entry. A property the sidecar lacks has no old entries.
+   It is kept in `Metadata`, not in `FileState`. Files: also `read.rs`, `reconcile.rs`, `value.rs`.
+2. **Point 6's rule could give one place the details of another** (Lund and Sweden becoming Kiruna and Sweden) and lost them where Q-E33 keeps them (an entry
+   with only a position; an item added in a field). The rule instead, with position and empty fields left out of every comparison:
+   (a) entries with the same texts are a group; with as many old as new they are paired, equal ones first and then in order; else all its new ones are
+   new, but a single old one goes to the first new one. (b) Of the rest, a new entry comes from an old one when every text in both is the same, at least one is, the new one
+   has only added or only removed something (fields, items, languages, nested entries), and each fits only the other. (c) An old and a new entry with
+   nothing but a position are paired when each is the only one. (d) Every other entry is new. The same rule in the nested lists of a paired entry. A single structure always keeps
+   what is unknown in it. Accepted: two entries with equal texts that change positions with each other.
+3. **An old entry with only unknown fields** is read as empty and dropped by the editor. It is not one the user removed: it is given with its `from` and no fields, before the entry
+   that followed it. It goes when the whole property is cleared.
+4. **A field that was not edited is given as kept**, at every depth (the chain asks for it; Q-E27): else untouched coordinates are rewritten.
+5. **Empty fields:** an empty text is read; an empty date goes without a trace; an unreadable date is recorded without the entry's number; an empty number or list has the whole property
+   refused. The entry's number is kept beside the notice, whose path stays. A refused property cannot be given, except when it is removed.
+6. **An unreadable date in an entry whose text is changed** goes, by Q-E33; the chain's list said that it stays.
+7. **Dates and coordinates in a structure** as T706 point 3. A Location's coordinate may have an exponent. The Licensor's two telephone types also get the PLUS prefix.
+8. **Tests:** with ExifTool also an existing sidecar with an entry of only unknown fields before a known one. For 4b: the number and the values of the old entries are compared
+   with the engine's before `from` is used.
 
 ## Edge cases gone through (`reviewing.md` §6)
 
