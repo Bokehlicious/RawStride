@@ -103,6 +103,13 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   different upper and lower case, such as `D:\Photos` and `d:\photos`; before, one of them could be
   lost.
 
+#### TIFF files
+
+- A damaged or specially made TIFF that says it is enormous no longer closes RawStride: it gives an
+  error message, as other files that cannot be read. The limit of 4 GB now counts all the memory an
+  image needs, so a 16-bit color TIFF over about 470 megapixels is refused, also when the PC has the
+  memory.
+
 ## [0.12.0] - 2026-12-20
 
 ### Added

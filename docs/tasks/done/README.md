@@ -698,3 +698,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T699](T699-each-run-keeps-its-summary.md) | ADR 0028 L7-Q56–L7-Q58: each run of Match GPX Track keeps its summary, and follows a renamed folder |
 | [T700](T700-a-mended-gpx-file-is-read-again.md) | ADR 0028 L7-Q59: a refused GPX file added again is read again |
 | [T701](T701-one-write-at-a-time-in-every-spelling.md) | One write at a time to a file, in whatever letter case its folder is spelled |
+| [T702](T702-tiff-memory-limit.md) | The memory limit of a TIFF counts the whole decode, and JPEG data in a TIFF must fit it (ADR 0015 Q4) |

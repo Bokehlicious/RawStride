@@ -638,6 +638,626 @@ fn sixteen_bit_converted_before_the_reduction_keeps_more_steps() {
     );
 }
 
+// --- The memory limit counts the whole decode, and JPEG data is checked (T702) ---
+
+const SHORT: u16 = 3;
+const LONG: u16 = 4;
+
+/// A TIFF built by hand: the strips or tiles, then the tags (number, type, values). The offsets
+/// and byte counts of the strips or tiles are added, under the two given tag numbers.
+fn built_tiff(tags: &[(u16, u16, Vec<u32>)], chunks: &[Vec<u8>], chunk_tags: [u16; 2]) -> Vec<u8> {
+    let mut b = b"II\x2A\0\0\0\0\0".to_vec();
+    let mut offsets = Vec::new();
+    for chunk in chunks {
+        offsets.push(b.len() as u32);
+        b.extend_from_slice(chunk);
+    }
+    let counts = chunks.iter().map(|chunk| chunk.len() as u32).collect();
+    let [offset_tag, count_tag] = chunk_tags;
+    let mut tags = tags.to_vec();
+    tags.push((offset_tag, LONG, offsets));
+    tags.push((count_tag, LONG, counts));
+    let mut ifd = (tags.len() as u16).to_le_bytes().to_vec();
+    for (tag, kind, values) in tags {
+        let mut bytes: Vec<u8> = values
+            .iter()
+            .flat_map(|&value| match kind {
+                SHORT => (value as u16).to_le_bytes().to_vec(),
+                LONG => value.to_le_bytes().to_vec(),
+                _ => vec![value as u8],
+            })
+            .collect();
+        if bytes.len() > 4 {
+            let at = b.len() as u32;
+            b.append(&mut bytes);
+            bytes = at.to_le_bytes().to_vec();
+        }
+        bytes.resize(4, 0);
+        ifd.extend_from_slice(&tag.to_le_bytes());
+        ifd.extend_from_slice(&kind.to_le_bytes());
+        ifd.extend_from_slice(&(values.len() as u32).to_le_bytes());
+        ifd.extend_from_slice(&bytes);
+    }
+    ifd.extend_from_slice(&[0; 4]); // no next IFD
+    let ifd_at = b.len() as u32;
+    b[4..8].copy_from_slice(&ifd_at.to_le_bytes());
+    b.extend_from_slice(&ifd);
+    b
+}
+
+const STRIPS: [u16; 2] = [273, 279];
+const TILES: [u16; 2] = [324, 325];
+
+/// A TIFF of a few hundred bytes that says it is one uncompressed 8-bit strip of this size.
+fn made_up_tiff(width: u32, height: u32, photometric: u32, channels: u32) -> Vec<u8> {
+    let tags = [
+        (256, LONG, vec![width]),
+        (257, LONG, vec![height]),
+        (258, SHORT, vec![8; channels as usize]),
+        (259, SHORT, vec![1]), // Compression: none
+        (262, SHORT, vec![photometric]),
+        (277, SHORT, vec![channels]),
+        (278, LONG, vec![height]), // RowsPerStrip
+    ];
+    built_tiff(&tags, &[vec![7; 100]], STRIPS)
+}
+
+/// The errors of both decodes, which must be the same.
+fn refused(path: &Path, limit: Option<usize>, what: &str) -> TiffError {
+    let plain = decode_rgb8(path, limit).expect_err(what);
+    let cache = TransformCache::default();
+    let display = decode_rgb8_for_display(path, limit, &Profile::srgb(), &cache).expect_err(what);
+    assert_eq!(plain, display, "{what}");
+    plain
+}
+
+#[test]
+fn exactly_the_memory_that_is_needed_is_allowed() {
+    // 4 × 3 pixels. The bytes needed at the worst moment, by `decode_rgb8` and for the display.
+    let (w, h) = (4, 3);
+    let u8s: Vec<u8> = (0..48).map(|i| i * 5).collect();
+    let u16s: Vec<u16> = (0..48).map(|i| i * 1300).collect();
+    let f32s: Vec<f32> = (0..48u8).map(|i| f32::from(i) / 48.0).collect();
+    let files = [
+        // 12 and the RGB of 36
+        (
+            "gray8",
+            encode::<colortype::Gray8>(w, h, &u8s[..12]),
+            48,
+            48,
+        ),
+        // no second buffer
+        ("rgb8", encode::<colortype::RGB8>(w, h, &u8s[..36]), 36, 36),
+        ("rgba8", encode::<colortype::RGBA8>(w, h, &u8s), 48, 48),
+        ("cmyk8", encode::<colortype::CMYK8>(w, h, &u8s), 48, 48),
+        // 24 and 12, then 12 and 36
+        (
+            "gray16",
+            encode::<colortype::Gray16>(w, h, &u16s[..12]),
+            48,
+            48,
+        ),
+        // 72 and 36
+        (
+            "rgb16",
+            encode::<colortype::RGB16>(w, h, &u16s[..36]),
+            108,
+            108,
+        ),
+        // 96 and 48; for the display 96 and 16-bit RGB of 72
+        ("rgba16", encode::<colortype::RGBA16>(w, h, &u16s), 144, 168),
+        ("cmyk16", encode::<colortype::CMYK16>(w, h, &u16s), 144, 144),
+        // 48 and 12
+        (
+            "gray32f",
+            encode::<colortype::Gray32Float>(w, h, &f32s[..12]),
+            60,
+            60,
+        ),
+        // 144 and 36
+        (
+            "rgb32f",
+            encode::<colortype::RGB32Float>(w, h, &f32s[..36]),
+            180,
+            180,
+        ),
+    ];
+    let cache = TransformCache::default();
+    let srgb = Profile::srgb();
+    for (name, bytes, plain, for_display) in files {
+        let path = temp_file("need.tif", &bytes);
+        let expected = decode(&path).data;
+        assert_eq!(expected.len(), 36, "{name}");
+
+        let image = decode_rgb8(&path, Some(plain)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(image.data, expected, "{name}");
+        assert_eq!(image.data.capacity(), 36, "{name}: memory that is not used");
+        let limit = plain - 1;
+        let error = decode_rgb8(&path, Some(limit)).expect_err(name);
+        assert_eq!(error, TiffError::TooLarge { limit }, "{name}");
+
+        let (image, _) = decode_rgb8_for_display(&path, Some(for_display), &srgb, &cache)
+            .unwrap_or_else(|e| panic!("{name} for the display: {e}"));
+        assert_eq!(image.data, expected, "{name} for the display");
+        assert_eq!(image.data.capacity(), 36, "{name}: memory that is not used");
+        let limit = for_display - 1;
+        let error = decode_rgb8_for_display(&path, Some(limit), &srgb, &cache).expect_err(name);
+        assert_eq!(
+            error,
+            TiffError::TooLarge { limit },
+            "{name} for the display"
+        );
+    }
+}
+
+#[test]
+fn a_small_file_that_says_it_is_huge_is_too_large() {
+    let limit = 4 << 30;
+    let path = temp_file("huge.tif", &made_up_tiff(65_000, 65_000, 1, 1));
+    let error = refused(&path, Some(limit), "65,000 × 65,000 gray");
+    assert_eq!(error, TiffError::TooLarge { limit });
+
+    for (photometric, channels) in [(1, 1), (2, 3), (2, 4), (5, 4)] {
+        let bytes = made_up_tiff(u32::MAX, u32::MAX, photometric, channels);
+        let path = temp_file("max.tif", &bytes);
+        for limit in [1, limit, usize::MAX] {
+            let error = refused(&path, Some(limit), "the largest size");
+            assert_eq!(error, TiffError::TooLarge { limit }, "{channels} channels");
+        }
+    }
+}
+
+#[test]
+fn an_unsupported_file_over_the_limit_is_unsupported() {
+    let sample_format = "TIFF sample format is not supported yet";
+    let files = [
+        ("palette", palette_tiff(), "TIFF: "),
+        (
+            "u32",
+            encode::<colortype::Gray32>(2, 1, &[1, 2]),
+            sample_format,
+        ),
+        (
+            "rgb u32",
+            encode::<colortype::RGB32>(1, 1, &[1, 2, 3]),
+            sample_format,
+        ),
+        (
+            "i8",
+            encode::<colortype::GrayI8>(2, 1, &[1, 2]),
+            sample_format,
+        ),
+        (
+            "i32",
+            encode::<colortype::GrayI32>(2, 1, &[1, 2]),
+            sample_format,
+        ),
+        (
+            "f64",
+            encode::<colortype::Gray64Float>(2, 1, &[0.5, 1.0]),
+            sample_format,
+        ),
+    ];
+    for (name, bytes, text) in files {
+        let path = temp_file("unsupported.tif", &bytes);
+        for limit in [None, Some(1 << 20), Some(1)] {
+            let error = refused(&path, limit, name);
+            assert!(
+                matches!(&error, TiffError::Unsupported(m) if m.starts_with(text)),
+                "{name} with {limit:?}: {error:?}"
+            );
+        }
+    }
+}
+
+/// The samples of one row as the floating-point predictor stores them: the first bytes of all
+/// samples, then the second and so on, each byte less the one of the pixel before.
+fn float_predicted(row: &[f32], channels: usize) -> Vec<u8> {
+    let bytes: Vec<u8> = (0..4)
+        .flat_map(|i| row.iter().map(move |sample| sample.to_be_bytes()[i]))
+        .collect();
+    let before = [&vec![0; channels], &*bytes].concat();
+    bytes
+        .iter()
+        .zip(before)
+        .map(|(b, a)| b.wrapping_sub(a))
+        .collect()
+}
+
+/// An uncompressed 32-bit float RGB TIFF with the floating-point predictor, in one strip, or in
+/// one tile of this size.
+fn float_tiff(width: u32, height: u32, tile: Option<[u32; 2]>, data: Vec<u8>) -> Vec<u8> {
+    let mut tags = vec![
+        (256, LONG, vec![width]),
+        (257, LONG, vec![height]),
+        (258, SHORT, vec![32; 3]),
+        (259, SHORT, vec![1]), // Compression: none
+        (262, SHORT, vec![2]),
+        (277, SHORT, vec![3]),
+        (317, SHORT, vec![3]), // Predictor: floating point
+        (339, SHORT, vec![3; 3]),
+    ];
+    if let Some([width, length]) = tile {
+        tags.push((322, LONG, vec![width]));
+        tags.push((323, LONG, vec![length]));
+    }
+    let chunk_tags = if tile.is_some() { TILES } else { STRIPS };
+    built_tiff(&tags, &[data], chunk_tags)
+}
+
+#[test]
+fn the_row_of_the_float_predictor_is_counted() {
+    // 8 × 2 RGB pixels: 192 bytes in the TIFF's buffer, and one row as wide as the tile (12
+    // pixels) or the strip (8).
+    let pixels: Vec<u8> = (0..48).map(|i| i * 5).collect();
+    let files = [
+        ("tile", Some([12, 2]), 192 + 144),
+        ("strip", None, 192 + 96),
+    ];
+    let cache = TransformCache::default();
+    let srgb = Profile::srgb();
+    for (what, tile, need) in files {
+        let mut data = Vec::new();
+        for row in pixels.chunks(24) {
+            let mut row: Vec<f32> = row.iter().map(|&v| f32::from(v) / 255.0).collect();
+            row.resize(if tile.is_some() { 36 } else { 24 }, 0.75);
+            data.extend(float_predicted(&row, 3));
+        }
+        let path = temp_file("float.tif", &float_tiff(8, 2, tile, data));
+        for limit in [None, Some(need)] {
+            let image = decode_rgb8(&path, limit).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(image.data, pixels, "{what}");
+            let (image, _) = decode_rgb8_for_display(&path, limit, &srgb, &cache)
+                .unwrap_or_else(|e| panic!("{what} for the display: {e}"));
+            assert_eq!(image.data, pixels, "{what} for the display");
+        }
+        let limit = need - 1;
+        let error = refused(&path, Some(limit), what);
+        assert_eq!(error, TiffError::TooLarge { limit }, "{what}");
+    }
+}
+
+#[test]
+fn a_very_wide_tile_with_the_float_predictor_is_too_large() {
+    let limit = 4 << 30;
+    let bytes = float_tiff(8, 8, Some([4_000_000_000, 16]), vec![0; 4096]);
+    let path = temp_file("wide-tile.tif", &bytes);
+    let error = refused(&path, Some(limit), "a tile 4,000,000,000 wide");
+    assert_eq!(error, TiffError::TooLarge { limit });
+}
+
+/// One JPEG segment, with its length.
+fn segment(marker: u8, content: &[u8]) -> Vec<u8> {
+    let mut b = vec![0xFF, marker];
+    b.extend_from_slice(&(content.len() as u16 + 2).to_be_bytes());
+    b.extend_from_slice(content);
+    b
+}
+
+const SOI: [u8; 2] = [0xFF, 0xD8];
+const EOI: [u8; 2] = [0xFF, 0xD9];
+const BASELINE: u8 = 0xC0;
+const PROGRESSIVE: u8 = 0xC2;
+
+/// A quantization table, and Huffman tables in which the bit 0 is a difference of 0 (DC) and the
+/// end of a block (AC).
+fn jpeg_tables() -> Vec<u8> {
+    let mut b = segment(0xDB, &[vec![0], vec![1; 64]].concat());
+    for class in [0x00, 0x10] {
+        let mut table = vec![class, 1];
+        table.resize(1 + 16 + 1, 0);
+        b.extend(segment(0xC4, &table));
+    }
+    b
+}
+
+/// A frame header.
+fn sof(kind: u8, width: u16, height: u16, components: u8) -> Vec<u8> {
+    let mut b = vec![8];
+    b.extend_from_slice(&height.to_be_bytes());
+    b.extend_from_slice(&width.to_be_bytes());
+    b.push(components);
+    b.extend((1..=components).flat_map(|id| [id, 0x11, 0]));
+    segment(kind, &b)
+}
+
+/// The scan of a JPEG whose samples are all 128. For a progressive one it has the DC values only,
+/// which the decoder accepts.
+fn scan(kind: u8, width: u16, height: u16, components: u8) -> Vec<u8> {
+    let mut b = vec![components];
+    b.extend((1..=components).flat_map(|id| [id, 0]));
+    b.extend(if kind == PROGRESSIVE {
+        [0, 0, 0]
+    } else {
+        [0, 63, 0]
+    });
+    let mut b = segment(0xDA, &b);
+    let blocks = usize::from(width.div_ceil(8) * height.div_ceil(8)) * usize::from(components);
+    let bits = if kind == PROGRESSIVE {
+        blocks
+    } else {
+        2 * blocks
+    };
+    b.resize(b.len() + bits / 8, 0);
+    b.push(0xFF >> (bits % 8));
+    // A byte 0xFF in the data would need a 0 after it.
+    b.extend_from_slice(if bits % 8 == 0 { &[0] } else { &[] });
+    b
+}
+
+/// A whole JPEG, without its tables if they are shared.
+fn jpeg(kind: u8, width: u16, height: u16, components: u8, shared: bool) -> Vec<u8> {
+    let tables = if shared { Vec::new() } else { jpeg_tables() };
+    let frame = sof(kind, width, height, components);
+    let scan = scan(kind, width, height, components);
+    [&SOI, &*tables, &*frame, &*scan, &EOI].concat()
+}
+
+fn shared_tables() -> Vec<u8> {
+    [&SOI, &*jpeg_tables(), &EOI].concat()
+}
+
+/// The tags of a TIFF with JPEG compression.
+fn jpeg_tags(
+    width: u32,
+    height: u32,
+    channels: u32,
+    tables: Option<&[u8]>,
+) -> Vec<(u16, u16, Vec<u32>)> {
+    let mut tags = vec![
+        (256, LONG, vec![width]),
+        (257, LONG, vec![height]),
+        (258, SHORT, vec![8; channels as usize]),
+        (259, SHORT, vec![7]), // Compression: JPEG
+        (262, SHORT, vec![if channels == 1 { 1 } else { 2 }]),
+        (277, SHORT, vec![channels]),
+    ];
+    if let Some(tables) = tables {
+        tags.push((347, 7, tables.iter().map(|&b| u32::from(b)).collect()));
+    }
+    tags
+}
+
+/// A TIFF with a JPEG in each strip of `rows` rows.
+fn jpeg_strips(
+    [width, height, rows, channels]: [u32; 4],
+    tables: Option<&[u8]>,
+    strips: &[Vec<u8>],
+) -> TempFile {
+    let mut tags = jpeg_tags(width, height, channels, tables);
+    tags.push((278, LONG, vec![rows]));
+    temp_file("jpeg.tif", &built_tiff(&tags, strips, STRIPS))
+}
+
+#[test]
+fn right_jpeg_strips_and_tiles_open() {
+    let shared = shared_tables();
+    for kind in [BASELINE, PROGRESSIVE] {
+        for (channels, tables) in [
+            (1, None),
+            (1, Some(&*shared)),
+            (3, None),
+            (3, Some(&*shared)),
+        ] {
+            let what = format!(
+                "{kind:#X}, {channels} channels, shared {}",
+                tables.is_some()
+            );
+            let part = |width, height| jpeg(kind, width, height, channels, tables.is_some());
+            let size = |rows| [10, 12, rows, u32::from(channels)];
+            let mut tags = jpeg_tags(20, 12, u32::from(channels), tables);
+            tags.push((322, SHORT, vec![16]));
+            tags.push((323, SHORT, vec![16]));
+            let tiles = built_tiff(&tags, &[part(16, 16), part(16, 16)], TILES);
+            let files = [
+                // the last strip as low as it is, and filled up
+                (
+                    jpeg_strips(size(8), tables, &[part(10, 8), part(10, 4)]),
+                    10,
+                ),
+                (
+                    jpeg_strips(size(8), tables, &[part(10, 8), part(10, 8)]),
+                    10,
+                ),
+                (jpeg_strips(size(16), tables, &[part(10, 16)]), 10),
+                (jpeg_strips(size(u32::MAX), tables, &[part(10, 12)]), 10),
+                (temp_file("tiles.tif", &tiles), 20),
+            ];
+            for (path, width) in files {
+                for limit in [None, Some(1 << 20)] {
+                    let image = decode_rgb8(&path, limit).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!((image.width, image.height), (width, 12), "{what}");
+                    assert_eq!(image.data, vec![128; width as usize * 12 * 3], "{what}");
+                }
+                assert_eq!(display(&path, &Profile::srgb()).0.data, decode(&path).data);
+            }
+        }
+    }
+}
+
+/// Refused by both decodes, with a limit and without, as a JPEG that does not fit.
+fn assert_does_not_fit(path: &Path, text: &str, what: &str) {
+    for limit in [None, Some(1 << 20)] {
+        let error = refused(path, limit, what);
+        assert!(
+            matches!(&error, TiffError::Decode(m) if m.contains(text)),
+            "{what} with {limit:?}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_jpeg_that_says_a_larger_size_than_its_strip_is_refused() {
+    let shared = shared_tables();
+    let image = [8, 16, 8, 1];
+    for kind in [BASELINE, PROGRESSIVE] {
+        let right = jpeg(kind, 8, 8, 1, true);
+        for (width, height) in [(8, 9), (9, 8), (24, 40)] {
+            let what = format!("{kind:#X}, {width} × {height}");
+            let says = format!("says {width} × {height} pixels, but the strip has 8 × 8");
+            let large = jpeg(kind, width, height, 1, true);
+            for strips in [
+                [large.clone(), right.clone()],
+                [right.clone(), large.clone()],
+            ] {
+                let path = jpeg_strips(image, Some(&shared), &strips);
+                assert_does_not_fit(&path, &says, &what);
+            }
+            let whole = jpeg(kind, width, height, 1, false);
+            let path = jpeg_strips(image, None, &[jpeg(kind, 8, 8, 1, false), whole]);
+            assert_does_not_fit(&path, &says, &what);
+
+            // The frame header in the shared tables is the one the decoder uses, also when the
+            // strip has a right one of its own.
+            let frame = sof(kind, width, height, 1);
+            let tables = [&SOI, &*jpeg_tables(), &*frame, &EOI].concat();
+            let bare = [&SOI, &*scan(kind, width, height, 1), &EOI].concat();
+            for strip in [bare, right.clone()] {
+                let path = jpeg_strips(image, Some(&tables), &[strip.clone(), strip]);
+                assert_does_not_fit(&path, &says, &format!("{what} in the shared tables"));
+            }
+        }
+    }
+
+    let mut tags = jpeg_tags(8, 8, 1, None);
+    tags.push((322, SHORT, vec![16]));
+    tags.push((323, SHORT, vec![16]));
+    let tile = jpeg(BASELINE, 24, 16, 1, false);
+    let path = temp_file("tile.tif", &built_tiff(&tags, &[tile], TILES));
+    let says = "says 24 × 16 pixels, but the tile has 16 × 16";
+    assert_does_not_fit(&path, says, "a tile");
+}
+
+#[test]
+fn a_jpeg_with_other_components_than_the_tiff_is_refused() {
+    for (channels, components) in [(1, 3), (3, 1)] {
+        let strip = jpeg(BASELINE, 8, 8, components, false);
+        let path = jpeg_strips([8, 8, 8, channels], None, &[strip]);
+        let says = format!("says {components} components, but the strip has {channels}");
+        assert_does_not_fit(&path, &says, "components");
+    }
+}
+
+#[test]
+fn the_jpeg_header_is_found_as_the_decoder_finds_it() {
+    // Before the frame header: other bytes, fill bytes, 0xFF 0x00, and a comment and
+    // application data that hold a right frame header.
+    let right = sof(BASELINE, 8, 8, 1);
+    let before = [
+        vec![1, 2, 3, 0xFF, 0x00, 4, 0xFF, 0xFF, 0xFF],
+        segment(0xFE, &right)[1..].to_vec(),
+        segment(0xE1, &right),
+        segment(0xDD, &[0, 0]),
+    ]
+    .concat();
+    let strip = |height, more: &[u8]| {
+        let frame = sof(BASELINE, 8, height, 1);
+        let scan = scan(BASELINE, 8, height, 1);
+        [&SOI, &*jpeg_tables(), &*before, &*frame, more, &*scan, &EOI].concat()
+    };
+    let path = jpeg_strips([8, 8, 8, 1], None, &[strip(8, &[])]);
+    assert_eq!(decode(&path).data, vec![128; 8 * 8 * 3]);
+    // A second frame header does not count.
+    for more in [&[][..], &right] {
+        let path = jpeg_strips([8, 8, 8, 1], None, &[strip(16, more)]);
+        assert_does_not_fit(&path, "says 8 × 16 pixels", "a larger JPEG");
+    }
+
+    // The tables end within a comment, which goes on in the strip.
+    let comment = segment(0xFE, &[9; 20]);
+    let tables = [&SOI, &*jpeg_tables(), &comment[..14], &EOI].concat();
+    let rest = |height| {
+        let frame = sof(BASELINE, 8, height, 1);
+        [
+            &SOI,
+            &comment[14..],
+            &*frame,
+            &*scan(BASELINE, 8, height, 1),
+            &EOI,
+        ]
+        .concat()
+    };
+    let path = jpeg_strips([8, 8, 8, 1], Some(&tables), &[rest(8)]);
+    assert_eq!(decode(&path).data, vec![128; 8 * 8 * 3]);
+    let path = jpeg_strips([8, 8, 8, 1], Some(&tables), &[rest(16)]);
+    assert_does_not_fit(&path, "says 8 × 16 pixels", "after a split comment");
+}
+
+#[test]
+fn a_jpeg_header_the_decoder_refuses_is_left_to_it() {
+    let sixteen = |kind| sof(kind, 8, 16, 1);
+    let mut wrong_length = sixteen(BASELINE);
+    wrong_length[3] += 1;
+    let headers = [
+        ("no header", Vec::new()),
+        ("a height of 0", sof(BASELINE, 8, 0, 1)),
+        ("a width of 0", sof(BASELINE, 0, 8, 1)),
+        ("arithmetic", sixteen(0xC9)),
+        ("hierarchical", sixteen(0xC5)),
+        ("a wrong length", wrong_length),
+        (
+            "a restart marker",
+            [&[0xFF, 0xD0], &*sixteen(BASELINE)].concat(),
+        ),
+        ("a second start", [&SOI, &*sixteen(BASELINE)].concat()),
+        ("an end", [&EOI, &*sixteen(BASELINE)].concat()),
+    ];
+    for (what, header) in headers {
+        let scan = scan(BASELINE, 8, 8, 1);
+        let strip = [&SOI, &*jpeg_tables(), &*header, &*scan, &EOI].concat();
+        let path = jpeg_strips([8, 8, 8, 1], None, &[strip]);
+        let error = refused(&path, None, what);
+        assert!(
+            matches!(&error, TiffError::Decode(m) if !m.contains("the JPEG data of a strip")),
+            "{what}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn strips_that_share_long_headers_are_not_read_for_ever() {
+    // 20,000 strips of 1 row that share two JPEGs, each with 40,000 other bytes before its
+    // frame header.
+    let one = [&SOI, &*vec![0; 40_000], &*sof(BASELINE, 1, 1, 1)].concat();
+    let count = one.len() as u32;
+    let mut tags = jpeg_tags(1, 20_000, 1, None);
+    tags.push((278, LONG, vec![1]));
+    tags.push((273, LONG, [8, 8 + count].repeat(10_000)));
+    tags.push((279, LONG, vec![count; 20_000]));
+    // The builder's own two lists get numbers that mean nothing.
+    let path = temp_file(
+        "shared.tif",
+        &built_tiff(&tags, &[one.repeat(2)], [65_000, 65_001]),
+    );
+    assert_does_not_fit(
+        &path,
+        "the JPEG headers of the strips are too long to check",
+        "shared",
+    );
+}
+
+#[test]
+fn a_jpeg_that_needs_more_than_the_limit_is_too_large() {
+    let tables = shared_tables();
+    // One strip of 16 × 16 pixels.
+    let files = [
+        // The TIFF's buffer, and the coefficients (2 bytes), the samples and the image of the JPEG.
+        ("gray, progressive", PROGRESSIVE, 1, 256 + 4 * 256),
+        // The TIFF's buffer, and the samples and the image of the JPEG.
+        ("RGB", BASELINE, 3, 768 + 2 * 768),
+        ("RGB, progressive", PROGRESSIVE, 3, 768 + 4 * 768),
+    ];
+    for (what, kind, channels, need) in files {
+        let strip = jpeg(kind, 16, 16, channels, true);
+        let path = jpeg_strips([16, 16, 16, u32::from(channels)], Some(&tables), &[strip]);
+        let image = decode_rgb8(&path, Some(need)).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(image.data, vec![128; 16 * 16 * 3], "{what}");
+        let limit = need - 1;
+        let error = refused(&path, Some(limit), what);
+        assert_eq!(error, TiffError::TooLarge { limit }, "{what}");
+    }
+}
+
 /// Every TIFF (`.tif` or `.tiff`, any case) in `PW_TESTDATA`; at least one must exist.
 fn real_tiff_files() -> Vec<PathBuf> {
     let directory = std::env::var_os("PW_TESTDATA")
