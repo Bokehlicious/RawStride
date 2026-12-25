@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::slice;
 
 use crate::filter_text::camera_with_serial_text;
-use crate::meta_filter::{Field, Filter, Group, ImageValues, Value, normalized};
+use crate::meta_filter::{Field, Filter, Group, ImageValues, Outcome, Value, normalized};
 use crate::sort::CaptureTime;
 use crate::tab_files::ChangeStamp;
 use crate::{FileList, TabFiles};
@@ -380,6 +380,14 @@ impl TabValues {
     /// Returns the groups kept for a listed image.
     pub fn values(&self, path: &Path) -> Option<&ImageValues> {
         self.entries.get(path).map(|e| &e.image)
+    }
+    /// How a listed image passes `filter`. One that nothing has been read from has its name all
+    /// the same: a filter on File Name alone asks for no read (T696).
+    pub fn outcome(&self, filter: &Filter, path: &Path) -> Outcome {
+        match self.values(path) {
+            Some(values) => filter.outcome(values),
+            None => filter.outcome(&named_image(path)),
+        }
     }
     pub fn position(&self, path: &Path) -> ImagePosition {
         self.entries
