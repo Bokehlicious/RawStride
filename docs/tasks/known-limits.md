@@ -28,6 +28,12 @@ dropped is removed; git history and `done/` keep it.
   the conflict, both marked XMP, so it does not say which is which. The position from the GPS
   fields is the one used, and it is listed last. (T546, 2026-12-13.) Corrected the next time the
   info panel's code is changed (owner, 2026-12-13, at the sort after ADR 0028 L1).
+- **Extra details in a place or a person can be lost.** *You notice:* another program has saved a detail
+  that RawStride does not know in a place or a person of an image; after you change that place or person in
+  RawStride, or set a position on an image that has Location Created, the detail is gone. *Details:*
+  `build_struct` (`read.rs`) leaves out fields that are not in the property table, and the whole structure is
+  written back. Read in the code, not tried or seen in use. ADR 0032 H2 keeps them in sidecars; images with
+  embedded metadata follow with H6 and H7 (Q-E31, owner, 2026-12-23; the chain review of H2).
 - **RawStride's own read at the replace** (T450, 2026-12-05): T450 waits about a second for a
   lock at the precheck only. A read of the file by RawStride's view between the precheck and the
   replace can still make `ReplaceFileW` fail; the original stays intact and the write is reported

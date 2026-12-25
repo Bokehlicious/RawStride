@@ -688,6 +688,10 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T689](T689-mark-written-images.md) | Mark Written Images in the window Positions Written: marks exactly the images that got a position and that the tab shows, for Remove Position (ADR 0028 L7, L7-Q1, L7-Q50, L7-Q51, L7-Q54, L7-Q55) |
 | [T690](T690-faster-collection-numbers.md) | The numbers of smart collections counted faster, with the same answers (ADR 0030 K10a1, K-Q213) |
 | [T691](T691-what-a-moving-date-means.md) | What This Year, Last Year and Last N Days mean on a given day, as an ordinary Capture Date row; the calculation only (ADR 0030 K10d, K-Q194) |
+| [T692](T692-reading-a-sidecars-build.md) | Reading how a `.xmp` sidecar is built, or why RawStride does not change it itself; nothing uses it yet (ADR 0032 H2, Q-E15, Q-E23, Q-E27) |
+| [T693](T693-changing-one-value-in-a-sidecar.md) | Changing, adding and removing single values in a `.xmp` sidecar, and the text of a new one, checked at every change; nothing uses it yet (ADR 0032 H2, Q-E4, Q-E15, Q-E27) |
+| [T694](T694-changing-lists-languages-and-structures.md) | Changing lists, texts in languages, places, persons and other structures in a `.xmp` sidecar, with the details RawStride does not know kept; nothing uses it yet (ADR 0032 H2, Q-E15, Q-E27, Q-E28, Q-E31) |
+| [T695](T695-a-second-reading-in-the-sidecar-check.md) | A second reading of a changed `.xmp` sidecar, with code of its own, before it is given out; a badly written `xpacket` line is refused; nothing uses it yet (ADR 0032 H2, Q-E15) |
 | [T696](T696-file-name-filter.md) | A filter on File Name alone shows the images that nothing has been read from yet |
 | [T697](T697-the-librarys-drawing-in-its-own-file.md) | ADR 0034 Q-Z10 step 1: the library's drawing out of `main.rs`, in `library_view.rs` |
 | [T698](T698-the-info-panels-drawing-in-its-own-file.md) | ADR 0034 Q-Z10 step 2: the inspector's drawing out of `main.rs`, in `inspector_view.rs` |
