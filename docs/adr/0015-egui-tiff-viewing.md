@@ -111,7 +111,12 @@
   RAW session.
 - **Decoder limit (Q4):** the `tiff` crate's buffer limit is set to the core budget instead of
   "unlimited" (the Tauri app). A file larger than that gives an error message, not an exhausted
-  machine.
+  machine. **Since T702 (owner, 2026-12-25)** the limit counts all buffers of the whole image
+  together, the conversion to 8-bit RGB too, and a JPEG strip or tile must not be larger than the
+  TIFF says it is. Before, only the crate's own buffer counted. The owner accepted that very large
+  images are refused that opened before when the PC had the memory. At 4 GB the largest image is 1,431
+  megapixels in 8-bit RGB (as before), 477 in 16-bit RGB (715 before) and 1,073 in 8-bit gray (4,294
+  before); for the held image of the compare, with a quarter of the budget, 119 in 16-bit RGB (178 before).
 - A thumbnail of a TIFF costs a full decode. Thumbnails are requested for visible cells first, as
   today, so the cost follows the scroll position.
 

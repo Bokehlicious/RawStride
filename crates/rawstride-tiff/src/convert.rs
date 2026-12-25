@@ -1,6 +1,8 @@
 //! Small, dependency-free pixel helpers: sample conversion to 8-bit RGB. Moved unchanged in
 //! behaviour and messages from `src-tauri/src/imaging.rs` (ADR 0015 D1).
 
+use std::cell::Cell;
+
 /// Channel layout of decoded samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
@@ -55,17 +57,64 @@ pub fn to_rgb8(samples: &[u8], layout: Layout, width: u32, height: u32) -> Resul
             .as_chunks::<4>()
             .0
             .iter()
-            .flat_map(|p| {
-                let k = 255 - u32::from(p[3]);
-                let c = |v: u8| ((255 - u32::from(v)) * k / 255) as u8;
-                [c(p[0]), c(p[1]), c(p[2])]
-            })
+            .flat_map(|&p| cmyk_to_rgb(p))
             .collect(),
     };
     Ok(Rgb8 {
         width,
         height,
         data,
+    })
+}
+
+fn cmyk_to_rgb(p: [u8; 4]) -> [u8; 3] {
+    let k = 255 - u32::from(p[3]);
+    let c = |v: u8| ((255 - u32::from(v)) * k / 255) as u8;
+    [c(p[0]), c(p[1]), c(p[2])]
+}
+
+/// Like [`to_rgb8`], but RGB, RGBA and CMYK are made in the buffer of the samples, without a
+/// second one of the whole image. The memory that is left over is given back.
+pub(crate) fn into_rgb8(
+    mut samples: Vec<u8>,
+    layout: Layout,
+    width: u32,
+    height: u32,
+) -> Result<Rgb8, String> {
+    let n = width as usize * height as usize;
+    let pixel: fn([u8; 4]) -> [u8; 3] = match layout {
+        // `to_rgb8` also makes the error text of short data.
+        _ if samples.len() < n * layout.channels() => {
+            return to_rgb8(&samples, layout, width, height);
+        }
+        Layout::Gray | Layout::GrayAlpha => return to_rgb8(&samples, layout, width, height),
+        Layout::Rgb => {
+            samples.truncate(n * 3);
+            samples.shrink_to_fit();
+            return Ok(Rgb8 {
+                width,
+                height,
+                data: samples,
+            });
+        }
+        Layout::Rgba => |[r, g, b, _]| [r, g, b],
+        Layout::Cmyk => cmyk_to_rgb,
+    };
+    // A pixel is written at or before the place it was read from, so none is overwritten unread.
+    let cells = Cell::from_mut(samples.as_mut_slice()).as_slice_of_cells();
+    let (from, to) = (cells.as_chunks::<4>().0, cells.as_chunks::<3>().0);
+    for (from, to) in from.iter().take(n).zip(to) {
+        let rgb = pixel(from.each_ref().map(Cell::get));
+        for (cell, value) in to.iter().zip(rgb) {
+            cell.set(value);
+        }
+    }
+    samples.truncate(n * 3);
+    samples.shrink_to_fit();
+    Ok(Rgb8 {
+        width,
+        height,
+        data: samples,
     })
 }
 
