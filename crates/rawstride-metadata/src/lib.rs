@@ -44,6 +44,7 @@ mod recycle_folder;
 pub mod relocate;
 pub mod safe_write;
 pub mod sidecar_build;
+pub mod sidecar_changes;
 pub mod template;
 pub mod template_file;
 #[cfg(test)]

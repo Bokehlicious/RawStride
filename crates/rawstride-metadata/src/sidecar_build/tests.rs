@@ -425,7 +425,7 @@ fn check_value(build: &SidecarBuild, value: &Value, written: Written) {
 }
 
 /// The usual prefix, or the address when it has none here.
-pub(super) fn name_of(build: &SidecarBuild, name: Name) -> String {
+pub(crate) fn name_of(build: &SidecarBuild, name: Name) -> String {
     let address = build.address(name);
     let prefix = match address {
         "http://example.com/ns/1.0/" => "e",
@@ -1589,7 +1589,7 @@ fn every_refusal_says_why() {
 
 /// Starts ExifTool and checks that it answers. Panics (fails the test) if it is unavailable
 /// (docs/TESTING.md §4.5).
-pub(super) fn exiftool() -> ExifTool {
+pub(crate) fn exiftool() -> ExifTool {
     let (started, source) = match std::env::var("PW_EXIFTOOL_PL") {
         Ok(pl) => (
             ExifTool::start_with("perl", &[&pl]),
@@ -1610,10 +1610,10 @@ pub(super) fn exiftool() -> ExifTool {
     }
 }
 
-pub(super) struct Folder(pub(super) std::path::PathBuf);
+pub(crate) struct Folder(pub(crate) std::path::PathBuf);
 
 impl Folder {
-    pub(super) fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let folder = std::env::temp_dir().join(format!(
             "rawstride-metadata-sidecar-build-{name}-{}",
             std::process::id()
@@ -1767,7 +1767,7 @@ pub(super) fn made_comparable(id: &str, json: &Json) -> Json {
     }
 }
 
-pub(super) fn read_with_exiftool(
+pub(crate) fn read_with_exiftool(
     tool: &mut ExifTool,
     file: &std::path::Path,
 ) -> Result<Map<String, Json>, String> {

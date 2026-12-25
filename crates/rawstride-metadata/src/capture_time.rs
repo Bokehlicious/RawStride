@@ -21,7 +21,9 @@ use crate::read::{MetadataRead, exif_text, preferred_exif_time};
 use crate::reconcile::{FileKind, Notice};
 use crate::safe_write::{ImageCheck, WriteReport};
 use crate::value::{Origin, Value};
-use crate::write_plan::{self, WriteNotice, WritePlan};
+use crate::write_plan::{
+    self, CaptureTimeProperty, WriteNotice, WritePlan, WriteSettings, XmpWrite,
+};
 use crate::{ExifTool, supports_rating};
 
 const DATE_CREATED: &str = "photoshop:DateCreated";
@@ -119,17 +121,13 @@ impl ExifTool {
                     ));
                 }
             };
-        let mut plan = if let Some(date) = date_to_set {
-            read.reconciled
-                .metadata
-                .set(DATE_CREATED, Value::Date(date))
-                .map_err(EditError::Value)?;
-            write_plan::plan(&read.reconciled.metadata, &read.state, options.settings)
-                .map_err(EditError::Plan)?
-        } else {
-            WritePlan::default()
-        };
-        plan.args.extend(edits.iter().map(exiftool_arg));
+        let plan = capture_plan(
+            objects.kind,
+            &edits,
+            date_to_set,
+            &mut read,
+            options.settings,
+        )?;
         match self
             .write_safely(image, &plan, checks, journal)
             .map_err(EditError::Write)?
@@ -261,14 +259,48 @@ fn xmp_date(object: Option<&Map<String, Json>>, tag: &str) -> XmpDate {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct FieldEdit {
-    group: &'static str,
-    tag: &'static str,
-    value: String,
+enum FieldEdit {
+    /// An Exif tag, by its ExifTool group and name. Never for a manufacturer RAW.
+    Exif {
+        group: &'static str,
+        tag: &'static str,
+        value: String,
+    },
+    Xmp(CaptureTimeProperty, IptcDate),
 }
 
-fn exiftool_arg(edit: &FieldEdit) -> String {
-    format!("-{}:{}={}", edit.group, edit.tag, edit.value)
+impl FieldEdit {
+    fn write(&self, plan: &mut WritePlan) {
+        match self {
+            Self::Exif { group, tag, value } => plan.args.push(format!("-{group}:{tag}={value}")),
+            Self::Xmp(property, date) => plan.write_xmp(&XmpWrite::CaptureTime(*property, date)),
+        }
+    }
+}
+
+/// The plan of a correction for a file of this kind: Date Created, when it follows, through the
+/// ordinary plan, and then the other dates.
+fn capture_plan(
+    kind: FileKind,
+    edits: &[FieldEdit],
+    date_created: Option<IptcDate>,
+    read: &mut MetadataRead,
+    settings: WriteSettings,
+) -> Result<WritePlan, EditError> {
+    let mut plan = if let Some(date) = date_created {
+        read.reconciled
+            .metadata
+            .set(DATE_CREATED, Value::Date(date))
+            .map_err(EditError::Value)?;
+        write_plan::plan(&read.reconciled.metadata, &read.state, settings)
+            .map_err(EditError::Plan)?
+    } else {
+        WritePlan::new(kind == FileKind::Raw)
+    };
+    for edit in edits {
+        edit.write(&mut plan);
+    }
+    Ok(plan)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -367,8 +399,7 @@ fn decide(
         }
         set_xmp_date(
             &mut edits,
-            "XMP-exif",
-            "DateTimeOriginal",
+            CaptureTimeProperty::Original,
             xmp_original,
             corrected,
         );
@@ -408,7 +439,7 @@ fn can_write_offset(fields: &CaptureFields) -> bool {
 }
 
 fn push_edit(edits: &mut Vec<FieldEdit>, group: &'static str, tag: &'static str, value: String) {
-    edits.push(FieldEdit { group, tag, value });
+    edits.push(FieldEdit::Exif { group, tag, value });
 }
 
 fn set_exif_date(
@@ -425,8 +456,7 @@ fn set_exif_date(
 
 fn set_xmp_date(
     edits: &mut Vec<FieldEdit>,
-    group: &'static str,
-    tag: &'static str,
+    property: CaptureTimeProperty,
     existing: Option<IptcDate>,
     new: IptcDate,
 ) {
@@ -440,7 +470,7 @@ fn set_xmp_date(
         existing == new
     });
     if !same {
-        push_edit(edits, group, tag, new.to_xmp());
+        edits.push(FieldEdit::Xmp(property, new));
     }
 }
 
@@ -502,16 +532,16 @@ fn write_digitized(
             push_edit(edits, "ExifIFD", "OffsetTimeDigitized", text.clone());
         }
     }
-    for (group, tag, field) in [
-        ("XMP-exif", "DateTimeDigitized", &fields.xmp_digitized),
-        ("XMP-xmp", "CreateDate", &fields.xmp_create),
+    for (property, field) in [
+        (CaptureTimeProperty::Digitized, &fields.xmp_digitized),
+        (CaptureTimeProperty::Created, &fields.xmp_create),
     ] {
         if let Some(date) = field.read()
             && full_local(&date).as_deref().is_some_and(follows)
         {
             let given = date_zone(&date).and(zone.map(|(zone, _)| *zone));
             let corrected = with_local(local, Some(&date), given);
-            set_xmp_date(edits, group, tag, Some(date), corrected);
+            set_xmp_date(edits, property, Some(date), corrected);
         }
     }
 }
@@ -539,14 +569,130 @@ fn move_date_created(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::iim::CodedCharset;
     use crate::reconcile::{IimDigest, Reconciled};
+    use crate::sidecar_build::NewValue;
+    use crate::sidecar_changes::SidecarChanges;
     use crate::value::Metadata;
 
     const OLD: &str = "2026:10:27 23:28:37";
     const NEW: &str = "2026:10:28 00:28:37";
+
+    /// The argument that the edit gives.
+    fn exiftool_arg(edit: &FieldEdit) -> String {
+        let mut plan = WritePlan::default();
+        edit.write(&mut plan);
+        assert_eq!(plan.args.len(), 1);
+        plan.args.remove(0)
+    }
+
+    /// The plan of an hour's correction with a new zone, for dates in primary XMP.
+    fn hour_plan(kind: FileKind, fields: &CaptureFields, zone_minutes: Option<i16>) -> WritePlan {
+        let CaptureDecision::Write {
+            edits, date_to_set, ..
+        } = decision(fields, 3600, zone_minutes)
+        else {
+            panic!("no write");
+        };
+        let mut read = read(kind, Some(Origin::XmpSidecar), Vec::new());
+        capture_plan(
+            kind,
+            &edits,
+            date_to_set,
+            &mut read,
+            WriteSettings::default(),
+        )
+        .unwrap()
+    }
+
+    /// Every date of the capture time, each with another fraction and zone.
+    fn all_dates(raw: bool) -> CaptureFields {
+        CaptureFields {
+            raw,
+            exif_original: Some(OLD.into()),
+            xmp_original: xmp("2026:10:27 23:28:37.043+01:00"),
+            xmp_digitized: xmp("2026:10:27 23:28:37.77-05:30"),
+            xmp_create: xmp("2026:10:27 23:28:37Z"),
+            date_created: Some(IptcDate::parse_xmp("2026-10-27T23:28:37.5+01:00").unwrap()),
+            ..Default::default()
+        }
+    }
+
+    /// Corrections of a RAW file's capture time, with and without a Date Created that follows.
+    pub(crate) fn raw_plans() -> [(&'static str, WritePlan); 3] {
+        let without_xmp = CaptureFields {
+            raw: true,
+            subsec_original: Some("05".into()),
+            ..original()
+        };
+        [
+            (
+                "capture time",
+                hour_plan(FileKind::Raw, &all_dates(true), None),
+            ),
+            (
+                "capture time and zone",
+                hour_plan(FileKind::Raw, &all_dates(true), Some(120)),
+            ),
+            (
+                "capture time without XMP",
+                hour_plan(FileKind::Raw, &without_xmp, None),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_correction_is_given_only_for_a_sidecar() {
+        let given = |plan: &WritePlan| match &plan.sidecar {
+            SidecarChanges::Given(changes) => changes
+                .iter()
+                .map(|change| match &change.value {
+                    Some(NewValue::Text(text)) => (change.property, text.clone()),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        let expected = |dates: &[(&'static str, &str)]| {
+            dates
+                .iter()
+                .map(|(property, text)| (*property, (*text).to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let [(_, moved), (_, zone), (_, without_xmp)] = raw_plans();
+        assert_eq!(
+            given(&moved),
+            expected(&[
+                ("photoshop:DateCreated", "2026-10-28T00:28:37.5+01:00"),
+                ("exif:DateTimeOriginal", "2026-10-28T00:28:37.043+01:00"),
+                ("exif:DateTimeDigitized", "2026-10-28T00:28:37.77-05:30"),
+                ("xmp:CreateDate", "2026-10-28T00:28:37Z"),
+            ])
+        );
+        assert_eq!(
+            given(&zone),
+            expected(&[
+                ("photoshop:DateCreated", "2026-10-28T00:28:37.5+02:00"),
+                ("exif:DateTimeOriginal", "2026-10-28T00:28:37.043+02:00"),
+                ("exif:DateTimeDigitized", "2026-10-28T00:28:37.77+02:00"),
+                ("xmp:CreateDate", "2026-10-28T00:28:37+02:00"),
+            ])
+        );
+        assert_eq!(
+            given(&without_xmp),
+            expected(&[("exif:DateTimeOriginal", "2026-10-28T00:28:37.05")])
+        );
+        // A JPEG, with and without the ordinary plan for Date Created.
+        let mut fields = all_dates(false);
+        for _ in 0..2 {
+            let plan = hour_plan(FileKind::Jpeg, &fields, None);
+            assert!(!plan.args.is_empty());
+            assert_eq!(plan.sidecar, SidecarChanges::NotForSidecar);
+            fields.date_created = None;
+        }
+    }
 
     fn original() -> CaptureFields {
         CaptureFields {
