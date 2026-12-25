@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T703](T703-large-batches.md) | Rating, turning and moving thousands of images without a stall | Open |
+| [T703](T703-large-batches.md) | Rating, turning and moving thousands of images without a stall | Ready for review |
 
 ## Writing a task (owner and reviewer)
 
