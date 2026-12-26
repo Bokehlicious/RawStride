@@ -156,16 +156,20 @@ use crate::value::{
     same_position,
 };
 use crate::variables::{self, VariableError, VariableValues};
-use crate::write_plan::{self, PlanError, WriteNotice, WriteSettings};
+use crate::write_plan::{self, PlanError, WriteNotice, WriteSettings, XMP_ORIENTATION, XmpWrite};
 use crate::{Error, ExifTool, Rating, supports_rating, supports_sidecar};
 
 /// The Rating property (§8).
 const RATING: &str = "xmp:Rating";
 /// The colour label (not IPTC; kept for Adobe and Photo Mechanic, §3).
 const LABEL: &str = "xmp:Label";
-/// The Exif orientation in IFD0 and in XMP, as ExifTool names them with `-G1` (ADR 0024 §2.2).
+/// The Exif orientation in IFD0, as ExifTool names it with `-G1` (ADR 0024 §2.2). In XMP it is
+/// [`XMP_ORIENTATION`].
 const IFD0_ORIENTATION: &str = "IFD0:Orientation";
-const XMP_ORIENTATION: &str = "XMP-tiff:Orientation";
+/// The largest coordinates in degrees and the largest altitude in metres that an edit accepts.
+pub(crate) const MAX_LATITUDE: f64 = 90.0;
+pub(crate) const MAX_LONGITUDE: f64 = 180.0;
+pub(crate) const MAX_ALTITUDE: f64 = 100_000.0;
 /// The line `ExifTool::execute` puts between standard output and standard error.
 const STDERR_MARKER: &str = "--- stderr ---\n";
 
@@ -610,10 +614,10 @@ fn apply_position(
         return Ok(());
     };
 
-    validate_position_number(&edit.latitude, "Latitude", 90.0)?;
-    validate_position_number(&edit.longitude, "Longitude", 180.0)?;
+    validate_position_number(&edit.latitude, "Latitude", MAX_LATITUDE)?;
+    validate_position_number(&edit.longitude, "Longitude", MAX_LONGITUDE)?;
     if let Some(altitude) = &edit.altitude {
-        validate_position_number(altitude, "Altitude", 100_000.0)?;
+        validate_position_number(altitude, "Altitude", MAX_ALTITUDE)?;
     }
     let position = Position {
         latitude: edit.latitude.clone(),
@@ -658,15 +662,19 @@ fn apply_position(
 }
 
 fn validate_position_number(text: &str, name: &str, max: f64) -> Result<(), EditError> {
-    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
-    if digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-        && text.parse::<f64>().is_ok_and(|value| value.abs() <= max)
-    {
+    if is_position_number(text, max) {
         return Ok(());
     }
     Err(EditError::Unsupported(format!(
         "{name} must be a plain decimal number within its valid range."
     )))
+}
+
+/// Whether it is a plain decimal number, with or without a sign, no further from 0 than `max`.
+pub(crate) fn is_position_number(text: &str, max: f64) -> bool {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && text.parse::<f64>().is_ok_and(|value| value.abs() <= max)
 }
 
 fn position_fields(position: &Position) -> StructValue {
@@ -946,23 +954,7 @@ impl ExifTool {
             Some(file) => self.read_orientations(&file).map_err(EditError::Read)?,
             None => CurrentOrientations::default(),
         };
-        let mut args = Vec::new();
-        if !raw && current.ifd0 != Some(orientation) {
-            args.push(format!("-{IFD0_ORIENTATION}#={orientation}"));
-        }
-        let write_xmp = if raw {
-            current.xmp != Some(orientation)
-        } else {
-            current.xmp.is_some_and(|xmp| xmp != orientation)
-        };
-        if write_xmp {
-            args.push(format!("-{XMP_ORIENTATION}#={orientation}"));
-        }
-        let plan = write_plan::WritePlan {
-            options: Vec::new(),
-            args,
-            notices: Vec::new(),
-        };
+        let plan = orientation_plan(raw, &current, orientation);
         self.write_safely(image, &plan, checks, journal)
             .map_err(EditError::Write)
     }
@@ -988,6 +980,29 @@ impl ExifTool {
 struct CurrentOrientations {
     ifd0: Option<u16>,
     xmp: Option<u16>,
+}
+
+/// The plan of an orientation write (see the module comment); `raw` when it goes to a manufacturer
+/// RAW's sidecar.
+fn orientation_plan(
+    raw: bool,
+    current: &CurrentOrientations,
+    orientation: u16,
+) -> write_plan::WritePlan {
+    let mut plan = write_plan::WritePlan::new(raw);
+    if !raw && current.ifd0 != Some(orientation) {
+        plan.args
+            .push(format!("-{IFD0_ORIENTATION}#={orientation}"));
+    }
+    let write_xmp = if raw {
+        current.xmp != Some(orientation)
+    } else {
+        current.xmp.is_some_and(|xmp| xmp != orientation)
+    };
+    if write_xmp {
+        plan.write_xmp(&XmpWrite::Orientation(orientation));
+    }
+    plan
 }
 
 /// Parses ExifTool's JSON answer of [`ExifTool::read_orientations`] for `file`. No output is
@@ -1271,9 +1286,44 @@ fn is_zero(value: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ImageZone;
+    use crate::sidecar_build::NewValue;
+    use crate::sidecar_changes::{SidecarChange, SidecarChanges};
+
+    /// The plan that turns a RAW file without an orientation in its sidecar.
+    pub(crate) fn raw_orientation_plan(orientation: u16) -> write_plan::WritePlan {
+        orientation_plan(true, &CurrentOrientations::default(), orientation)
+    }
+
+    #[test]
+    fn an_orientation_is_given_only_for_a_sidecar() {
+        let plan = raw_orientation_plan(6);
+        assert_eq!(plan.args, ["-XMP-tiff:Orientation#=6"]);
+        assert_eq!(
+            plan.sidecar,
+            SidecarChanges::Given(vec![SidecarChange {
+                property: "tiff:Orientation",
+                value: Some(NewValue::Text("6".to_string())),
+            }])
+        );
+        // The sidecar already has it.
+        let current = CurrentOrientations {
+            ifd0: Some(3),
+            xmp: Some(6),
+        };
+        let plan = orientation_plan(true, &current, 6);
+        assert_eq!(plan.args, [""; 0]);
+        assert_eq!(plan.sidecar, SidecarChanges::Given(Vec::new()));
+        // A JPEG, TIFF or DNG, whose XMP has another one.
+        let plan = orientation_plan(false, &current, 8);
+        assert_eq!(
+            plan.args,
+            ["-IFD0:Orientation#=8", "-XMP-tiff:Orientation#=8"]
+        );
+        assert_eq!(plan.sidecar, SidecarChanges::NotForSidecar);
+    }
 
     fn number(text: &str) -> Value {
         Value::Number(text.to_string())

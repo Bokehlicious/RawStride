@@ -27,7 +27,7 @@ mod second_look;
 #[cfg(test)]
 mod second_look_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod values;
 #[cfg(test)]
 mod values_tests;

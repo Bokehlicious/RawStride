@@ -858,3 +858,14 @@ Items a user cannot notice. Read when a task in the area is written.
   change. It passed in the two runs before. The cause is not known: 72 runs on Linux under load
   passed, and 45 with the file's read, the tracks' preparation and the frames delayed. Since then the
   message says which texts were painted, and where.
+- `the_summary_waits_for_every_other_dialog_and_both_can_be_closed` (`main.rs`, T688) failed once
+  on the owner's PC (2026-12-26): "the delete of a folder". Read in the code, not reproduced: the
+  test opens the delete of a folder that does not exist, and a thread looks for it. When its answer
+  comes before the test has looked, the dialog closes by itself and the summary is shown, as it
+  should be. The test relies on the thread being slower (`docs/TESTING.md` §4.8); the program is not
+  at fault. Corrected the next time that test is changed.
+- `all_of_the_track_and_its_pins_are_beside_the_maps_buttons` (`main.rs`, `match_gpx_track`) failed
+  once on the owner's PC (2026-12-26): "2, 100 images", no pins instead of 100. Not reproduced; the
+  likely cause, read in the code: the test waits until the tracks are calculated
+  (`wait_for_tracks`), which says nothing about the thread that looks in the images' folders
+  (`FolderLook`). Corrected together with the one above.

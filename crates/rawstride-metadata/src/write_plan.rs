@@ -33,18 +33,23 @@
 //! - **Line breaks** (`-stay_open` takes one argument per line): when a value holds one, the plan
 //!   asks for ExifTool's `-ec` option and writes a line feed as `\n`, a carriage return as `\r` and
 //!   `\` as `\\` in every argument.
+//! - **The sidecar's changes** ([`WritePlan::sidecar`], ADR 0032 H2): for a manufacturer RAW the
+//!   plan also holds what its XMP arguments write as values, not escaped. Every XMP argument is
+//!   made by `WritePlan::write_xmp`, which adds the value of the same change.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
+use crate::date::IptcDate;
 use crate::iim::{self, CodedCharset};
 use crate::iim_read::iim_format;
 use crate::properties::{self, PropertyDef, ValueKind};
 use crate::reconcile::{self, FileKind, IimDigest};
+use crate::sidecar_changes::SidecarChanges;
 use crate::value::{ConflictRule, LangAlt, Metadata, Origin, PositionChange, StructValue, Value};
 
 /// The language of the Lang Alt entry ExifTool names without a language suffix.
-const X_DEFAULT: &str = "x-default";
+pub(crate) const X_DEFAULT: &str = "x-default";
 /// Description: synced with Exif ImageDescription.
 const DESCRIPTION: &str = "dc:description";
 /// Copyright Notice: synced with Exif Copyright.
@@ -61,6 +66,8 @@ const RATING: &str = "xmp:Rating";
 const HIERARCHICAL_SUBJECT: &str = "XMP-lr:HierarchicalSubject";
 /// `xmp:RatingPercent` by its ExifTool name; not in the property table (§6.3, Q16).
 const XMP_RATING_PERCENT: &str = "XMP-xmp:RatingPercent";
+/// `tiff:Orientation` by its ExifTool name; not in the property table (ADR 0024 §2.2).
+pub(crate) const XMP_ORIENTATION: &str = "XMP-tiff:Orientation";
 /// Exif Rating (0x4746).
 const EXIF_RATING: &str = "IFD0:Rating";
 /// Exif RatingPercent (0x4749).
@@ -135,6 +142,110 @@ pub struct WritePlan {
     /// ExifTool tag arguments (`-TAG=value`), in the order they are given.
     pub args: Vec<String>,
     pub notices: Vec<WriteNotice>,
+    /// What the arguments change in a sidecar, as values.
+    pub sidecar: SidecarChanges,
+}
+
+/// One thing that a plan writes in XMP. ExifTool's arguments and the sidecar's values are both made
+/// from it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum XmpWrite<'a> {
+    /// A property of the table with its ExifTool name; `None` removes it.
+    Property {
+        def: &'static PropertyDef,
+        et_xmp: &'static str,
+        value: Option<&'a Value>,
+    },
+    /// The flat `lr:hierarchicalSubject`, which gets the keywords.
+    HierarchicalSubject(Option<&'a Value>),
+    /// `xmp:RatingPercent`.
+    RatingPercent(Option<u8>),
+    /// The four `exif:GPS…`.
+    Position(&'a PositionChange),
+    /// `tiff:Orientation`.
+    Orientation(u16),
+    CaptureTime(CaptureTimeProperty, &'a IptcDate),
+}
+
+/// The XMP dates that follow a corrected capture time. They are not in the property table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureTimeProperty {
+    Original,
+    Digitized,
+    Created,
+}
+
+impl CaptureTimeProperty {
+    /// Its name as the property table would write it.
+    pub(crate) fn property(self) -> &'static str {
+        match self {
+            Self::Original => "exif:DateTimeOriginal",
+            Self::Digitized => "exif:DateTimeDigitized",
+            Self::Created => "xmp:CreateDate",
+        }
+    }
+
+    /// Its ExifTool name.
+    fn et_xmp(self) -> &'static str {
+        match self {
+            Self::Original => "XMP-exif:DateTimeOriginal",
+            Self::Digitized => "XMP-exif:DateTimeDigitized",
+            Self::Created => "XMP-xmp:CreateDate",
+        }
+    }
+}
+
+impl WritePlan {
+    /// A plan without changes, for a file whose metadata is in a sidecar or not.
+    pub(crate) fn new(in_sidecar: bool) -> Self {
+        Self {
+            sidecar: SidecarChanges::new(in_sidecar),
+            ..Self::default()
+        }
+    }
+
+    /// Adds ExifTool's arguments for the write and, for a sidecar, its values. Every XMP argument
+    /// is made here.
+    pub(crate) fn write_xmp(&mut self, write: &XmpWrite<'_>) {
+        self.sidecar.add(write);
+        let args = &mut self.args;
+        match *write {
+            XmpWrite::Property { def, et_xmp, value } => {
+                property_args(et_xmp, def.kind, value, args);
+            }
+            XmpWrite::HierarchicalSubject(value) => {
+                property_args(HIERARCHICAL_SUBJECT, ValueKind::Text, value, args);
+            }
+            XmpWrite::RatingPercent(percent) => {
+                let percent = percent.map_or_else(String::new, |percent| percent.to_string());
+                args.push(format!("-{XMP_RATING_PERCENT}={percent}"));
+            }
+            XmpWrite::Position(change) => position_args(change, args),
+            XmpWrite::Orientation(orientation) => {
+                args.push(format!("-{XMP_ORIENTATION}#={orientation}"));
+            }
+            XmpWrite::CaptureTime(time, date) => {
+                args.push(format!("-{}={}", time.et_xmp(), date.to_xmp()));
+            }
+        }
+    }
+
+    /// Writes a property of the table, or removes it, and the hierarchical keywords with the
+    /// keywords when `flat_hierarchy`.
+    fn write_property(
+        &mut self,
+        def: &'static PropertyDef,
+        value: Option<&Value>,
+        flat_hierarchy: bool,
+    ) {
+        let Some(et_xmp) = def.et_xmp else {
+            return;
+        };
+        self.write_xmp(&XmpWrite::Property { def, et_xmp, value });
+        if flat_hierarchy && def.xmp_id == KEYWORDS {
+            self.write_xmp(&XmpWrite::HierarchicalSubject(value));
+        }
+    }
 }
 
 /// Something the user is told about a write.
@@ -199,7 +310,7 @@ pub fn plan(
     {
         return Err(PlanError::NotEditable(def.xmp_id.to_string()));
     }
-    let mut out = WritePlan::default();
+    let mut out = WritePlan::new(state.kind == FileKind::Raw);
     let position_change = metadata.position_change();
     if changes.is_empty() && position_change.is_none() {
         return Ok(out);
@@ -224,30 +335,13 @@ pub fn plan(
 
     // XMP (§8).
     let flat_hierarchy = state.xmp_present.flat_hierarchical_subject;
-    let mut writes_xmp_value = if let Some(change) = position_change {
-        position_args(change, &mut out.args)
-    } else {
-        false
-    };
+    let mut writes_xmp_value = matches!(position_change, Some(PositionChange::Set(_)));
+    if let Some(change) = position_change {
+        out.write_xmp(&XmpWrite::Position(change));
+    }
     for (def, value) in &changes {
-        let Some(et_xmp) = def.et_xmp else {
-            continue;
-        };
-        match value {
-            Some(value) => {
-                writes_xmp_value = true;
-                xmp_args(et_xmp, def.kind, value, &mut out.args);
-                if flat_hierarchy && def.xmp_id == KEYWORDS {
-                    xmp_args(HIERARCHICAL_SUBJECT, def.kind, value, &mut out.args);
-                }
-            }
-            None => {
-                out.args.push(format!("-{et_xmp}="));
-                if flat_hierarchy && def.xmp_id == KEYWORDS {
-                    out.args.push(format!("-{HIERARCHICAL_SUBJECT}="));
-                }
-            }
-        }
+        writes_xmp_value |= def.et_xmp.is_some() && value.is_some();
+        out.write_property(def, *value, flat_hierarchy);
     }
 
     // The rating's percentages and Exif Rating (§6.3 Q16): only those that exist are written.
@@ -258,8 +352,7 @@ pub fn plan(
     if let Some(rating) = rating
         && state.xmp_present.rating_percent
     {
-        let percent = rating.map_or_else(String::new, |(_, percent)| percent.to_string());
-        out.args.push(format!("-{XMP_RATING_PERCENT}={percent}"));
+        out.write_xmp(&XmpWrite::RatingPercent(rating.map(|(_, percent)| percent)));
     }
 
     // Bring both forms in line (§5.1, §12): the unchanged properties whose XMP and IIM differ.
@@ -269,13 +362,8 @@ pub fn plan(
         InLine::default()
     };
     for (def, value) in &in_line.to_xmp {
-        if let Some(et_xmp) = def.et_xmp {
-            writes_xmp_value = true;
-            xmp_args(et_xmp, def.kind, value, &mut out.args);
-            if flat_hierarchy && def.xmp_id == KEYWORDS {
-                xmp_args(HIERARCHICAL_SUBJECT, def.kind, value, &mut out.args);
-            }
-        }
+        writes_xmp_value |= def.et_xmp.is_some();
+        out.write_property(def, Some(value), flat_hierarchy);
     }
 
     if state.kind != FileKind::Raw {
@@ -367,8 +455,8 @@ pub fn plan(
     Ok(out)
 }
 
-/// Writes the position's four XMP tags. Returns true when a value is written.
-fn position_args(change: &PositionChange, args: &mut Vec<String>) -> bool {
+/// Writes the position's four XMP tags.
+fn position_args(change: &PositionChange, args: &mut Vec<String>) {
     let (latitude, longitude, altitude) = match change {
         PositionChange::Set(position) => (
             position.latitude.as_str(),
@@ -387,7 +475,14 @@ fn position_args(change: &PositionChange, args: &mut Vec<String>) -> bool {
         args.push("-XMP-exif:GPSAltitude=".to_string());
         args.push("-XMP-exif:GPSAltitudeRef=".to_string());
     }
-    matches!(change, PositionChange::Set(_))
+}
+
+/// The XMP arguments for a property's new value, or for removing it.
+fn property_args(et_xmp: &str, kind: ValueKind, value: Option<&Value>, args: &mut Vec<String>) {
+    match value {
+        Some(value) => xmp_args(et_xmp, kind, value, args),
+        None => args.push(format!("-{et_xmp}=")),
+    }
 }
 
 /// The XMP arguments for a new value of a property.
@@ -442,7 +537,7 @@ fn xmp_args(et_xmp: &str, kind: ValueKind, value: &Value, args: &mut Vec<String>
 
 /// The entry of a Lang Alt that is written: `x-default` as `(None, text)`, or without one the
 /// shown entry with its language.
-fn default_entry(lang_alt: &LangAlt) -> Option<(Option<&str>, &str)> {
+pub(crate) fn default_entry(lang_alt: &LangAlt) -> Option<(Option<&str>, &str)> {
     lang_alt.display().map(|(text, language)| (language, text))
 }
 

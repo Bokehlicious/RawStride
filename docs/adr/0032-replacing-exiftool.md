@@ -246,7 +246,7 @@ behaviour stays as it is, and the golden files are what shows it.
 
 ### 5.2 H2's questions
 
-Decided by the owner, 2026-12-23, every row as proposed; Q-E31 and Q-E32 were raised by the chain review.
+Decided by the owner, 2026-12-23, every row as proposed; Q-E31 and Q-E32 were raised by the chain review. Q-E33 was added 2026-12-25.
 
 | # | Question | Decision |
 |---|---|---|
@@ -260,6 +260,7 @@ Decided by the owner, 2026-12-23, every row as proposed; Q-E31 and Q-E32 were ra
 | Q-E30 | **When users get it** | In the first release after the owner's hand check of H2, with ExifTool's check of every sidecar. ExifTool's removal is decided at H9, as before |
 | Q-E31 | **Details another program saved in a place or a person, which RawStride does not know.** Today they are lost when that place or person is written, for example Location Created when a position is set (read in the code, 2026-12-23; not tried) | RawStride's own writer keeps them. Embedded metadata, and a sidecar ExifTool writes instead (Q-E24), stay as today until H6 and H7; that goes to `known-limits.md` |
 | Q-E32 | **The moment that remains in Q-E25,** between the comparison and the replace | The backup, which is the file really replaced, is compared before it is deleted. If another program had changed it, it is kept beside the sidecar and the user is told its name |
+| Q-E33 | **A detail another program saved in a place, a person or an artwork, when the user changes that entry** (with Q-E31; raised by T706) | **Open.** The answer of 2026-12-25 (the detail goes when a text that was there is changed) was taken back the same day. The owner: information that is in the metadata must not risk being lost, and nothing about Umeå may be left in a hidden field when the place becomes Lund. The owner wants to understand the question better before deciding. Until then ExifTool writes structures, as today |
 
 ## 6. Risks and what is not decided
 
