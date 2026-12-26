@@ -143,10 +143,7 @@ walkthrough describes says so in its own line. The hand check follows the walkth
    the tests that show it and the files it touches; about one page (4 kB) without its log. It
    names no function, type or signature beyond what point 4 asks for, and the reviewer reads each
    name it gives in the code when writing it. The design is the task agent's.
-7. **Codex tasks**: the owner may give a task to Codex. Its Rules forbid `git commit`, `add`,
-   `stash`, `reset`, `checkout` and new branches (`README.md`, rule 8) and touching
-   `docs/test-inventory.md`.
-8. Then the cold read (§7).
+7. Then the cold read (§7).
 
 ```markdown
 # T195. <Title> — Open
@@ -199,29 +196,22 @@ Fields that do not apply are left out.
 4. **Before any task of a chain is set Open,** its log has its cold read note and the chain's list
    its chain review note; if not, do them first.
 5. **At the same time:** two tasks may run together only if they change different functions; each
-   is reviewed and committed on its own. A **Codex task** runs alone: not while the
-   reviewer or another agent edits files, and not before the previous task is committed. Codex works
-   in `C:\Development\PhotoWorkflow-GUI` on `feature/gui-workspace`, never in a worktree of its own.
+   is reviewed and committed on its own.
 
 ## 8. Reviewing a Run
 1. The reviewer runs the checks of §5 and reviews the diff against the task's file, `README.md` and
    `AGENTS.md`. A new or changed test that follows threads is read against `docs/TESTING.md` §4.8
    (a sleep, a time limit or another thread's order taken as given is sent back).
-2. **Codex's sandbox**: there ExifTool does not start and `cargo audit` cannot take its
-   lock, so Codex runs `check.ps1` outside it with `LC_ALL`, `LC_CTYPE` and `LANG` set to `C` for
-   the process, and says so in its log row.
+2. **The interface's own style**: a run that draws something new
+   is compared with the part its **Looks like** line names (selection, hover, click area, icons,
+   row height, colours, spacing), in the drawing code and, where it shows, in a test's shapes. An
+   egui default widget where RawStride has its own is sent back.
 3. **An extra code review** for a task that changes the C++ shim, the safe write (`pw-metadata`),
    more than one crate or more than about eight files: an independent review of the diff
    (`/code-review` or a fresh agent, §4) before the owner is asked to approve; its findings and what
    was done with them go in the log's review row.
 4. **Files outside the task's list:** the task was too big or its list guessed; note it in the log
    and split the next one.
-5. **A Codex task** leaves `docs/test-inventory.md` as it is; the reviewer updates the crate's row and
-   the total from `test-output.txt` and notes it in the Done row, without remarking on it.
-6. **The interface's own style**: a run that draws something new
-   is compared with the part its **Looks like** line names (selection, hover, click area, icons,
-   row height, colours, spacing), in the drawing code and, where it shows, in a test's shapes. An
-   egui default widget where RawStride has its own is sent back.
 
 ## 9. Done
 When the review approves the task and the checks of its "Done when" are all OK, the reviewer sets it
