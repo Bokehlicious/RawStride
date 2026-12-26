@@ -858,14 +858,8 @@ Items a user cannot notice. Read when a task in the area is written.
   change. It passed in the two runs before. The cause is not known: 72 runs on Linux under load
   passed, and 45 with the file's read, the tracks' preparation and the frames delayed. Since then the
   message says which texts were painted, and where.
-- `the_summary_waits_for_every_other_dialog_and_both_can_be_closed` (`main.rs`, T688) failed once
-  on the owner's PC (2026-12-26): "the delete of a folder". Read in the code, not reproduced: the
-  test opens the delete of a folder that does not exist, and a thread looks for it. When its answer
-  comes before the test has looked, the dialog closes by itself and the summary is shown, as it
-  should be. The test relies on the thread being slower (`docs/TESTING.md` §4.8); the program is not
-  at fault. T707 corrects it.
-- `all_of_the_track_and_its_pins_are_beside_the_maps_buttons` (`main.rs`, `match_gpx_track`) failed
-  once on the owner's PC (2026-12-26): "2, 100 images", no pins instead of 100. Read in the
-  code, not reproduced: the test waits until the line "Calculating…" is not drawn
-  (`wait_for_tracks`), but in a low window that line is scrolled away and never drawn, so the
-  wait can end before the tracks are ready. T707 corrects it.
+  A probable cause, seen 2026-12-26 (T707), not proven: the test's `change_folder` starts a real
+  rename of its folder and lets the program go on with it, so the rename can end, and the window
+  close, before the test has. With the tracks' thread delayed by 500 ms this test and
+  `the_buttons_and_the_reason_are_seen_in_a_low_window` failed in 5 runs of 5, and
+  `the_line_goes_in_the_very_frame_of_the_choice` in 1 of 5; without the delay in none of 24.

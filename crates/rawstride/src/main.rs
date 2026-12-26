@@ -48136,12 +48136,12 @@ mod tests {
 
                     /// Draws only when a frame is asked for, until the window's lines are `lines`.
                     fn wait_for(&self, window: &mut MapWindow, lines: &[&str]) {
-                        self.wait_until(window, &format!("{lines:?}"), |shown| shown == lines);
+                        self.wait_until(window, &format!("{lines:?}"), |_, shown| shown == lines);
                     }
 
                     /// As `wait_for`, until one of the lines holds `text`.
                     fn wait_for_line(&self, window: &mut MapWindow, text: &str) {
-                        self.wait_until(window, text, |shown| {
+                        self.wait_until(window, text, |_, shown| {
                             shown.iter().any(|line| line.contains(text))
                         });
                     }
@@ -48150,12 +48150,12 @@ mod tests {
                         &self,
                         window: &mut MapWindow,
                         what: &str,
-                        done: impl Fn(&[String]) -> bool,
+                        done: impl Fn(&mut MapWindow, &[String]) -> bool,
                     ) {
                         let deadline = Instant::now() + DEADLINE;
                         loop {
                             let shown = texts(window);
-                            if done(&shown) {
+                            if done(window, &shown) {
                                 return;
                             }
                             let left = deadline.saturating_duration_since(Instant::now());
@@ -48831,10 +48831,16 @@ mod tests {
                     wait_for_tracks(window, reads);
                 }
 
+                /// Waits for the window's state and not for its line, which is not drawn when it is
+                /// scrolled away in a low window.
                 fn wait_for_tracks(window: &mut MapWindow, reads: &Reads) {
-                    reads.wait_until(window, "the tracks", |shown| {
-                        !shown.iter().any(|line| line == CALCULATING)
+                    let what = "the tracks, which the window was still calculating";
+                    reads.wait_until(window, what, |window, _| {
+                        let dialog = window.loupe.match_gpx.as_mut().unwrap();
+                        !dialog.window.calculating()
                     });
+                    // Asking can have taken in the answer, which is not drawn yet.
+                    settled(window);
                 }
 
                 /// The lines under the box for the altitude in this frame, and the write button's
@@ -53476,6 +53482,8 @@ mod tests {
                         (
                             "the delete of a folder",
                             step(|w| {
+                                // The count never answers: the refusal would close the window.
+                                w.loupe.folder_looks_held = Some(Vec::new());
                                 let folder = w.dir.join("gone");
                                 w.loupe.folder_delete = Some(crate::FolderDelete::new(folder));
                             }),

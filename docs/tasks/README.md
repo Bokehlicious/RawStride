@@ -91,8 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T707](T707-two-match-gpx-tests-wait.md) | Two tests of Match GPX Track wait for what they need | Open |
-| – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
+| – | None open: H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
 ## Writing a task (owner and reviewer)
 

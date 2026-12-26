@@ -436,6 +436,13 @@ impl MatchGpxWindow {
         let result = self.gpx.result();
         result.to_write().map(|image| image.altitude).collect()
     }
+
+    /// Whether a file is still being read or the tracks prepared, with the answers that have come
+    /// taken in.
+    #[cfg(test)]
+    pub fn calculating(&mut self) -> bool {
+        self.gpx.result().calculating
+    }
 }
 
 /// The map with the tracks and the images. Input `from_dialog` leaves it as it is, and so does the
