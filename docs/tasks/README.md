@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| – | None open: K10a1 and K10a2 await the owner's hand checks. L7 awaits the owner's hand check, with a look at the library and the inspector (T697, T698) and the corrections T699 and T700 | – |
 
 ## Writing a task (owner and reviewer)
 
