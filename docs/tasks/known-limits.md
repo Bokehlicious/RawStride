@@ -863,9 +863,9 @@ Items a user cannot notice. Read when a task in the area is written.
   test opens the delete of a folder that does not exist, and a thread looks for it. When its answer
   comes before the test has looked, the dialog closes by itself and the summary is shown, as it
   should be. The test relies on the thread being slower (`docs/TESTING.md` §4.8); the program is not
-  at fault. Corrected the next time that test is changed.
+  at fault. T707 corrects it.
 - `all_of_the_track_and_its_pins_are_beside_the_maps_buttons` (`main.rs`, `match_gpx_track`) failed
-  once on the owner's PC (2026-12-26): "2, 100 images", no pins instead of 100. Not reproduced; the
-  likely cause, read in the code: the test waits until the tracks are calculated
-  (`wait_for_tracks`), which says nothing about the thread that looks in the images' folders
-  (`FolderLook`). Corrected together with the one above.
+  once on the owner's PC (2026-12-26): "2, 100 images", no pins instead of 100. Read in the
+  code, not reproduced: the test waits until the line "Calculating…" is not drawn
+  (`wait_for_tracks`), but in a low window that line is scrolled away and never drawn, so the
+  wait can end before the tracks are ready. T707 corrects it.
