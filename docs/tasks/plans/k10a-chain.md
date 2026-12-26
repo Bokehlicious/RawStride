@@ -71,6 +71,11 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      and 5.1 s before the exports are taken away. A month's tab opens in 0.15 s, 1.08 s behind the
      slowest number; All Photos 1.4 s and 2.3 s. About 0.13 s per collection is every export link
      being looked up before it is known whether its original is in the collection (T670's log).
+   - **Made faster afterwards (T690, done; asked for by the owner, 2026-12-23):** on a cloud computer the
+     number of every image took 32 % less time and that of a few images 78 % less, with every export in
+     its original's own folder; exports in subfolders gain less. K-Q213's limits are
+     not measured again: `smart_collection_numbers_on_500000` is run on the owner's computer when it is
+     at hand, and K-Q213 is changed only after that.
 3. **The collections and their file** (T671, done; `rawstride`, plain Rust, a module of its own). The user notices
    nothing yet. A list of collections, each with a name, All, Any or None, and its rules; the names'
    rules (K-Q184); the file beside `settings.txt` (K-Q187).
@@ -185,7 +190,9 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
 
 ## Part K10a2
 
-6. **The Folder rule** (`rawstride`: the window, the folder changes). The user notices: Folder among
+Built before K10a1's hand check, on a branch of its own (the owner, 2026-12-25).
+
+6. **The Folder rule** (T704, done; `rawstride`: the window, the folder changes). The user notices: Folder among
    the fields, chosen among the catalog's folders and disks, also those not connected; a rule whose
    folder is gone says so in the window and finds nothing (K-Q207).
    - The folder is kept by its disk's identity, not its drive letter, as a catalog folder's tab.
@@ -211,7 +218,7 @@ result; a limit not met goes to the owner before task 4 is written (K-Q186).
      the catalog opens in the same session, as the catalog does (`deferred_folder_changes`). Renamed by
      another program, or RawStride closed before the catalog opened again: the folder is not found.
    - Chain review: the collection's open tabs are searched as after a user's own search (task 5).
-7. **Saving what a tab shows** (`rawstride`: the menu, the window's opening, the texts). The user
+7. **Saving what a tab shows** (T705, done; `rawstride`: the menu, the window's opening, the texts). The user
    notices: **Save as Smart Collection…** in the Catalog menu and in View ▸ Filter (K-Q212), which opens
    the window filled in with the tab's search, stars, labels and rows, the name empty.
    - Everything a tab can hold has a rule: a search of several words is one text rule, read as the

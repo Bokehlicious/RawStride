@@ -4,6 +4,7 @@
 //! - The text and metadata filter model (`filter`)
 //! - The star and label filter of a tab (`rating_filter`)
 //! - Day arithmetic from 1970-01-01 (`dates`)
+//! - Capture dates that follow the calendar (`moving_date`)
 //!
 //! Planned:
 //! - Common identifiers (asset id, volume id, session id)
@@ -14,6 +15,7 @@
 
 pub mod dates;
 pub mod filter;
+pub mod moving_date;
 pub mod rating_filter;
 pub mod smart_collection;
 

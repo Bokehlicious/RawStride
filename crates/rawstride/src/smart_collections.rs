@@ -4,6 +4,8 @@
 //! data such as groups. IDs and numeric bounds are strings. Rules are tagged arrays
 //! with exact lengths so an extra operand cannot silently lose its meaning.
 
+use crate::catalog_volumes::moved_path;
+use rawstride_catalog::Change;
 use rawstride_core::{
     filter::{Condition, Field, Row},
     normalized_text,
@@ -11,7 +13,7 @@ use rawstride_core::{
     smart_collection::{Match, Rule, RuleSet},
 };
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -66,6 +68,28 @@ impl SmartCollection {
         self.rules.as_ref().ok()
     }
 
+    /// Moves the collection's Folder rules as `followed_place` says; whether one was moved.
+    pub fn follow(&mut self, change: &Change) -> bool {
+        let Ok(set) = &self.rules else {
+            return false;
+        };
+        let mut moved = false;
+        let rules = set
+            .rules()
+            .iter()
+            .map(|rule| {
+                let followed = followed_rule(rule, change);
+                moved |= followed.is_some();
+                followed.unwrap_or_else(|| rule.clone())
+            })
+            .collect();
+        match RuleSet::new(set.mode(), rules) {
+            Ok(rules) if moved => self.rules = Ok(rules),
+            _ => return false,
+        }
+        true
+    }
+
     fn encode(&self) -> Value {
         let set = match &self.rules {
             Ok(set) => set,
@@ -81,6 +105,35 @@ impl SmartCollection {
     }
 }
 
+/// The disk and folder of a Folder rule once the catalog has made `change`; `None` when that does
+/// not move the folder (ADR 0030 K-Q207, K-Q211).
+pub fn followed_place(volume_key: &str, folder: &str, change: &Change) -> Option<(String, String)> {
+    let (key, path) = match change {
+        Change::FollowFolderMove {
+            volume_key: on,
+            from,
+            to,
+        }
+        | Change::MoveFolder {
+            volume_key: on,
+            from,
+            to,
+        } if on == volume_key => (on, moved_path(folder, from, to)?),
+        Change::MoveVolume { from, to, .. } if from == volume_key => (to, folder.to_owned()),
+        _ => return None,
+    };
+    ((key.as_str(), path.as_str()) != (volume_key, folder)).then(|| (key.clone(), path))
+}
+
+/// `followed_place` of a rule; `None` for a rule it does not move.
+pub fn followed_rule(rule: &Rule, change: &Change) -> Option<Rule> {
+    let Rule::Folder { volume_key, folder } = rule else {
+        return None;
+    };
+    let (volume_key, folder) = followed_place(volume_key, folder, change)?;
+    Some(Rule::Folder { volume_key, folder })
+}
+
 #[derive(Debug)]
 pub struct SmartCollections {
     path: PathBuf,
@@ -88,6 +141,8 @@ pub struct SmartCollections {
     extra: Map<String, Value>,
     last_id: u64,
     entries: Vec<SmartCollection>,
+    /// The collections whose folders have moved since the file was written, as it has them.
+    unsaved: HashMap<CollectionId, SmartCollection>,
     closed: bool,
 }
 
@@ -102,6 +157,7 @@ impl SmartCollections {
             extra: Map::new(),
             last_id: 0,
             entries: Vec::new(),
+            unsaved: HashMap::new(),
             closed: false,
         };
         let Some(bytes) = &list.previous else {
@@ -151,8 +207,45 @@ impl SmartCollections {
     pub fn close(&mut self) {
         self.closed = true;
         self.entries.clear();
+        self.unsaved.clear();
         self.previous = None;
         self.extra.clear();
+    }
+
+    /// Moves the Folder rules of every collection as the catalog has made `change`, in memory only,
+    /// and gives the names of the collections it moved. The next save writes the new places too.
+    pub fn follow(&mut self, change: &Change) -> Vec<String> {
+        let mut names = Vec::new();
+        for entry in &mut self.entries {
+            let before = entry.clone();
+            if !entry.follow(change) {
+                continue;
+            }
+            names.push(entry.name.clone());
+            let id = entry.id;
+            if self.unsaved.entry(id).or_insert(before) == entry {
+                // Back where the file has it.
+                self.unsaved.remove(&id);
+            }
+        }
+        names
+    }
+
+    /// The names of the collections whose folders' new places are not in the file.
+    pub fn unsaved_names(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|entry| self.unsaved.contains_key(&entry.id))
+            .map(|entry| entry.name.clone())
+            .collect()
+    }
+
+    /// Writes the places that `follow` gave; nothing when the file has them all.
+    pub fn save_followed(&mut self) -> Result<(), CollectionError> {
+        if self.unsaved.is_empty() {
+            return Ok(());
+        }
+        self.save(self.entries.clone(), self.last_id)
     }
 
     fn check_open(&self) -> Result<(), CollectionError> {
@@ -263,6 +356,7 @@ impl SmartCollections {
             return Err(error);
         }
         self.previous = Some(bytes);
+        self.unsaved.clear();
         self.entries = entries;
         self.last_id = last_id;
         Ok(())
@@ -865,6 +959,193 @@ mod tests {
         assert!(matches!(list.remove(id), Err(CollectionError::Save(_))));
         assert_eq!(list.collections(), before);
         assert_eq!(dir.bytes(), bytes);
+    }
+
+    fn place(volume_key: &str, folder: &str) -> Rule {
+        Rule::Folder {
+            volume_key: volume_key.into(),
+            folder: folder.into(),
+        }
+    }
+
+    fn renamed(from: &str, to: &str) -> Change {
+        Change::FollowFolderMove {
+            volume_key: "disk".into(),
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
+    #[test]
+    fn a_folder_rule_follows_the_folder_a_folder_above_it_and_its_disk() {
+        let located = Change::MoveFolder {
+            volume_key: "disk".into(),
+            from: "Sommar".into(),
+            to: "Nytt".into(),
+        };
+        let volume = Change::MoveVolume {
+            from: "disk".into(),
+            to: "new disk".into(),
+            label: None,
+            letter: None,
+        };
+        let sommar = renamed("Sommar", "Nytt");
+        for (change, disk, folder, expected) in [
+            (&sommar, "disk", "Sommar", Some(("disk", "Nytt"))),
+            (&sommar, "disk", r"Sommar\Dag", Some(("disk", r"Nytt\Dag"))),
+            (&located, "disk", "Sommar", Some(("disk", "Nytt"))),
+            (&located, "disk", r"Sommar\Dag", Some(("disk", r"Nytt\Dag"))),
+            (&sommar, "disk", "Sommar 2", None),
+            (&sommar, "disk", r"Sommar 2\Dag", None),
+            (&sommar, "disk", r"Foto\Sommar", None),
+            (&sommar, "other disk", "Sommar", None),
+            (&located, "other disk", "Sommar", None),
+            // A whole disk's rule: no folder on it moves it, only the disk's new identity.
+            (&sommar, "disk", "", None),
+            (&volume, "disk", "", Some(("new disk", ""))),
+            (
+                &volume,
+                "disk",
+                r"Sommar\Dag",
+                Some(("new disk", r"Sommar\Dag")),
+            ),
+            (&volume, "other disk", "Sommar", None),
+            (&renamed("Sommar", "Sommar"), "disk", "Sommar", None),
+        ] {
+            let expected = expected.map(|(disk, folder)| place(disk, folder));
+            assert_eq!(
+                followed_rule(&place(disk, folder), change),
+                expected,
+                "{disk}: {folder}, {change:?}"
+            );
+        }
+        for change in [
+            Change::RemoveFolder {
+                volume_key: "disk".into(),
+                path: "Sommar".into(),
+            },
+            Change::RemoveRoot {
+                volume_key: "disk".into(),
+                path: "Sommar".into(),
+            },
+        ] {
+            assert_eq!(followed_rule(&place("disk", "Sommar"), &change), None);
+        }
+        assert_eq!(
+            followed_rule(&Rule::AnyText("Sommar".into()), &sommar),
+            None
+        );
+    }
+
+    #[test]
+    fn every_folder_rule_of_every_collection_follows_and_is_saved() {
+        let dir = Temp::new();
+        let mut list = dir.open();
+        let rules = |folders: [&str; 3]| {
+            let text = Rule::AnyText("owl".into());
+            let mut rules: Vec<_> = folders.map(|folder| place("disk", folder)).into();
+            rules.insert(1, text);
+            rules
+        };
+        for mode in [Match::All, Match::Any, Match::None] {
+            let set = RuleSet::new(mode, rules(["Sommar", r"Sommar\Dag", "Sommar 2"]));
+            list.add(&format!("{mode:?}"), set.unwrap()).unwrap();
+        }
+        list.add("Other", set("Sommar")).unwrap();
+        let bytes = dir.bytes();
+        assert!(list.follow(&renamed("Vinter", "Nytt")).is_empty());
+        list.save_followed().unwrap();
+        assert_eq!(dir.bytes(), bytes);
+
+        assert_eq!(
+            list.follow(&renamed("Sommar", r"Arkiv\Nytt")),
+            ["All", "Any", "None"]
+        );
+        assert_eq!(dir.bytes(), bytes, "only in memory");
+        assert_eq!(list.unsaved_names(), ["All", "Any", "None"]);
+        list.save_followed().unwrap();
+        assert!(list.unsaved_names().is_empty());
+        let saved = dir.open();
+        assert_eq!(saved.collections(), list.collections());
+        for (entry, mode) in saved
+            .collections()
+            .iter()
+            .zip([Match::All, Match::Any, Match::None])
+        {
+            let set = RuleSet::new(mode, rules([r"Arkiv\Nytt", r"Arkiv\Nytt\Dag", "Sommar 2"]));
+            assert_eq!(entry.rules(), set.ok().as_ref());
+        }
+        assert_eq!(saved.collections()[3].rules(), Some(&set("Sommar")));
+    }
+
+    #[test]
+    fn a_new_place_that_could_not_be_saved_is_kept_and_saved_by_the_next_save() {
+        let in_folder = |folder| RuleSet::new(Match::All, vec![place("disk", folder)]).unwrap();
+        for next in 0..4 {
+            let dir = Temp::new();
+            let mut list = dir.open();
+            let id = list.add("One", in_folder("Sommar")).unwrap();
+            let other = list.add("Two", set("x")).unwrap();
+            let bytes = dir.bytes();
+            let blocked = dir.0.join("smart-collections.json.tmp");
+            fs::create_dir(&blocked).unwrap();
+            assert_eq!(list.follow(&renamed("Sommar", "Nytt")), ["One"]);
+            assert!(matches!(
+                list.save_followed(),
+                Err(CollectionError::Save(_))
+            ));
+            assert!(list.change(other, "Two", set("y")).is_err());
+            assert_eq!(dir.bytes(), bytes);
+            assert_eq!(list.collections()[0].rules(), Some(&in_folder("Nytt")));
+            assert_eq!(list.unsaved_names(), ["One"]);
+
+            fs::remove_dir(&blocked).unwrap();
+            match next {
+                0 => list.save_followed().unwrap(),
+                1 => list.change(other, "Two", set("y")).unwrap(),
+                2 => list.remove(other).unwrap(),
+                _ => drop(list.add("Three", set("z")).unwrap()),
+            }
+            assert!(list.unsaved_names().is_empty());
+            let saved = dir.open();
+            assert_eq!(saved.collections(), list.collections());
+            let one = saved.collections().iter().find(|entry| entry.id() == id);
+            assert_eq!(one.unwrap().rules(), Some(&in_folder("Nytt")));
+        }
+    }
+
+    #[test]
+    fn a_folder_moved_back_before_it_was_saved_has_nothing_to_save() {
+        let dir = Temp::new();
+        let mut list = dir.open();
+        let rules = RuleSet::new(Match::All, vec![place("disk", "Sommar")]).unwrap();
+        list.add("One", rules.clone()).unwrap();
+        fs::create_dir(dir.0.join("smart-collections.json.tmp")).unwrap();
+        list.follow(&renamed("Sommar", "Nytt"));
+        assert!(list.save_followed().is_err());
+        list.follow(&renamed("Nytt", "Sommar"));
+        assert!(list.unsaved_names().is_empty());
+        list.save_followed().unwrap();
+        assert_eq!(list.collections()[0].rules(), Some(&rules));
+    }
+
+    #[test]
+    fn a_new_place_is_not_written_over_another_programs_file() {
+        let dir = Temp::new();
+        let mut list = dir.open();
+        let rules = RuleSet::new(Match::All, vec![place("disk", "Sommar")]).unwrap();
+        list.add("One", rules).unwrap();
+        dir.open().add("Theirs", set("x")).unwrap();
+        let theirs = dir.bytes();
+        list.follow(&renamed("Sommar", "Nytt"));
+        for _ in 0..2 {
+            assert!(matches!(
+                list.save_followed(),
+                Err(CollectionError::FileChanged)
+            ));
+            assert_eq!(dir.bytes(), theirs);
+            assert_eq!(list.unsaved_names(), ["One"]);
+        }
     }
 
     #[test]

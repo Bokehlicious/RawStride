@@ -496,6 +496,14 @@ again unless seen in use.
 
 - *A file changed by another program while it is shown* (T370, accepted in the chain review 2026-11-29; **Accepted for good, 2026-11-29**, at ADR 0023's end): its All Camera Data rows stay as they were read until the image is shown anew or the folder is reloaded, as the histogram (U7c-Q3). RawStride's own writes are read again at once.
 
+## TIFF files in the preview (ADR 0015)
+
+- **A very large TIFF is refused.** *You notice:* the preview and the thumbnail say that the file needs
+  more memory than the limit, also when the PC has it: 16-bit color over 477 megapixels, 8-bit
+  gray over 1,073. As the held image of the compare, 16-bit color is refused from 119 megapixels, though
+  the same image opens in the preview. A TIFF whose JPEG data is one single strip needs more: 477
+  megapixels in color, 286 if it is progressive. (T702; accepted for good, 2026-12-25, owner.)
+
 ## The catalog and its search (ADR 0030 K1–K6)
 
 **Accepted for good, 2026-12-10** (owner, at the sort after K6a's hand check): every item below;
@@ -668,6 +676,10 @@ under the headings below; not asked about again unless seen in use.
   the catalog is off, in another RawStride window, or just before closing stays in the catalog as
   Missing until Remove from Catalog… takes it out. (T468's review.) A task only if seen in
   use.
+- **A smart collection's folder when RawStride is closed in the moment the folder is renamed.** *You notice:*
+  the collection finds nothing there, and its window says that the folder was not found; choose the
+  folder again. *Details:* the folder can get its new name after RawStride has stopped listening
+  (K-Q220, accepted by the owner). A task only if seen in use.
 - **A disk connected while a catalog tab is open.** *You notice:* its images stay offline in the
   tab until F5, a new search, filter or sort, or a click on the tab's entry in the library.
   *Details:* no drive change runs a tab's query again (K-Q111). (T525.) A task only if seen in use.

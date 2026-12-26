@@ -405,6 +405,51 @@ impl IptcDate {
     }
 }
 
+/// The full date and the time to the second at the start of an XMP date from ExifTool, and the text
+/// after them. The date may have `-` and the time a `T` before it, as ExifTool leaves them in a
+/// value whose form it does not know. Missing seconds are `None`.
+pub(crate) fn exiftool_clock(text: &str) -> Option<(IptcDate, &str)> {
+    let colons = separator(text, 4, ':') && separator(text, 7, ':');
+    let hyphens = separator(text, 4, '-') && separator(text, 7, '-');
+    if !(colons || hyphens)
+        || !(separator(text, 10, ' ') || separator(text, 10, 'T'))
+        || !separator(text, 13, ':')
+    {
+        return None;
+    }
+    let date = checked_date(
+        number(text, 0, 4)?,
+        Some(number(text, 5, 7)?),
+        Some(number(text, 8, 10)?),
+    )?;
+    let hour = number(text, 11, 13)?;
+    let minute = number(text, 14, 16)?;
+    let (second, rest) = if separator(text, 16, ':') {
+        (Some(number(text, 17, 19)?), text.get(19..)?)
+    } else {
+        (None, text.get(16..)?)
+    };
+    let continues = rest.starts_with(|c: char| c.is_ascii_digit())
+        || (second.is_none() && rest.starts_with('.'));
+    if continues || !clock_in_range(hour, minute, second) {
+        return None;
+    }
+    let time = Time {
+        hour,
+        minute,
+        second,
+        fraction: None,
+        zone: None,
+    };
+    Some((
+        IptcDate {
+            time: Some(time),
+            ..date
+        },
+        rest,
+    ))
+}
+
 /// The time part of the XMP form: `hh:mm`, `hh:mm:ss` or `hh:mm:ss.s…`, then nothing, `Z` or
 /// `±hh:mm`.
 fn parse_xmp_time(text: &str) -> Option<Time> {

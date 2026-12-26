@@ -880,6 +880,11 @@ Ordinary named collections of picked images are not part of K10 (K-Q7).
 | K-Q215 | The number and an open tab (raised by K10a's second chain review; **with K-Q155 and K-Q186**) | Once it has been counted again the number is right, but an open tab can differ from it until F5 or a new search, in two more cases than K-Q155's: a Missing image found again is in the number but not yet in the tab, and an export that an update has just linked to its original is no longer in the number but still in the tab. Accepted (owner, 2026-12-23) |
 | K-Q216 | Counting while the numbers are not seen (raised by T673's cold read; **with K-Q186 and K-Q213**) | The collections are counted only while their numbers are seen: in the mode Catalog, with the section Collections open and the library column shown. The cost: when the section is seen again the numbers can be old until they have been counted again, up to about 10 s for 20 collections on 500,000 images (owner, 2026-12-23) |
 | K-Q217 | A save that cannot succeed while the collection's window is open (raised by T674's cold read; **with K-Q180 and K-Q208**) | If the catalog is lost, or another program changes the file of collections, while the window is open, the window says why it cannot save and what to do: close it and turn the catalog on in Settings, or start RawStride again. The cost: what was typed is lost and is typed again; nothing already saved is lost (owner, 2026-12-23) |
+| K-Q218 | A Folder rule's new place that cannot be saved while RawStride closes (raised by T704's cold read; **with K-Q207**) | A dialog names the collections, as the one for image changes that were not saved does; it is shown only when this has happened. The cost: one more dialog to close (owner, 2026-12-25) |
+| K-Q219 | A folder renamed or moved after another program changed the file of collections (raised by T704's cold read; **with K-Q207 and K-Q217**) | RawStride does not write over the other program's file. A message names the collections and says that their folder must be chosen again once the file has been read again. The cost: the user chooses the folder (owner, 2026-12-25) |
+| K-Q220 | RawStride closed in the moment a folder is renamed or moved (raised by T704's cold read; **with K-Q207**) | Accepted: the folder can get its new name without the catalog being told, and the rule then points to the old one. The window says that the folder was not found, and the user chooses it again (owner, 2026-12-25) |
+| K-Q221 | Saving from the tab of a folder that is not in the catalog (raised by T705's cold read; **with K-Q183**) | The window says "This folder is not in the catalog, so its images will not be found." The collection can be saved all the same. The cost: one more line, in that case only (owner, 2026-12-25) |
+| K-Q222 | Saving from a folder's tab in Folders when the folder is in the catalog (raised by T705's cold read; **with K-Q183**) | Accepted, without a text: images that the catalog has not read yet come when they are read, and an export that the folder's tab hides under its original can be shown when the original does not match. The cost: the number can differ from the folder's without the window saying why (owner, 2026-12-25) |
 
 **Groups in the list (K10e):**
 
@@ -896,7 +901,7 @@ Ordinary named collections of picked images are not part of K10 (K-Q7).
 | # | Question | Answer |
 |---|---|---|
 | K-Q193 | Groups of rules | Not in K10: one rule already takes several values ("Keywords is one of lion, leopard"). They would only add "or" between different fields inside a collection that otherwise needs every rule. In `backlog.md`, taken up if the owner misses them |
-| K-Q194 | Moving dates | This Year, Last Year and Last … Days for Capture Date. An image without a capture date does not match |
+| K-Q194 | Moving dates | This Year, Last Year and Last … Days for Capture Date. An image without a capture date does not match. Last … Days counts today and ends with it, so Last 7 Days is today and the six days before. This Year is the whole calendar year. An image dated after today, from a camera with a wrong clock, is therefore found by This Year when the year is right, but not by Last … Days (owner, 2026-12-23, writing T691) |
 | K-Q195 | Edits and exports (**with K-Q62**) | Three yes or no rows, **Edited**, **Exported** and **Export Older Than Edit**, in folder and catalog tabs. In the catalog they are as of its last check (K-Q138) |
 
 **The quick collection (K10b):**
@@ -977,7 +982,7 @@ K9 after L7, 2026-12-13):** the owner does not need the GPX functions yet. K9 co
 ADR 0028 L8 may still come after it. Until K9 the map in a catalog tab shows the cap in the status
 line (ADR 0028 L-Q19). Since ADR 0035 FO4a comes after K9, renaming and moving folders in the
 catalog tree (§5.8, "The same") is built by FO4a, not by K9's tasks. **Changed by the owner,
-2026-12-23:** L6 is made beside K10a; L7 still comes after K10 (ADR 0028 §5).
+2026-12-23:** L6 is made beside K10a, and L7 comes before K10a2 (ADR 0028 §5).
 
 **Placed in the step plan (owner, 2026-11-19):** last, after ADR 0029, in
 [`adr-0018-0025-steps.md`](../tasks/plans/adr-0018-0025-steps.md) as order 11; the owner expects

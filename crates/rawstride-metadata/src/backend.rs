@@ -15,7 +15,7 @@ use crate::safe_write::{ImageCheck, WriteReport};
 use crate::template_file::TemplateFile;
 use crate::{
     CameraData, CaptureTimeChange, CaptureTimeReport, CatalogValues, Error, ExifTool, FocusPoint,
-    FolderValues, Rating, Result, ToolVersion, exiftool_program,
+    FolderValues, Rating, Result, TimeAndPosition, ToolVersion, exiftool_program,
 };
 
 /// The metadata operations used by the worker, the write pool and the import.
@@ -41,6 +41,14 @@ pub trait MetadataBackend: Send {
         images: &[PathBuf],
         fallback: Fallback,
     ) -> Vec<(PathBuf, Result<MetadataRead>)>;
+    /// Corresponds to [`ExifTool::read_times_and_positions`].
+    fn read_times_and_positions(
+        &mut self,
+        _images: &[PathBuf],
+        _fallback: Fallback,
+    ) -> Result<Vec<(PathBuf, Result<TimeAndPosition>)>> {
+        Err(Error::Unsupported("not supported by this backend".into()))
+    }
     /// Corresponds to [`ExifTool::read_focus_point`].
     fn read_focus_point(&mut self, image: &Path) -> Result<Option<FocusPoint>>;
     /// Corresponds to [`ExifTool::read_camera_data`].
@@ -192,6 +200,14 @@ impl MetadataBackend for ExifTool {
         fallback: Fallback,
     ) -> Vec<(PathBuf, Result<MetadataRead>)> {
         ExifTool::read_metadata_many(self, images, fallback)
+    }
+
+    fn read_times_and_positions(
+        &mut self,
+        images: &[PathBuf],
+        fallback: Fallback,
+    ) -> Result<Vec<(PathBuf, Result<TimeAndPosition>)>> {
+        ExifTool::read_times_and_positions(self, images, fallback)
     }
 
     fn read_focus_point(&mut self, image: &Path) -> Result<Option<FocusPoint>> {

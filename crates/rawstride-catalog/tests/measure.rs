@@ -7,9 +7,13 @@ use std::{
 };
 
 use rawstride_catalog::{
-    Change, HitKey, HitList, ImageRecord, Query, Reader, Scope, SortBy, Writer,
+    Change, EditorLink, HitKey, HitList, ImageRecord, Query, Reader, Scope, SortBy, Writer,
 };
-use rawstride_core::{filter::Filter, rating_filter};
+use rawstride_core::{
+    filter::{Condition, Field, Filter, Row},
+    rating_filter::{self, LabelChoice, LabelFilter, StarCondition, StarFilter},
+    smart_collection::{Match, Rule, RuleSet},
+};
 use rusqlite::Connection;
 
 const IMAGE_COUNT: u64 = 250_000;
@@ -614,4 +618,154 @@ fn catalog_schema_3_migration_with_250000_images() {
         "Schema 3 migration: the catalog is unavailable for {seconds:.3} s at the first start after the \
          update (no limit set; for the owner to judge)"
     );
+}
+
+/// The tab's list for the rules, with both disks connected.
+fn smart_list(reader: &Reader, rules: &RuleSet) -> HitList {
+    reader
+        .hit_list_with_offline(&Query {
+            scope: Scope::Smart(rules),
+            filter: &Filter::default(),
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Capture,
+            descending: false,
+            connected: &["volume-1".to_owned(), "volume-2".to_owned()],
+            limit: None,
+        })
+        .expect("read the tab's list")
+}
+
+/// Gives the first of every ten images in the list the next one as its confirmed export, as
+/// T670's `add_exports` does.
+fn add_exports(path: &Path, list: &HitList) {
+    let key = |index: usize| {
+        let entry = &list.hits[index];
+        let folder = &list.folders[entry.folder as usize];
+        HitKey {
+            volume_key: list.volumes[folder.volume as usize].volume_key.clone(),
+            folder: folder.path.clone(),
+            file_name: entry.file_name.clone(),
+        }
+    };
+    let writer = Writer::start(path).expect("start the writer for the links");
+    let originals: Vec<_> = (0..list.hits.len()).step_by(10).collect();
+    for batch in originals.chunks(500) {
+        let mut changes = Vec::with_capacity(batch.len() * 2);
+        for &index in batch {
+            let (original, export) = (key(index), key(index + 1));
+            assert_eq!(original.folder, export.folder);
+            assert_eq!(original.volume_key, export.volume_key);
+            changes.push(Change::SetPreservedName {
+                volume_key: export.volume_key,
+                folder: export.folder,
+                file_name: export.file_name.clone(),
+                name: original.file_name.clone(),
+            });
+            changes.push(Change::SetLinks {
+                volume_key: original.volume_key,
+                folder: original.folder,
+                file_name: original.file_name,
+                links: vec![EditorLink {
+                    position: 0,
+                    program: "Editor".to_owned(),
+                    edit_file: None,
+                    edit_mtime_ns: None,
+                    export_file: Some(export.file_name),
+                    export_mtime_ns: Some(1),
+                }],
+            });
+        }
+        writer
+            .write(changes)
+            .expect("queue the links")
+            .recv()
+            .expect("receive the links' result")
+            .expect("commit the links");
+    }
+    writer.close().expect("close the writer of the links");
+}
+
+/// The median and the longest of five runs, in seconds.
+fn five_times(mut run: impl FnMut()) -> (f64, f64) {
+    let mut times: [f64; 5] = std::array::from_fn(|_| {
+        let start = Instant::now();
+        run();
+        start.elapsed().as_secs_f64()
+    });
+    times.sort_by(f64::total_cmp);
+    (times[2], times[4])
+}
+
+/// The count alone and the count with its exports (ADR 0030 K-Q213, T690), with a reader kept
+/// open and with one opened for each count, as the program's worker does.
+#[test]
+#[ignore = "a time measurement, run by hand with --release"]
+fn smart_counts_with_500000_images() {
+    let path = fresh_folder("smart-count-measure").join("catalog.sqlite");
+    let words = write_made_up_catalog(&path, 5000);
+    let every = RuleSet::new(Match::All, vec![Rule::AnyText("DSC".to_owned())]).unwrap();
+    let list = smart_list(&Reader::open(&path).unwrap(), &every);
+    assert_eq!(list.hits.len(), 500_000);
+    add_exports(&path, &list);
+    drop(list);
+
+    let row = |field, condition| Rule::Row(Row::new(field, condition).unwrap());
+    let red = Rule::Label(LabelFilter::only(LabelChoice::Label("Red")));
+    let stars = |n, condition| Rule::Rating(StarFilter::Stars(n), condition);
+    let keyword = row(Field::Keywords, Condition::Is(words[0].clone()));
+    let title = row(Field::Title, Condition::HasNo);
+    let half = stars(3, StarCondition::AtLeast);
+    let few = Rule::AnyText(format!("{} {}", words[2], words[3]));
+    let sets = [
+        ("Every image", every),
+        ("Half", RuleSet::new(Match::All, vec![half]).unwrap()),
+        ("Few", RuleSet::new(Match::All, vec![few]).unwrap()),
+        (
+            "Keyword",
+            RuleSet::new(Match::All, vec![keyword.clone()]).unwrap(),
+        ),
+        (
+            "Empty title",
+            RuleSet::new(Match::All, vec![title]).unwrap(),
+        ),
+        (
+            "Any of keyword and red",
+            RuleSet::new(Match::Any, vec![keyword, red.clone()]).unwrap(),
+        ),
+        (
+            "None of red and five stars",
+            RuleSet::new(Match::None, vec![red, stars(5, StarCondition::Exactly)]).unwrap(),
+        ),
+    ];
+    let reader = Reader::open(&path).unwrap();
+    let mut sums = [0.0; 4];
+    println!("Median/longest of five in seconds");
+    for (name, rules) in &sets {
+        let total = smart_list(&reader, rules).total;
+        let links = reader.smart_count_with_exports(rules).unwrap().1.len();
+        if *name == "Every image" {
+            assert_eq!(links, 50_000);
+        }
+        let plain = |reader: &Reader| assert_eq!(reader.smart_count(rules).unwrap(), total);
+        let exports = |reader: &Reader| {
+            let (count, found) = reader.smart_count_with_exports(rules).unwrap();
+            assert_eq!((count, found.len()), (total, links));
+        };
+        let times = [
+            five_times(|| plain(&reader)),
+            five_times(|| exports(&reader)),
+            five_times(|| plain(&Reader::open(&path).unwrap())),
+            five_times(|| exports(&Reader::open(&path).unwrap())),
+        ];
+        for (sum, (median, _)) in sums.iter_mut().zip(times) {
+            *sum += median;
+        }
+        let [kept, kept_exports, opened, opened_exports] =
+            times.map(|(median, longest)| format!("{median:.4}/{longest:.4}"));
+        println!(
+            "{name} ({total} images, {links} links): kept reader {kept}, with exports \
+             {kept_exports}; opened each time {opened}, with exports {opened_exports}"
+        );
+    }
+    println!("Sum of the medians, in the same order: {sums:.4?}");
 }

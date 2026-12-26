@@ -881,6 +881,10 @@ pub fn command_text(command: Command) -> String {
         Command::RotateLeft => "Rotate Left".to_owned(),
         Command::RotateRight => "Rotate Right".to_owned(),
         Command::AdjustCaptureTime => "Adjust Capture Time…".to_owned(),
+        Command::MatchGpxTrack => {
+            use crate::match_gpx_text::{MatchGpxWindowText, match_gpx_window_text};
+            match_gpx_window_text(MatchGpxWindowText::MenuItem).to_owned()
+        }
         Command::ToggleMode => "RAW ↔ JPEG".to_owned(),
         Command::DeleteToRecycleBin => "Delete to Recycle Bin".to_owned(),
         Command::DeleteRejected => "Delete Rejected Images".to_owned(),
@@ -952,6 +956,7 @@ pub fn command_text(command: Command) -> String {
         Command::LibraryMode(LibraryMode::Folders) => "Folders".to_owned(),
         Command::LibraryMode(LibraryMode::Catalog) => "Catalog".to_owned(),
         Command::SearchCatalog => "Search the Catalog".to_owned(),
+        Command::SaveAsCollection => "Save as Smart Collection…".to_owned(),
         Command::UpdateCatalog => "Update Catalog".to_owned(),
         Command::ReadCatalogAgain => "Read Every Image Again…".to_owned(),
         Command::CheckForUpdates => "Check for Updates…".to_owned(),
@@ -1317,6 +1322,7 @@ mod tests {
                 "Mark All",
                 "Unmark All",
                 "Metadata…",
+                "Match GPX Track…",
                 "No stars",
                 "1 star",
                 "2 stars",
@@ -1355,6 +1361,7 @@ mod tests {
                 "Dark",
                 "Light",
                 "Search the Catalog",
+                "Save as Smart Collection…",
                 "Update Catalog",
                 "Read Every Image Again…",
                 "Remove from Catalog…",
@@ -1424,6 +1431,8 @@ mod tests {
             Some("Ctrl+A"),
             Some("Esc"),
             Some("M"),
+            // Match GPX Track… has no key (T679).
+            None,
             Some("0"),
             Some("1"),
             Some("2"),
@@ -1464,6 +1473,8 @@ mod tests {
             None,
             // Catalog (T464)
             Some("Ctrl+Shift+K"),
+            // Save as Smart Collection… (T705)
+            None,
             None,
             None,
             None,
@@ -1624,6 +1635,24 @@ mod tests {
             .and_then(|item| item.key)
             .map(key_text);
         assert_eq!(key.as_deref(), Some("E"));
+    }
+
+    /// Save as Smart Collection… is no key's (ADR 0030 K-Q212, T705).
+    #[test]
+    fn the_save_as_smart_collection_menu_item_has_no_key() {
+        assert_eq!(
+            command_text(Command::SaveAsCollection),
+            "Save as Smart Collection…"
+        );
+        let item = menu_items()
+            .into_iter()
+            .find(|item| item.command == Command::SaveAsCollection)
+            .expect("the menu item");
+        assert_eq!(item.key, None);
+        assert_eq!(
+            crate::menu_key(item, &crate::keymap::KeyMap::default()),
+            None
+        );
     }
 
     #[test]

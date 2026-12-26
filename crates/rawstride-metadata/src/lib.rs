@@ -43,10 +43,12 @@ pub mod recycle;
 mod recycle_folder;
 pub mod relocate;
 pub mod safe_write;
+pub mod sidecar_build;
 pub mod template;
 pub mod template_file;
 #[cfg(test)]
 mod test_support;
+mod time_and_position;
 pub mod validate;
 pub mod value;
 pub mod variables;
@@ -70,10 +72,11 @@ pub use filter_values::FilterValues;
 pub use focus_point::{FocusPoint, reads_focus_point};
 pub use recycle::{DeleteError, DeleteRefusal, DriveTotal, first_over_capacity};
 pub use relocate::{MoveError, Moved};
+pub use time_and_position::{ImagePosition, ImageTime, ImageZone, TimeAndPosition};
 pub use value::{Position, PositionOrigin, PositionSource, position_origin, same_position};
 pub use worker::{
     DeleteGroup, EXIFTOOL_TOO_OLD, Event as WorkerEvent, MetadataWorker, NO_JOURNAL, PositionRead,
-    PositionsCancel, PreparedDelete, RequestId, SubmitError, WriteSetup,
+    PositionsCancel, PreparedDelete, RequestId, SubmitError, TimeAndPositionRead, WriteSetup,
 };
 #[cfg(windows)]
 pub use worker::{FolderAction, FolderChangeKind};
@@ -120,8 +123,12 @@ pub enum WriteError {
     /// The running ExifTool is older than [`MIN_EXIFTOOL_VERSION`] or its version could not be
     /// read, so the worker refuses the write (D9; [`EXIFTOOL_TOO_OLD`] is its text; T118).
     ExifToolTooOld,
-    /// Anything else (ExifTool could not start or crashed, I/O); holds the error text.
+    /// Anything else (ExifTool could not start or crashed, I/O); holds the error text. The file
+    /// is unchanged.
     Other(String),
+    /// The write stopped in the middle and gave no answer of its own, so nobody knows whether the
+    /// file was changed (ADR 0028 L7-Q10); holds what is known of why.
+    Lost(String),
     /// The safe write (ADR 0007 §9) failed at `stage`; `original` says where the original is
     /// now, `reason` why the step failed (T91).
     NotSafe {
@@ -129,6 +136,9 @@ pub enum WriteError {
         original: OriginalState,
         reason: String,
     },
+    /// The image no longer has the capture time its position was matched by, so nothing was
+    /// written (ADR 0028 L7-Q37).
+    CaptureTimeChanged,
 }
 
 impl From<Error> for WriteError {
@@ -163,6 +173,7 @@ impl From<EditError> for WriteError {
                     }
                 }
             }
+            EditError::CaptureTimeChanged => WriteError::CaptureTimeChanged,
             other @ (EditError::Unsupported(_)
             | EditError::Value(_)
             | EditError::Plan(_)
@@ -181,6 +192,8 @@ impl fmt::Display for WriteError {
             WriteError::NoJournal => f.write_str(NO_JOURNAL),
             WriteError::ExifToolTooOld => f.write_str(EXIFTOOL_TOO_OLD),
             WriteError::Other(m) => write!(f, "{m}"),
+            WriteError::Lost(m) => write!(f, "{m}; the file may have been changed"),
+            WriteError::CaptureTimeChanged => EditError::CaptureTimeChanged.fmt(f),
             WriteError::NotSafe {
                 stage,
                 original,
@@ -462,6 +475,14 @@ mod write_error_tests {
         assert_eq!(crate::NO_JOURNAL, "the write journal could not be opened");
         assert_eq!(crate::EXIFTOOL_TOO_OLD, "ExifTool is older than 13.64");
     }
+
+    #[test]
+    fn a_lost_write_says_that_the_file_may_have_been_changed() {
+        assert_eq!(
+            WriteError::Lost("the write stopped unexpectedly: a panic".into()).to_string(),
+            "the write stopped unexpectedly: a panic; the file may have been changed"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -568,6 +589,16 @@ mod edit_error_tests {
             let text = error.to_string();
             assert_eq!(WriteError::from(error), WriteError::Other(text));
         }
+    }
+
+    #[test]
+    fn a_changed_capture_time_keeps_its_kind() {
+        let error = WriteError::from(EditError::CaptureTimeChanged);
+        assert_eq!(error, WriteError::CaptureTimeChanged);
+        assert_eq!(
+            error.to_string(),
+            "its capture time has changed since it was matched"
+        );
     }
 
     #[test]

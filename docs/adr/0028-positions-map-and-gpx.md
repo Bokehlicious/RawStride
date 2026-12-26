@@ -30,6 +30,8 @@
 - **Decided by the owner, 2026-12-23:** L6 moved forward, beside ADR 0030 K10a and without a hand
   check (§5); L6's and L7's walkthrough, the steps' goal (§4.15); L6's questions (§4.16), `quick-xml`
   approved as a direct dependency among them (L6-Q11).
+- **Decided by the owner, 2026-12-23:** L7 moved forward, before ADR 0030 K10a2 (§5); L7's questions
+  (§4.17), L-Q6 among them; the time zone automatic and no field for the clock (L7-Q5, L7-Q6).
 - Date: 2026-11-19 (accepted 2026-11-21)
 - Related:
   - ADR 0017 §7.2 (the row "GPS: import a GPX track …, set a position on a map, fill in city,
@@ -676,6 +678,8 @@ the track, 2 already have a position.
 The track's times are in UTC. An image's own time zone is used when it has one, otherwise the zone
 chosen in the window. If the camera's clock was 37 seconds wrong, the owner types that in, and the
 images move on the map. A capture time already corrected in RawStride is used as corrected.
+*(Changed by L7-Q5 and L7-Q6, 2026-12-23: the computer's zone is used without a choice, unless the
+owner chooses another; a wrong clock is corrected with Adjust Capture Time… before.)*
 
 An image between two track points is placed between them, in proportion to the time. Where the
 track was broken for more than five minutes, the image gets no position. That limit can be changed.
@@ -706,7 +710,7 @@ clock comes after it (L-Q14).
 | L6-Q5 | Single points without a time or with an impossible position | Skipped, and their number is shown. A file with no usable point left is refused |
 | L6-Q6 | No altitude in one of the two nearest points | The image gets a position but no altitude |
 | L6-Q7 | Images without a time zone | One chosen zone holds for the whole run. A trip over two zones or a change to summer time is matched in one run per part |
-| L6-Q8 | The direction of the clock's error | What the user types is added to the camera's time: a clock 37 seconds slow is +37. It also holds for images with a time zone of their own |
+| L6-Q8 | The direction of the clock's error | What the user types is added to the camera's time: a clock 37 seconds slow is +37. It also holds for images with a time zone of their own. **Not used by L7** (L7-Q6, owner, 2026-12-23) |
 | L6-Q9 | An image without a capture time | No position, and it is counted separately. The file's modification date is never used instead |
 | L6-Q10 | Very large files | A file over 100 MB is refused. The limit is an estimate, not measured |
 | L6-Q11 | The library that reads the file | `quick-xml`, approved as a direct dependency of `rawstride-map` (**changes L2-Q5**). Before, it was in `Cargo.lock` only through the interface's Linux parts. Its licence is MIT, compatible with ADR 0002 (checked by the reviewer, 2026-12-23, version 0.41.0) |
@@ -717,6 +721,87 @@ clock comes after it (L-Q14).
 The edge cases of `docs/tasks/reviewing.md` §6: one image and a batch are matched alike; the import
 is not touched; an image without the value is L6-Q9; L6 writes nothing, so a write that fails is
 L7's; what the user sees when a file cannot be used is L6-Q4, L6-Q5 and L6-Q10, with L7's texts.
+
+### 4.17 L7's questions (decided by the owner, 2026-12-23: every proposal approved, L7-Q2 with one hand check for both parts)
+
+| # | Question | Answer |
+|---|---|---|
+| L7-Q1 | Undoing a whole run (L-Q6) | No undo. When a run is done, **Mark Written Images** marks exactly the images that got a position, so Remove Position can take it away from them; the camera's own position is then shown again. The cost: a position added earlier, which the owner chose to replace, cannot be brought back |
+| L7-Q2 | The step in two parts | Yes: **L7a** the window with the files, the map and the counts, which writes nothing; **L7b** the writing. One hand check for both, when L7b is done: the window first, then the writing, on copies of images |
+| L7-Q3 | Where the code is until the hand check | On a branch of its own. It goes into `feature/gui-workspace` after the owner's hand check, an exception for L7, since it writes to many images at once |
+| L7-Q4 | Which images | The marked ones; with none marked, all that the tab shows. The window can change between the two |
+| L7-Q5 | The time zone | The image's capture time and the GPX file decide. An image's own zone is used when it has one. For an image without one the computer's zone is used, with summer or winter time as on **that image's own date**. Another zone can be chosen in the window, for images taken abroad; the choice is shown only when some image has no zone of its own, with their number. **Changed the same day** (owner, 2026-12-23, after the chain review); before: one zone for the run, suggested from the first image's date. It also changes L6-Q7, where one chosen zone held for the whole run, and §2.4's sketch |
+| L7-Q6 | The camera's clock was wrong | No field for it: the photographer sees to it that the camera's clock is right. A wrong capture time is corrected first with Adjust Capture Time… (ADR 0020), and the corrected time is used. The cost: the images' capture times are changed, not only the matching. **Changed the same day** (owner, 2026-12-23); before: a field for a fast or slow clock. It leaves out the offset of §2.4 and §4.15 and L6-Q8's use; with it L-Q14 ("From a photo of the clock…") has nothing to fill in |
+| L7-Q7 | Images that already have a position | A box, ticked from the start, leaves them as they are; the camera's position counts too (L-Q3). When it is unticked the window says how many positions are replaced |
+| L7-Q8 | A damaged or unusable track file | The error stands beside the file, and the other files are still used. The window also says how many points were skipped (L6-Q5) |
+| L7-Q9 | Images that get no position | Counted by reason: outside the track, too long a gap, no capture time, an impossible time zone |
+| L7-Q10 | Stopping, and a file that cannot be written | Images already written keep their position, and the rest are left as they were. A file that fails does not stop the others and goes into the error list. A Stop button for this does not exist before L7 and is made in L7b |
+| L7-Q11 | Images on a disk not connected | Left as they are, and counted in the window |
+| L7-Q12 | Closing the program during a run | As Stop: images begun are finished, the rest are left as they were, and the user is told how many |
+| L7-Q13 | Mark Written Images when a filter hides some of them | Those shown are marked, and the text says how many are hidden. The filter is not changed |
+| L7-Q14 | An image whose zone cannot be understood | No position; counted as an impossible time zone. It holds also for a capture time in XMP with a malformed zone, which other reads ignore as a whole (ADR 0020 C2-Q2): the embedded time never takes its place here (the reviewer's reading, T677's cold read) |
+| L7-Q15 | Catalog tabs | The window reads the image files there too, since the catalog has no time zone: an exception from L-Q19 for this window |
+| L7-Q16 | The zone at a date | The feature `Win32_System_Time` of `windows-sys`, already a dependency, approved for `rawstride`. No new library |
+| L7-Q17 | The chain's size | Seven tasks: the window and its map are two, the write and its button are two. One hand check, as L7-Q2 |
+| L7-Q18 | The computer's zone cannot be had for the image's date | No position; counted as an impossible time zone. The program never guesses |
+| L7-Q19 | An image without its own zone, taken in the hour that a clock change repeats or skips | Summer time in the repeated hour and winter time in the skipped one, as Windows does. The window shows a line with their number, only when there are such images, so that the user can check them on the map |
+| L7-Q20 | The command in the preview | Not there: the preview has no menu bar. In the contact sheet and the map, as Adjust Capture Time… |
+| L7-Q21 | One marked image | Counts as marked: the window starts with that one, and the user can change to all shown. It never concerns more images than meant |
+| L7-Q22 | The window in two tasks | Yes: first the command, the images and their read, then the GPX files, the choices and the counts. Still one hand check |
+| L7-Q23 | The GPX files, choices and counts in two tasks | Yes: first the files with their times and errors, then the zone, the choices, the counts and the greyed button. Still one hand check |
+| L7-Q24 | Escape while typing in a field | Closes the window and forgets the files, as in Adjust Capture Time…; nothing has been written then |
+| L7-Q25 | How a file's times are shown | "2026-07-15 08:12–16:47 (UTC+02:00)"; both dates and offsets when they differ, over midnight or a clock change |
+| L7-Q26 | Two GPX files with the same name | The folder's name beside each; otherwise only the file's name |
+| L7-Q27 | The write button while the images are read | "Write Images" without a number, and greyed, until every chosen image has been read, so that an early click never writes only some of them. The cost: the user waits for the reading |
+| L7-Q28 | Which zone an empty field means | The label says it: "Time zone for the 12 images without one (empty: this computer's)" |
+| L7-Q29 | The texts and order of the counts | "{n} images get a position."; "{n} of them have a position that is replaced."; "{n} images were taken in the hour of a clock change: check them on the map."; the images skipped and those that already have a position; "… are outside the track."; "… are in too long a gap in the track."; "… have no capture time."; "… have a time zone that cannot be used." A line only when it is not 0. The write button stands before Cancel, as Apply in Adjust Capture Time… |
+| L7-Q30 | Where the track is shown | On a map in the window, as a preview, not in the tab's map. It zooms to the track when it opens, and shows only the track and the matched images, not the other pins. It has no heading |
+| L7-Q31 | The images of L7-Q19 on the map | Yellow; a pin with a number too, if any of its images is one. The line under the map says so: "… check them on the map (yellow)." It changes L7-Q29's text. The cost: on the tab's map yellow is the current image |
+| L7-Q32 | The track's colour | A clear red line, the same for all tracks, under the images. The cost: two tracks over each other cannot be told apart |
+| L7-Q33 | A small program window | The map is never lower than about 200 points; then the content scrolls, and the write button and Cancel are always seen |
+| L7-Q34 | The window's width | Wide from the start: about 900 points, or 90 % of the program window |
+| L7-Q35 | The map in two tasks | Yes: first the map with the track, then the images on it. Still one hand check |
+| L7-Q36 | A pin under the map's buttons | When the map shows all of the track it leaves room for the buttons at the left, so that nothing is under them. The cost: the track is drawn a little smaller. When the user has moved the map a pin can be under them, as in the Map view |
+| L7-Q37 | An image that is another one, or has another capture time, than when the window read it | The capture time is checked again right before the write. If it has changed nothing is written, and the image is in the error list. The cost: such an image has to be matched again |
+| L7-Q38 | Two RAW files with one name and different types (`TN1.ARW`, `TN1.NEF`) | Both are left out and counted in the window, as Adjust Capture Time leaves them out (ADR 0020 C3-Q16), since they share one sidecar (ADR 0007 Q8). RAW+JPEG is not concerned. The cost: such pairs get no position from a track |
+| L7-Q39 | The write in two tasks | Yes: first the write to one image, tested on real files, then the run with Stop. Still one hand check |
+| L7-Q40 | L7-Q38's pairs in a catalog tab, which holds only the hits | RawStride looks for the other RAW file on the disk when the window opens. If a folder cannot be read, its RAW files are left out and counted. The cost: the window can be a little slower, with a network disk for example |
+| L7-Q41 | The write while RawStride is minimised | It goes on |
+| L7-Q42 | Where the progress is seen | In Tasks, with Stop, and in the status line: "Writing positions: 12 of 82", since Tasks is not seen in the preview or with the columns hidden |
+| L7-Q43 | Unsaved edits in the metadata window for an image that gets its position meanwhile | Accepted as a known limit: a later save of Location Created can put the old position back there. The position that RawStride uses first stays right |
+| L7-Q44 | The text when the program is closed during the write | "40 images were not reached when positions were written, and are unchanged."; for an image where it is not known: "TN1.ARW: the position may or may not have been written." |
+| L7-Q45 | The write button in two tasks | Yes: first the RAW pairs and the texts at exit, then the button, the row in Tasks and the pins. Still one hand check |
+| L7-Q46 | What is shown after Stop | No numbers, since the images not reached would count: "Stopping…" in Tasks and "Writing positions: stopping…" in the status line |
+| L7-Q47 | Where it is said that the write could not start | In the window, above its buttons, since it can cover the status line; the window stays with its GPX files |
+| L7-Q48 | Positions and IPTC values, which are not read for any tab while the positions are written, so that another folder's images are not on the map until then | Accepted as a known limit, as for Set Position for Marked |
+| L7-Q49 | The summary when another tab is the active one | The status line says that the positions are written, and the window is shown when the user goes back to the tab. If the tab is closed, the window is shown at once, with Mark Written Images greyed. The cost: the summary is seen a little later |
+| L7-Q50 | Written images that are not seen (L7-Q13) | Those not shown in the tab, by a filter or since they were moved or deleted, are not marked: "{n} of them are not shown in the tab now and will not be marked." Those that only a box under the map hides from its filmstrip are marked, and a line of its own says how many |
+| L7-Q51 | Failed images that may have got the position all the same | Not marked; a line says how many. The cost: the user checks them |
+| L7-Q52 | The window when all went well | It is shown then too, since Mark Written Images is only there. The cost: one more click on OK, and once closed the button cannot be had back |
+| L7-Q53 | The summary in two tasks | Yes: first the window with the numbers, then Mark Written Images. Still one hand check |
+| L7-Q54 | Remove Position for several images after F5, or after the folder was opened again, while the positions were written: grey, since the positions are not known until the map has been open | Accepted as a known limit |
+| L7-Q55 | Mark Written Images while a catalog tab's new list is held back by a compare or by a delete's confirmation that waits: greyed, since that list would clear the marks | Accepted as a known limit |
+| L7-Q56 | Several runs whose summaries have not been seen | Each tab keeps its own until it is closed; none takes the place of another. If their tabs are gone they come one after the other |
+| L7-Q57 | The status line when the run ends in another tab (L7-Q49) | "The writing of positions has ended. The summary is shown in the tab it was started from.", true also after Stop or a failure |
+| L7-Q58 | The line for images left out because of the metadata window | "… its position was being changed in the metadata window.", true also when that save fails |
+| L7-Q59 | A refused GPX file added again | It is read again, in its place in the list |
+
+L7-Q18 and L7-Q19 come from T678's cold read, L7-Q20–L7-Q22 from T679's, L7-Q23–L7-Q26 from T680's, L7-Q27–L7-Q29 from T681's, L7-Q30 from the owner's question about the map (owner,
+2026-12-23), L7-Q31–L7-Q35 from T682's cold read, L7-Q36 from T683's review and L7-Q37–L7-Q39
+from T684's cold read (owner, 2026-12-24). L7-Q40–L7-Q45 come from T686's cold read and
+L7-Q46–L7-Q48 from T687's and L7-Q49–L7-Q53 from T688's and L7-Q54–L7-Q55
+from T689's (owner, 2026-12-24). L7-Q56–L7-Q59 come from two independent reviews of the whole of
+L7 (owner, 2026-12-24; T699, T700).
+
+L7-Q12–L7-Q17 come from the chain review; the owner approved every proposal, 2026-12-23. Its warning
+for images on both sides of a clock change is not needed with L7-Q5 as changed.
+
+The menu item is **Match GPX Track…** in the Edit menu, after Metadata…, without a key (L-Q13).
+
+The edge cases of `docs/tasks/reviewing.md` §6: one image and a batch are matched and written alike;
+the import is not touched; an image without the value is L6-Q9 and L7-Q9; a write that fails halfway
+is L7-Q10; a position in the file versus a new one is L7-Q7; a file that disappears fails as in
+L7-Q10; what the user sees when it goes wrong is L7-Q8–L7-Q11.
 
 ## 5. Steps
 
@@ -742,8 +827,8 @@ order was L1–L7, then L8 and L9. **Placed in the step plan** as order 11a (own
 before ADR 0032 H2, which waits for L7 and not for L8. **ADR 0030 K9 and K10 and ADR 0035's
 steps within one drive come between L5 and L6 (owner, 2026-12-14);** H2 still waits for L7.
 **L6 moved forward, beside ADR 0030 K10a and without a hand check (owner, 2026-12-23):** it is
-calculation only and shows the user nothing. L7 still comes after K10, and its hand check covers
-the matching too.
+calculation only and shows the user nothing. L7's hand check covers the matching too. **L7 moved
+forward, before ADR 0030 K10a2 (owner, 2026-12-23);** before that it came after K10.
 
 ## 6. Not included
 

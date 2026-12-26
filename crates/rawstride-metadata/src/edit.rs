@@ -100,6 +100,14 @@
 //!   GPS tags (ADR 0007 §6.7). In the same call, send **Position** after any edit of Location
 //!   Created. Setting can keep a different existing position. Removing an XMP
 //!   position lets the camera's Exif GPS supply it again on the next read.
+//! - **MatchedPosition** sets a position matched from a track (ADR 0028 L7-Q7, L7-Q37), as
+//!   **Position** with `keep_other: false` does, but only to the image that was matched. The image
+//!   and its sidecar are then read as [`ExifTool::read_times_and_positions`] reads them: one that is
+//!   unreadable or damaged is [`EditError::Read`]. A capture time that differs in any part from the
+//!   one matched, or none, is [`EditError::CaptureTimeChanged`], checked before anything else.
+//!   With `keep_existing` the position is set only when the image has none
+//!   ([`ImagePosition::Missing`]); one that cannot be used counts as there. This is decided in
+//!   [`ExifTool::write_edits_safely`]; [`apply_edits`] alone refuses the edit.
 //! - **A field of a single structure** (`field`, e.g. `Iptc4xmpCore:CiEmailWork` of
 //!   `Iptc4xmpCore:CreatorContactInfo`) is set in, or removed from, the structure's current value
 //!   (or an empty one), the other fields kept and a new field placed in the order of the
@@ -128,6 +136,7 @@
 //!
 //! [`FileState`]: crate::write_plan::FileState
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
 
@@ -140,6 +149,7 @@ use crate::reconcile::same_value;
 use crate::safe_write::{ImageCheck, SafeWriteError, WriteReport};
 use crate::template::{self, LOCATION_CREATED, TemplateError, has_content};
 use crate::template_file::TemplateFile;
+use crate::time_and_position::{ImagePosition, ImageTime, TimeAndPosition};
 use crate::value::{
     ConflictRule, GPS_ALTITUDE, GPS_ALTITUDE_REF, GPS_LATITUDE, GPS_LONGITUDE, LOCATION_POSITION,
     Metadata, Position, PositionChange, PositionSource, StructValue, Value, ValueError,
@@ -185,6 +195,9 @@ pub enum EditError {
     Template(TemplateError),
     /// A variable of a text could not be filled (ADR 0017 U13-Q9); nothing was written.
     Variable(VariableError),
+    /// The image no longer has the capture time its position was matched by (ADR 0028 L7-Q37);
+    /// nothing was written.
+    CaptureTimeChanged,
 }
 
 impl fmt::Display for EditError {
@@ -199,6 +212,9 @@ impl fmt::Display for EditError {
                 write!(f, "the template could not be applied: {error}")
             }
             EditError::Variable(error) => write!(f, "{error}"),
+            EditError::CaptureTimeChanged => {
+                f.write_str("its capture time has changed since it was matched")
+            }
         }
     }
 }
@@ -240,6 +256,15 @@ pub enum Edit {
         position: Option<PositionEdit>,
         /// When setting, keep an existing position with different coordinates.
         keep_other: bool,
+    },
+    /// Sets a position matched from a track, only while the image is the one that was matched
+    /// (ADR 0028 L7). Only [`ExifTool::write_edits_safely`] can apply it.
+    MatchedPosition {
+        position: PositionEdit,
+        /// The capture time [`ExifTool::read_times_and_positions`] gave when it was matched.
+        capture_time: ImageTime,
+        /// Leave an image that has any position, also one that cannot be used, as it is.
+        keep_existing: bool,
     },
 }
 
@@ -296,6 +321,12 @@ fn apply_edit(metadata: &mut Metadata, edit: &Edit) -> Result<(), EditError> {
             keep_other,
         } => {
             return apply_position(metadata, position.as_ref(), *keep_other);
+        }
+        // `matched_edits` replaces it. Here nothing says that the image is the one matched.
+        Edit::MatchedPosition { .. } => {
+            return Err(EditError::Unsupported(
+                "a matched position needs the image's own capture time".to_string(),
+            ));
         }
     };
     let def = properties::property(property)
@@ -772,10 +803,22 @@ impl ExifTool {
                 image.display()
             )));
         }
-        let (read, values) = self
-            .read_metadata_with_values(image, options.fallback)
-            .map_err(EditError::Read)?;
-        let edits = fill_edits(edits, &values)?;
+        let matched = edits
+            .iter()
+            .any(|edit| matches!(edit, Edit::MatchedPosition { .. }));
+        let ((read, values), edits) = if matched {
+            let read = self
+                .read_undamaged_metadata(image, options.fallback)
+                .map_err(EditError::Read)?;
+            let edits = matched_edits(edits, &read.held)?;
+            (read.metadata, Cow::Owned(edits))
+        } else {
+            let read = self
+                .read_metadata_with_values(image, options.fallback)
+                .map_err(EditError::Read)?;
+            (read, Cow::Borrowed(edits))
+        };
+        let edits = fill_edits(&edits, &values)?;
         let original = read.reconciled.metadata.clone();
         let mut metadata = read.reconciled.metadata;
         apply_edits(&mut metadata, &edits)?;
@@ -987,6 +1030,38 @@ fn orientation_value(value: &Json) -> Option<u16> {
         .filter(|value| (1..=8).contains(value))
 }
 
+/// `edits` with each [`Edit::MatchedPosition`] decided for an image that holds `held`: the
+/// [`Edit::Position`] that sets it, or left out when the image keeps its position. An image with
+/// another capture time than the one matched is an error, whatever its position.
+pub(crate) fn matched_edits(
+    edits: &[Edit],
+    held: &TimeAndPosition,
+) -> Result<Vec<Edit>, EditError> {
+    let mut decided = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let Edit::MatchedPosition {
+            position,
+            capture_time,
+            keep_existing,
+        } = edit
+        else {
+            decided.push(edit.clone());
+            continue;
+        };
+        if held.capture_time != Some(*capture_time) {
+            return Err(EditError::CaptureTimeChanged);
+        }
+        if *keep_existing && held.position != ImagePosition::Missing {
+            continue;
+        }
+        decided.push(Edit::Position {
+            position: Some(position.clone()),
+            keep_other: false,
+        });
+    }
+    Ok(decided)
+}
+
 /// The editor's `edits` with their variables filled with one image's `values` (ADR 0017 U13-Q9;
 /// see the module comment), in order. A **Set** whose value is the same after filling is kept as
 /// it is; otherwise its value is cleaned ([`clean_filled`]) and, when it has no content left, the
@@ -1036,7 +1111,9 @@ fn fill_edits(edits: &[Edit], values: &VariableValues) -> Result<Vec<Edit>, Edit
                     filled.push(Edit::Locations { entries });
                 }
             }
-            Edit::Clear { .. } | Edit::Position { .. } => filled.push(edit.clone()),
+            Edit::Clear { .. } | Edit::Position { .. } | Edit::MatchedPosition { .. } => {
+                filled.push(edit.clone());
+            }
         }
     }
     Ok(filled)
@@ -1196,6 +1273,7 @@ fn is_zero(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ImageZone;
 
     fn number(text: &str) -> Value {
         Value::Number(text.to_string())
@@ -2235,6 +2313,81 @@ mod tests {
             fill_edits(&position_only, &VariableValues::default()).unwrap(),
             [Edit::Locations { entries: vec![] }]
         );
+    }
+
+    #[test]
+    fn a_matched_position_is_decided_by_the_image_and_beside_other_edits() {
+        let capture_time = ImageTime {
+            year: 2026,
+            month: 10,
+            day: 27,
+            hour: 14,
+            minute: 28,
+            second: 37,
+            nanosecond: 0,
+            zone: ImageZone::Missing,
+        };
+        let position = PositionEdit {
+            latitude: "59.5".to_string(),
+            longitude: "18.25".to_string(),
+            altitude: None,
+        };
+        let title = set("dc:title", text("A"));
+        let matched = |keep_existing| {
+            [
+                title.clone(),
+                Edit::MatchedPosition {
+                    position: position.clone(),
+                    capture_time,
+                    keep_existing,
+                },
+            ]
+        };
+        let sets = Edit::Position {
+            position: Some(position.clone()),
+            keep_other: false,
+        };
+        let held = |position| TimeAndPosition {
+            capture_time: Some(capture_time),
+            position,
+        };
+        let there = ImagePosition::Found {
+            latitude: 59.5,
+            longitude: 18.25,
+            origin: crate::PositionOrigin::Camera,
+        };
+        for (position, keep_existing, written) in [
+            (ImagePosition::Missing, true, true),
+            (ImagePosition::Missing, false, true),
+            (there, true, false),
+            (there, false, true),
+            (ImagePosition::Unusable, true, false),
+            (ImagePosition::Unusable, false, true),
+        ] {
+            let edits = matched_edits(&matched(keep_existing), &held(position)).unwrap();
+            let mut expected = vec![title.clone()];
+            expected.extend(written.then(|| sets.clone()));
+            assert_eq!(edits, expected, "{position:?} {keep_existing}");
+        }
+        for position in [ImagePosition::Missing, there] {
+            let changed = TimeAndPosition {
+                capture_time: None,
+                position,
+            };
+            assert!(matches!(
+                matched_edits(&matched(true), &changed),
+                Err(EditError::CaptureTimeChanged)
+            ));
+        }
+
+        // Without the image's own read it is refused, and changes nothing.
+        let mut metadata = Metadata::new();
+        let [_, alone] = matched(false);
+        assert!(matches!(
+            apply_edits(&mut metadata, &[alone]),
+            Err(EditError::Unsupported(_))
+        ));
+        assert_eq!(metadata.position_change(), None);
     }
 
     #[test]

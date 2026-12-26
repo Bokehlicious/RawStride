@@ -32,6 +32,8 @@
 //!   [`Event::MetadataRead`].
 //! - [`MetadataWorker::read_filter_values`] reads the reconciled filter values for many images.
 //! - [`MetadataWorker::read_positions`] reads positions in chunks, with progress and cancellation.
+//! - [`MetadataWorker::read_times_and_positions`] reads capture times with fraction and zone, and
+//!   positions, in the same way (ADR 0028 L7).
 //! - [`MetadataWorker::read_focus_point`] reads the camera's focus point (ADR 0027 W9a).
 //! - [`MetadataWorker::read_editor_crop`] reads the editor's crop without ExifTool (ADR 0027 W10).
 //! - [`MetadataWorker::read_camera_data`] reads the grouped tags of one image file (ADR 0023 A1).
@@ -126,10 +128,13 @@ use crate::write_pool::{
 };
 use crate::{
     CameraData, CatalogValues, EditorCrop, FilterValues, FocusPoint, Position, Rating, Result,
-    WriteError,
+    TimeAndPosition, WriteError,
 };
 
 const REQUEST_CAPACITY: usize = 8;
+
+/// The images in one chunk of a read with progress.
+const READ_CHUNK: usize = 50;
 
 type CatalogRead = (PathBuf, std::result::Result<CatalogValues, String>);
 
@@ -181,7 +186,10 @@ pub type PositionRead = (
     std::result::Result<(Option<Position>, bool, Option<Position>), String>,
 );
 
-/// Shared cancellation flag for a queued position read.
+/// One image's capture time and position (ADR 0028 L7), or the read error.
+pub type TimeAndPositionRead = (PathBuf, std::result::Result<TimeAndPosition, String>);
+
+/// Shared cancellation flag for a queued position read, or time and position read.
 #[derive(Clone, Debug, Default)]
 pub struct PositionsCancel {
     cancelled: Arc<AtomicBool>,
@@ -258,6 +266,18 @@ pub enum Event {
         total: usize,
     },
     PositionsFinished {
+        id: RequestId,
+        cancelled: bool,
+    },
+    /// One chunk of [`MetadataWorker::read_times_and_positions`] in input order, with cumulative
+    /// progress.
+    TimesAndPositionsRead {
+        id: RequestId,
+        results: Vec<TimeAndPositionRead>,
+        done: usize,
+        total: usize,
+    },
+    TimesAndPositionsFinished {
         id: RequestId,
         cancelled: bool,
     },
@@ -413,6 +433,7 @@ impl Command {
                 | Request::DeleteFolder { .. } => true,
                 Request::ReadFilterValues { .. }
                 | Request::ReadPositions { .. }
+                | Request::ReadTimesAndPositions { .. }
                 | Request::ReadCatalogValues { .. }
                 | Request::Read { .. }
                 | Request::ReadMetadata { .. }
@@ -432,6 +453,11 @@ enum Request {
         images: Vec<PathBuf>,
     },
     ReadPositions {
+        id: RequestId,
+        images: Vec<PathBuf>,
+        cancel: PositionsCancel,
+    },
+    ReadTimesAndPositions {
         id: RequestId,
         images: Vec<PathBuf>,
         cancel: PositionsCancel,
@@ -647,6 +673,23 @@ impl MetadataWorker {
         let id = self.next_request_id();
         let cancel = PositionsCancel::default();
         self.submit(Request::ReadPositions {
+            id,
+            images,
+            cancel: cancel.clone(),
+        })?;
+        Ok((id, cancel))
+    }
+
+    /// Queues a read of capture times and positions (ADR 0028 L7), as
+    /// [`MetadataWorker::read_positions`] does. Answered with [`Event::TimesAndPositionsRead`] and
+    /// [`Event::TimesAndPositionsFinished`].
+    pub fn read_times_and_positions(
+        &mut self,
+        images: Vec<PathBuf>,
+    ) -> std::result::Result<(RequestId, PositionsCancel), SubmitError> {
+        let id = self.next_request_id();
+        let cancel = PositionsCancel::default();
+        self.submit(Request::ReadTimesAndPositions {
             id,
             images,
             cancel: cancel.clone(),
@@ -1222,15 +1265,14 @@ impl WriteHeader {
     }
 
     /// The write's event from the pool's answer (T266): a too old ExifTool is
-    /// [`WriteError::ExifToolTooOld`], a failed start and a lost job [`WriteError::Other`] with
-    /// their text, as with the worker's own process.
+    /// [`WriteError::ExifToolTooOld`], a failed start [`WriteError::Other`] with its text, as with
+    /// the worker's own process. A lost job is [`WriteError::Lost`]: it may have changed the file.
     fn answered(self, answer: JobAnswer<Event>) -> Event {
         match answer {
             JobAnswer::Done(event) => event,
             JobAnswer::TooOld(_) => self.failed(WriteError::ExifToolTooOld),
-            JobAnswer::StartFailed(text) | JobAnswer::Lost(text) => {
-                self.failed(WriteError::Other(text))
-            }
+            JobAnswer::StartFailed(text) => self.failed(WriteError::Other(text)),
+            JobAnswer::Lost(text) => self.failed(WriteError::Lost(text)),
             // The worker never discards; said all the same rather than lost.
             JobAnswer::Discarded => {
                 self.failed(WriteError::Other("the write was not started".into()))
@@ -1438,7 +1480,9 @@ fn handle(
     events: &SyncSender<Event>,
 ) -> Option<Event> {
     let (running, start_error) = match &request {
-        Request::ReadEditorCrop { .. } | Request::ReadPositions { .. } => (None, None),
+        Request::ReadEditorCrop { .. }
+        | Request::ReadPositions { .. }
+        | Request::ReadTimesAndPositions { .. } => (None, None),
         #[cfg(windows)]
         Request::ChangeFolder { .. }
         | Request::UndoFolderChange { .. }
@@ -1452,6 +1496,9 @@ fn handle(
     let event = match request {
         Request::ReadPositions { id, images, cancel } => {
             return read_positions(own, options, events, id, &images, &cancel);
+        }
+        Request::ReadTimesAndPositions { id, images, cancel } => {
+            return read_times_and_positions(own, options, events, id, &images, &cancel);
         }
         Request::ReadFilterValues { id, images } => {
             let values = match running {
@@ -1724,15 +1771,13 @@ fn read_positions(
     images: &[PathBuf],
     cancel: &PositionsCancel,
 ) -> Option<Event> {
-    let total = images.len();
-    let mut done = 0;
-    'chunks: for chunk in images.chunks(50) {
-        if cancel.is_cancelled() {
-            break;
-        }
-        own.discard_broken();
-        let results = match own.backend() {
-            Ok(running) => running
+    read_chunks(
+        own,
+        events,
+        images,
+        cancel,
+        |running, chunk| {
+            running
                 .tool
                 .read_metadata_many(chunk, options.fallback)
                 .into_iter()
@@ -1749,19 +1794,92 @@ fn read_positions(
                         .map_err(|error| error.to_string());
                     (path, result)
                 })
-                .collect(),
-            Err(reason) => chunk
-                .iter()
-                .map(|path| (path.clone(), Err(reason.clone())))
-                .collect(),
-        };
-        done += chunk.len();
-        let mut event = Event::PositionsRead {
+                .collect()
+        },
+        |results, done, total| Event::PositionsRead {
             id,
             results,
             done,
             total,
+        },
+    )?;
+    Some(Event::PositionsFinished {
+        id,
+        cancelled: cancel.is_cancelled(),
+    })
+}
+
+fn read_times_and_positions(
+    own: &mut OwnProcess<'_>,
+    options: &EditOptions,
+    events: &SyncSender<Event>,
+    id: RequestId,
+    images: &[PathBuf],
+    cancel: &PositionsCancel,
+) -> Option<Event> {
+    read_chunks(
+        own,
+        events,
+        images,
+        cancel,
+        |running, chunk| match running
+            .tool
+            .read_times_and_positions(chunk, options.fallback)
+        {
+            Ok(reads) => reads
+                .into_iter()
+                .map(|(path, read)| (path, read.map_err(|error| error.to_string())))
+                .collect(),
+            Err(error) => failed_chunk(chunk, &error.to_string()),
+        },
+        |results, done, total| Event::TimesAndPositionsRead {
+            id,
+            results,
+            done,
+            total,
+        },
+    )?;
+    Some(Event::TimesAndPositionsFinished {
+        id,
+        cancelled: cancel.is_cancelled(),
+    })
+}
+
+/// The same error for every image of a chunk.
+fn failed_chunk<T>(
+    chunk: &[PathBuf],
+    reason: &str,
+) -> Vec<(PathBuf, std::result::Result<T, String>)> {
+    chunk
+        .iter()
+        .map(|path| (path.clone(), Err(reason.to_owned())))
+        .collect()
+}
+
+/// Reads `images` in chunks and publishes `event` for each, until all are read or `cancel` is set.
+/// No chunk is published after [`PositionsCancel::cancel`] has returned. `None` when the event
+/// receiver is gone.
+fn read_chunks<T>(
+    own: &mut OwnProcess<'_>,
+    events: &SyncSender<Event>,
+    images: &[PathBuf],
+    cancel: &PositionsCancel,
+    read: impl Fn(&mut Running, &[PathBuf]) -> Vec<(PathBuf, std::result::Result<T, String>)>,
+    event: impl Fn(Vec<(PathBuf, std::result::Result<T, String>)>, usize, usize) -> Event,
+) -> Option<()> {
+    let total = images.len();
+    let mut done = 0;
+    for chunk in images.chunks(READ_CHUNK) {
+        if cancel.is_cancelled() {
+            break;
+        }
+        own.discard_broken();
+        let results = match own.backend() {
+            Ok(running) => read(running, chunk),
+            Err(reason) => failed_chunk(chunk, &reason),
         };
+        done += chunk.len();
+        let mut event = event(results, done, total);
         // A full event queue must not hold an obsolete chunk until after cancellation.
         loop {
             let sent = {
@@ -1770,7 +1888,7 @@ fn read_positions(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 if cancel.is_cancelled() {
-                    break 'chunks;
+                    return Some(());
                 }
                 events.try_send(event)
             };
@@ -1784,10 +1902,7 @@ fn read_positions(
             }
         }
     }
-    Some(Event::PositionsFinished {
-        id,
-        cancelled: cancel.is_cancelled(),
-    })
+    Some(())
 }
 
 /// A write with the worker's own process: without a setup [`WriteError::NoJournal`], with a too
@@ -2063,6 +2178,7 @@ mod tests {
     use crate::safe_write::NoImageCheck;
     use crate::test_support::{FakeFactory, fake_args, fake_exiftool};
     use crate::value::{Metadata, PositionSource};
+    use crate::{ImagePosition, ImageTime, ImageZone, PositionOrigin};
     use std::io::Write as _;
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -2607,6 +2723,258 @@ mod tests {
         }
     }
 
+    fn capture_time(zone: ImageZone) -> ImageTime {
+        ImageTime {
+            year: 2026,
+            month: 10,
+            day: 27,
+            hour: 15,
+            minute: 28,
+            second: 37,
+            nanosecond: 250_000_000,
+            zone,
+        }
+    }
+
+    const NOTHING: TimeAndPosition = TimeAndPosition {
+        capture_time: None,
+        position: ImagePosition::Missing,
+    };
+
+    fn times_chunk(
+        worker: &MetadataWorker,
+        expected_id: RequestId,
+        progress: (usize, usize),
+    ) -> Vec<TimeAndPositionRead> {
+        match next_event(worker) {
+            Event::TimesAndPositionsRead {
+                id,
+                results,
+                done,
+                total,
+            } => {
+                assert_eq!(id, expected_id);
+                assert_eq!((done, total), progress);
+                results
+            }
+            other => panic!("expected a chunk of times and positions, got {other:?}"),
+        }
+    }
+
+    fn times_finished(worker: &MetadataWorker, expected_id: RequestId, expected_cancelled: bool) {
+        match next_event(worker) {
+            Event::TimesAndPositionsFinished { id, cancelled } => {
+                assert_eq!((id, cancelled), (expected_id, expected_cancelled));
+            }
+            other => panic!("expected the end of the read, got {other:?}"),
+        }
+    }
+
+    fn empty_images(images: &[PathBuf]) -> HashMap<PathBuf, std::result::Result<Metadata, String>> {
+        images
+            .iter()
+            .map(|path| (path.clone(), Ok(Metadata::new())))
+            .collect()
+    }
+
+    /// Each image's own answer, with an unreadable image between two others.
+    #[test]
+    fn times_and_positions_are_answered_per_image_in_order() {
+        let images: Vec<_> = ["d.jpg", "a.arw", "c.jpg", "b.arw", "e.jpg"]
+            .map(PathBuf::from)
+            .into();
+        let mut camera = Metadata::new();
+        camera.insert_position(position(PositionSource::Camera), false);
+        let mut added = Metadata::new();
+        added.insert_position(position(PositionSource::Xmp), true);
+        let mut unusable = Metadata::new();
+        unusable.set_has_xmp_gps(true);
+        let factory = positions_factory()
+            .with_images(
+                images
+                    .iter()
+                    .cloned()
+                    .zip([
+                        Ok(camera),
+                        Ok(added),
+                        Err("unreadable image".into()),
+                        Ok(unusable),
+                        Ok(Metadata::new()),
+                    ])
+                    .collect(),
+            )
+            .with_capture_times(
+                [
+                    (images[0].clone(), capture_time(ImageZone::Minutes(-330))),
+                    (images[1].clone(), capture_time(ImageZone::Missing)),
+                    (images[3].clone(), capture_time(ImageZone::Unreadable)),
+                ]
+                .into(),
+            );
+        let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None).unwrap();
+        let (id, _) = worker.read_times_and_positions(images.clone()).unwrap();
+        let found = |origin| ImagePosition::Found {
+            latitude: 59.5,
+            longitude: 18.25,
+            origin,
+        };
+        let answers = [
+            Ok(TimeAndPosition {
+                capture_time: Some(capture_time(ImageZone::Minutes(-330))),
+                position: found(PositionOrigin::Camera),
+            }),
+            Ok(TimeAndPosition {
+                capture_time: Some(capture_time(ImageZone::Missing)),
+                position: found(PositionOrigin::Added),
+            }),
+            Err(crate::Error::ExifTool("unreadable image".into()).to_string()),
+            Ok(TimeAndPosition {
+                capture_time: Some(capture_time(ImageZone::Unreadable)),
+                position: ImagePosition::Unusable,
+            }),
+            Ok(NOTHING),
+        ];
+        let expected: Vec<_> = images.into_iter().zip(answers).collect();
+        assert_eq!(times_chunk(&worker, id, (5, 5)), expected);
+        times_finished(&worker, id, false);
+    }
+
+    #[test]
+    fn a_failed_batch_of_times_and_positions_fails_each_of_its_images() {
+        let images = position_paths(120);
+        let factory = positions_factory()
+            .with_images(empty_images(&images))
+            .with_failed_batch(images[50].clone());
+        let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None).unwrap();
+        let (id, _) = worker.read_times_and_positions(images.clone()).unwrap();
+        let failure = crate::Error::ExifTool("fake backend: batch failed".into()).to_string();
+        for (paths, done) in images.chunks(50).zip([50, 100, 120]) {
+            let answer = if done == 100 {
+                Err(failure.clone())
+            } else {
+                Ok(NOTHING)
+            };
+            let expected: Vec<_> = paths
+                .iter()
+                .map(|path| (path.clone(), answer.clone()))
+                .collect();
+            assert_eq!(times_chunk(&worker, id, (done, 120)), expected);
+        }
+        times_finished(&worker, id, false);
+        let (empty_id, _) = worker.read_times_and_positions(Vec::new()).unwrap();
+        times_finished(&worker, empty_id, false);
+    }
+
+    #[test]
+    fn times_and_positions_report_a_failed_start_for_each_image() {
+        let images = position_paths(2);
+        let factory = positions_factory().with_start_error("no backend");
+        let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None).unwrap();
+        let (id, _) = worker.read_times_and_positions(images.clone()).unwrap();
+        let results = times_chunk(&worker, id, (2, 2));
+        assert_eq!(results.len(), images.len());
+        for ((path, result), image) in results.iter().zip(&images) {
+            assert_eq!(path, image);
+            assert!(result.as_ref().unwrap_err().contains("no backend"));
+        }
+        times_finished(&worker, id, false);
+    }
+
+    #[test]
+    fn cancelling_times_and_positions_discards_the_chunk_being_read() {
+        let images = position_paths(120);
+        let second_chunk = images[50].clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let resume_rx = Mutex::new(resume_rx);
+        let factory = positions_factory()
+            .with_images(empty_images(&images))
+            .before_read(move |paths| {
+                if paths.first() == Some(&second_chunk) {
+                    entered_tx.send(()).unwrap();
+                    resume_rx
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("the test did not let the second chunk go on");
+                }
+            });
+        let log = factory.log();
+        let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None).unwrap();
+        let (id, cancel) = worker.read_times_and_positions(images).unwrap();
+        assert_eq!(times_chunk(&worker, id, (50, 120)).len(), 50);
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the read of the second chunk did not begin");
+        cancel.cancel();
+        resume_tx.send(()).unwrap();
+        times_finished(&worker, id, true);
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "read_times_and_positions 0.jpg",
+                "read_times_and_positions 50.jpg"
+            ]
+        );
+    }
+
+    #[test]
+    fn times_and_positions_queued_after_a_write_see_the_new_position() {
+        let journal = TempDir::new("times-write-journal");
+        let image = journal.path().join("a.jpg");
+        let written = position(PositionSource::Xmp);
+        for processes in [1, 2] {
+            let factory =
+                positions_factory().with_images(empty_images(std::slice::from_ref(&image)));
+            let mut setup = test_setup(journal.path());
+            setup.write_processes = processes;
+            let mut worker =
+                MetadataWorker::start_with_backend(Arc::new(factory), Some(setup)).unwrap();
+            let write = worker
+                .write_edits(
+                    image.clone(),
+                    vec![Edit::Position {
+                        position: Some(PositionEdit {
+                            latitude: written.latitude.clone(),
+                            longitude: written.longitude.clone(),
+                            altitude: None,
+                        }),
+                        keep_other: false,
+                    }],
+                )
+                .unwrap();
+            let (id, _) = worker
+                .read_times_and_positions(vec![image.clone()])
+                .unwrap();
+            assert!(
+                matches!(next_event(&worker), Event::EditsWritten { id, result: Ok(_), .. } if id == write)
+            );
+            let expected = TimeAndPosition {
+                capture_time: None,
+                position: ImagePosition::Found {
+                    latitude: 59.5,
+                    longitude: 18.25,
+                    origin: PositionOrigin::Added,
+                },
+            };
+            assert_eq!(
+                times_chunk(&worker, id, (1, 1)),
+                [(image.clone(), Ok(expected))]
+            );
+            times_finished(&worker, id, false);
+        }
+    }
+
+    #[test]
+    fn a_read_of_times_and_positions_keeps_the_delete_listing() {
+        let request = Request::ReadTimesAndPositions {
+            id: 1,
+            images: Vec::new(),
+            cancel: PositionsCancel::default(),
+        };
+        assert!(!Command::Run(request).invalidates_delete_listing());
+    }
+
     #[test]
     fn filter_read_reports_start_errors_per_image_and_accepts_empty_requests() {
         let program = std::env::temp_dir().join(format!(
@@ -2686,6 +3054,8 @@ mod tests {
                     | Event::FilterValuesRead { .. }
                     | Event::PositionsRead { .. }
                     | Event::PositionsFinished { .. }
+                    | Event::TimesAndPositionsRead { .. }
+                    | Event::TimesAndPositionsFinished { .. }
                     | Event::CatalogValuesRead { .. }
                     | Event::OrientationWritten { .. }
                     | Event::CaptureTimeWritten { .. }
@@ -4692,6 +5062,59 @@ mod tests {
         }
     }
 
+    /// Only a lost job may have changed its file; the others were never started.
+    #[test]
+    fn a_lost_job_is_told_from_one_that_never_started() {
+        let path = PathBuf::from("a.jpg");
+        let headers = [
+            WriteHeader::Rating {
+                id: 1,
+                path: path.clone(),
+                rating: Rating {
+                    stars: Some(1),
+                    label: None,
+                },
+            },
+            WriteHeader::Orientation {
+                id: 1,
+                path: path.clone(),
+                orientation: 6,
+            },
+            WriteHeader::CaptureTime {
+                id: 1,
+                path: path.clone(),
+                change: CaptureTimeChange {
+                    expected: "2026:07:15 12:00:00".into(),
+                    shift_seconds: 0,
+                    zone_minutes: None,
+                },
+            },
+            WriteHeader::Edits { id: 1, path },
+        ];
+        let text = || "the text".to_string();
+        for header in headers {
+            let error = |answer| match header.clone().answered(answer) {
+                Event::RatingWritten { result, .. } => result.err(),
+                Event::OrientationWritten { result, .. } => result.err(),
+                Event::CaptureTimeWritten { result, .. } => result.err(),
+                Event::EditsWritten { result, .. } => result.err(),
+                other => panic!("expected a write's answer, got {other:?}"),
+            };
+            assert_eq!(
+                error(JobAnswer::Lost(text())),
+                Some(WriteError::Lost(text()))
+            );
+            assert_eq!(
+                error(JobAnswer::StartFailed(text())),
+                Some(WriteError::Other(text()))
+            );
+            assert!(matches!(
+                error(JobAnswer::Discarded),
+                Some(WriteError::Other(_))
+            ));
+        }
+    }
+
     /// T266: the worker with several write processes, over the fake ExifTool's `slow` mode (a
     /// command naming a file with [`SLOW_MARKER`] is answered after [`SLOW_WAIT`]). The fake
     /// cannot be written through, so every write answers an error; what is checked is when and
@@ -4750,6 +5173,8 @@ mod tests {
                 | Event::FilterValuesRead { id, .. }
                 | Event::PositionsRead { id, .. }
                 | Event::PositionsFinished { id, .. }
+                | Event::TimesAndPositionsRead { id, .. }
+                | Event::TimesAndPositionsFinished { id, .. }
                 | Event::CatalogValuesRead { id, .. }
                 | Event::RatingWritten { id, .. }
                 | Event::OrientationWritten { id, .. }

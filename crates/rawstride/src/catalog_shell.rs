@@ -537,6 +537,30 @@ impl CatalogShell {
         poll
     }
 
+    /// Waits for the answers to those of the batches `numbers` that are in flight, and gives the
+    /// numbers of the batches the catalog has made, in the order they were sent. The answers stay
+    /// for the next poll. The writer answers in that order too, so this waits no longer than
+    /// [`Self::turn_off`] does.
+    pub fn wait_for(&mut self, numbers: &[u64]) -> Vec<u64> {
+        let mut made = Vec::new();
+        for pending in &mut self.pending {
+            let Some(number) = pending.number.filter(|number| numbers.contains(number)) else {
+                continue;
+            };
+            // Without an answer the writer has ended, which the next poll finds.
+            let Ok(result) = pending.reply.recv() else {
+                continue;
+            };
+            if result.is_ok() {
+                made.push(number);
+            }
+            let (sender, reply) = mpsc::channel();
+            let _ = sender.send(result);
+            pending.reply = reply;
+        }
+        made
+    }
+
     pub fn see_volumes(&mut self, drives: &[Drive]) -> Option<u64> {
         if self.state != CatalogState::Open {
             return None;
@@ -720,6 +744,70 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn waited_answers_stay_for_the_poll_or_the_close_with_their_errors_and_receipts() {
+        for turned_off in [false, true] {
+            let dir = TempDir::new();
+            let mut shell = CatalogShell::new(Some(dir.catalog_path()));
+            shell.turn_on();
+            let first = shell.write(vec![add_root(VOLUME, "Photos", 'E')]).unwrap();
+            let receipt = shell.write_with_receipt(Vec::new()).unwrap();
+            let failed = shell.write(vec![add_root("", "Invalid", 'E')]).unwrap();
+            let last = shell.write(Vec::new()).unwrap();
+            assert_eq!(shell.wait_for(&[last, failed, first]), [first, last]);
+            // Again gives the same, and nothing has been taken.
+            assert_eq!(shell.wait_for(&[first]), [first]);
+            assert_eq!(shell.pending_writes(), 4);
+            assert!(
+                receipt.try_recv().is_err(),
+                "not waited for, so not signalled"
+            );
+
+            let error = CatalogError::InvalidRecord("volume_key".into());
+            let mut errors = if turned_off {
+                shell.turn_off()
+            } else {
+                Vec::new()
+            };
+            // The writer answers in order, so the answer to `last` came after the receipt's.
+            let poll = shell.poll_with_reports();
+            errors.extend(poll.errors);
+            assert_eq!(errors, std::slice::from_ref(&error));
+            assert_eq!(receipt.try_recv(), Ok(()));
+            let results: Vec<_> = poll
+                .batches
+                .iter()
+                .map(|(number, result)| (*number, result.as_ref().err()))
+                .collect();
+            assert_eq!(
+                results,
+                [(first, None), (failed, Some(&error)), (last, None)]
+            );
+            assert!(!shell.has_pending_writes());
+            assert!(shell.poll_with_reports().batches.is_empty());
+        }
+    }
+
+    #[test]
+    fn waiting_for_an_answer_that_never_comes_ends_and_leaves_it_to_the_poll() {
+        let dir = TempDir::new();
+        let mut shell = CatalogShell::new(Some(dir.catalog_path()));
+        shell.turn_on();
+        // The writer has ended without a reply.
+        let (sender, reply) = mpsc::channel();
+        drop(sender);
+        shell.pending.push(PendingWrite {
+            reply,
+            committed: None,
+            number: Some(7),
+        });
+        assert!(shell.wait_for(&[7]).is_empty());
+        let poll = shell.poll_with_reports();
+        assert_eq!(poll.errors, [CatalogError::Closed]);
+        assert_eq!(poll.batches, [(7, Err(CatalogError::Closed))]);
+        assert_eq!(shell.state(), &CatalogState::Failed(CatalogError::Closed));
     }
 
     #[test]

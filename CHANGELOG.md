@@ -50,7 +50,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - Collections: a section below Catalog in the library's Catalog mode, with your smart collections
   and the number of images in each. The plus sign on its heading makes one: a name, and rules of
   which an image must match all, any or none. A click opens a tab with the images that match, and
-  the tab and the number follow the catalog. Edit… and Remove… are in a collection's right-click
+  the tab and the number follow the catalog. A rule can ask for a folder or a disk, and follows when
+  RawStride renames or moves the folder. Save as Smart Collection…, in the Catalog menu and in
+  View ▸ Filter, makes one of what a tab is searched and filtered by. Edit… and Remove… are in a collection's right-click
   menu; removing a collection removes no image.
 
 #### Interface
@@ -64,6 +66,17 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   images whose place is seen on the map, and follows when you drag, zoom or resize it. Ticking it
   unticks "Show only images without a position". Marked images and the current image stay so when
   they leave the area.
+- Edit ▸ Match GPX Track… gives images positions from GPX files, by the time each was taken: the
+  marked images or all shown. The window shows the tracks and the images on a map, and counts those
+  that get a position and those that do not, with the reason. You choose the time zone of images
+  without one, the longest gap in the track, whether images that have a position are left as they
+  are, and whether the altitude goes along. Write {n} Images writes the positions while you go on
+  working; Tasks and the status line show how far it is, and Stop in Tasks ends it. When it is
+  done, a window says how many images got a position, how many were left as they were and which ones
+  failed; if you have gone to another tab, it waits until you are back. An image that could not be
+  written is listed in Tasks too. Mark Written Images in that window marks exactly the images that
+  got a position, so that Remove Position can take it away from them again; those that the tab does
+  not show, for example because of a filter, are not marked, and the window says how many they are.
 
 ### Changed
 
@@ -83,6 +96,23 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - The RAW/JPEG button in the status bar, the R key and View ▸ RAW ↔ JPEG are off while the current
   image is a JPEG or TIFF file, which is always shown as itself; the button's tooltip says why. The
   mode chosen for RAW files is kept.
+- Rating, turning, or moving thousands of marked images to `_picked` or `_rejected` no longer stops
+  the window for seconds.
+- A filter with File Name as its only row now shows every image whose name matches. Images that the
+  program had not read anything from yet were left out.
+
+#### Saving
+
+- Two changes to one image are saved one after the other also when its folder is spelled with
+  different upper and lower case, such as `D:\Photos` and `d:\photos`; before, one of them could be
+  lost.
+
+#### TIFF files
+
+- A damaged or specially made TIFF that says it is enormous no longer closes RawStride: it gives an
+  error message, as other files that cannot be read. The limit of 4 GB now counts all the memory an
+  image needs, so a 16-bit color TIFF over about 470 megapixels is refused, also when the PC has the
+  memory.
 
 ## [0.12.0] - 2026-12-20
 

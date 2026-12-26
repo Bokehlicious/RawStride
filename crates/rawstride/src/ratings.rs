@@ -123,10 +123,58 @@ impl fmt::Display for RatingRefused {
 
 impl std::error::Error for RatingRefused {}
 
-#[derive(Clone, Debug)]
-struct PendingWrite {
-    path: PathBuf,
-    rating: Rating,
+/// The writes not sent yet, in order, at most one for each path. The ratings and the orientations
+/// use it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WriteQueue<V> {
+    writes: VecDeque<(PathBuf, V)>,
+    /// The number of each queued path: its place in `writes` plus `first`.
+    numbers: HashMap<PathBuf, usize>,
+    /// The number of the front write: how many have been taken.
+    first: usize,
+}
+
+impl<V> WriteQueue<V> {
+    /// Queues `value` for `path` last, or in the place of the path's queued write. Returns whether
+    /// a write was added.
+    pub(crate) fn put(&mut self, path: PathBuf, value: V) -> bool {
+        let place = self
+            .numbers
+            .get(&path)
+            .and_then(|number| number.checked_sub(self.first));
+        if let Some((_, queued)) = place.and_then(|place| self.writes.get_mut(place)) {
+            *queued = value;
+            return false;
+        }
+        self.numbers
+            .insert(path.clone(), self.first + self.writes.len());
+        self.writes.push_back((path, value));
+        true
+    }
+
+    pub(crate) fn front(&self) -> Option<&(PathBuf, V)> {
+        self.writes.front()
+    }
+
+    pub(crate) fn pop_front(&mut self) {
+        if let Some((path, _)) = self.writes.pop_front() {
+            self.numbers.remove(&path);
+            self.first += 1;
+        }
+    }
+
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.numbers.contains_key(path)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.writes.len()
+    }
+
+    /// The queued paths, in order.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.writes.iter().map(|(path, _)| path)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -152,7 +200,7 @@ struct WriteFailure {
 #[derive(Clone, Debug, Default)]
 pub struct RatingStore {
     entries: HashMap<PathBuf, RatingEntry>,
-    queued: VecDeque<PendingWrite>,
+    queued: WriteQueue<Rating>,
     sent: BTreeMap<RequestId, SentWrite>,
     // Queued and sent writes can coexist for the same path.
     pending_counts: HashMap<PathBuf, usize>,
@@ -241,7 +289,7 @@ impl RatingStore {
     /// Whether a write for `path` is queued and not yet sent to the metadata worker. The store's
     /// keys are absolute paths, so `path` is passed absolute.
     pub fn is_queued(&self, path: &Path) -> bool {
-        self.queued.iter().any(|write| write.path == path)
+        self.queued.contains(path)
     }
 
     /// Whether a write for `path` is queued or sent and has no answer yet (`path` absolute): a move
@@ -283,11 +331,8 @@ impl RatingStore {
         let entry = self.entries.entry(path.clone()).or_default();
         entry.shown = Some(rating.clone());
 
-        if let Some(queued) = self.queued.iter_mut().find(|write| write.path == path) {
-            queued.rating = rating;
-        } else {
-            *self.pending_counts.entry(path.clone()).or_default() += 1;
-            self.queued.push_back(PendingWrite { path, rating });
+        if self.queued.put(path.clone(), rating) {
+            *self.pending_counts.entry(path).or_default() += 1;
         }
     }
 
@@ -299,26 +344,20 @@ impl RatingStore {
     /// Sends writes in key order. Back-pressure keeps the remaining writes queued.
     pub fn pump(&mut self, writer: &mut impl RatingWriter) -> Vec<String> {
         let mut failures = Vec::new();
-        while let Some(write) = self.queued.front().cloned() {
-            match writer.write_rating(write.path.clone(), write.rating.clone()) {
+        while let Some((path, rating)) = self.queued.front().cloned() {
+            match writer.write_rating(path.clone(), rating.clone()) {
                 Ok(id) => {
-                    let _ = self.queued.pop_front();
-                    if let Some(replaced) = self.sent.insert(
-                        id,
-                        SentWrite {
-                            path: write.path,
-                            rating: write.rating,
-                        },
-                    ) {
+                    self.queued.pop_front();
+                    if let Some(replaced) = self.sent.insert(id, SentWrite { path, rating }) {
                         self.complete_pending(&replaced.path);
                     }
                 }
                 Err(SubmitError::QueueFull) => break,
                 Err(SubmitError::Stopped) => {
-                    let _ = self.queued.pop_front();
-                    self.complete_pending(&write.path);
+                    self.queued.pop_front();
+                    self.complete_pending(&path);
                     if let Some(message) =
-                        self.fail_write(&write.path, None, worker_stopped_text().to_owned())
+                        self.fail_write(&path, None, worker_stopped_text().to_owned())
                     {
                         failures.push(message);
                     }
@@ -374,7 +413,7 @@ impl RatingStore {
         for path in paths {
             let entry = self.entries.entry(path.clone()).or_default();
             entry.confirmed = ratings.get(path).cloned();
-            let queued = self.queued.iter().any(|write| write.path == *path);
+            let queued = self.queued.contains(path);
             let newer_sent = self
                 .sent
                 .iter()
@@ -398,7 +437,7 @@ impl RatingStore {
         self.sent
             .values()
             .map(|write| &write.path)
-            .chain(self.queued.iter().map(|write| &write.path))
+            .chain(self.queued.paths())
             .filter(|path| seen.insert(*path))
             .cloned()
             .collect()
@@ -435,7 +474,7 @@ impl RatingStore {
     }
 
     fn has_newer_pending(&self, path: &Path, id: RequestId) -> bool {
-        self.queued.iter().any(|write| write.path == path)
+        self.queued.contains(path)
             || self
                 .sent
                 .iter()
@@ -479,9 +518,10 @@ pub(crate) fn absolute_path(path: &Path) -> Result<PathBuf, RatingRefused> {
 #[cfg(test)]
 mod tests {
     use super::{RatingKey, RatingRefused, RatingStore, RatingWriter, apply, rating_key_action};
+    use crate::rating_text::{failure_message, failures_text, worker_stopped_text};
     use egui::Key as K;
     use rawstride_metadata::{Rating, RequestId, SubmitError};
-    use std::collections::VecDeque;
+    use std::collections::{BTreeMap, HashMap, VecDeque};
     use std::path::{Path, PathBuf};
 
     const DIGITS: [K; 10] = [
@@ -1574,5 +1614,350 @@ mod tests {
         ];
         assert!(failed.contains(&last), "{last:?}");
         assert!(failed.contains(&reverse_last), "{reverse_last:?}");
+    }
+
+    #[test]
+    fn a_new_value_for_a_queued_write_takes_its_place_in_the_queue() {
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| image(&format!("queue-{name}.ARW")));
+        let mut store = RatingStore::default();
+        for path in [&a, &b, &c] {
+            assert_eq!(store.set(path, RatingKey::Stars(1)), Ok(()));
+        }
+        // a is taken, so the places of the others have moved.
+        let mut writer =
+            FakeWriter::with_responses([WriteResponse::Accept, WriteResponse::QueueFull]);
+        store.pump(&mut writer);
+
+        for path in [&d, &c, &a, &b] {
+            assert_eq!(store.set(path, RatingKey::Stars(2)), Ok(()));
+        }
+
+        store.pump(&mut writer);
+        let written: Vec<_> = writer
+            .requests
+            .into_iter()
+            .map(|(_, path, rating)| (path, rating.stars))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (a.clone(), Some(1)),
+                (b, Some(2)),
+                (c, Some(2)),
+                (d, Some(2)),
+                (a, Some(2))
+            ]
+        );
+    }
+
+    /// The store as it was before T703: every lookup searches the writes.
+    #[derive(Default)]
+    struct Model {
+        /// Confirmed and shown.
+        entries: HashMap<PathBuf, (Option<Rating>, Option<Rating>)>,
+        queued: Vec<(PathBuf, Rating)>,
+        sent: BTreeMap<RequestId, (PathBuf, Rating)>,
+        failures: Vec<(String, String)>,
+    }
+
+    impl Model {
+        fn current(&self, path: &Path) -> Rating {
+            let entry = self.entries.get(path).cloned().unwrap_or_default();
+            entry.1.or(entry.0).unwrap_or_default()
+        }
+
+        fn put(&mut self, path: &Path, rating: Rating) {
+            self.entries.entry(path.to_path_buf()).or_default().1 = Some(rating.clone());
+            match self.queued.iter_mut().find(|write| write.0 == path) {
+                Some(write) => write.1 = rating,
+                None => self.queued.push((path.to_path_buf(), rating)),
+            }
+        }
+
+        fn set_many(&mut self, paths: &[PathBuf], key: RatingKey) {
+            let currents: Vec<_> = paths.iter().map(|path| self.current(path)).collect();
+            // A batch toggles as one image that has the value only when all have it.
+            let all = currents.iter().all(|rating| match key {
+                RatingKey::Label(label) => rating.label.as_deref() == Some(label),
+                _ => rating.stars == Some(-1),
+            });
+            for (path, mut rating) in paths.iter().zip(currents) {
+                match key {
+                    RatingKey::Label(_) if !all => rating.label = None,
+                    RatingKey::Reject if !all => rating.stars = None,
+                    _ => {}
+                }
+                self.put(path, apply(&rating, key));
+            }
+        }
+
+        fn is_queued(&self, path: &Path) -> bool {
+            self.queued.iter().any(|write| write.0 == path)
+        }
+
+        fn newer(&self, path: &Path, id: RequestId) -> bool {
+            self.is_queued(path)
+                || self
+                    .sent
+                    .iter()
+                    .any(|(sent, write)| *sent > id && write.0 == path)
+        }
+
+        fn fail(&mut self, path: &Path, newer: bool, error: &str) -> String {
+            if let Some(entry) = self.entries.get_mut(path)
+                && !newer
+            {
+                entry.1 = entry.0.clone();
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            self.failures.push((name.clone(), error.to_owned()));
+            failure_message(&name, error)
+        }
+
+        fn pump(&mut self, writer: &mut FakeWriter) -> Vec<String> {
+            let mut failures = Vec::new();
+            while let Some((path, rating)) = self.queued.first().cloned() {
+                match writer.write_rating(path.clone(), rating.clone()) {
+                    Ok(id) => {
+                        self.queued.remove(0);
+                        self.sent.insert(id, (path, rating));
+                    }
+                    Err(SubmitError::QueueFull) => break,
+                    Err(SubmitError::Stopped) => {
+                        self.queued.remove(0);
+                        failures.push(self.fail(&path, false, worker_stopped_text()));
+                    }
+                }
+            }
+            failures
+        }
+
+        fn written(
+            &mut self,
+            id: RequestId,
+            path: &Path,
+            result: Result<(), String>,
+        ) -> Option<String> {
+            if self.sent.get(&id)?.0 != path {
+                return None;
+            }
+            let (_, rating) = self.sent.remove(&id)?;
+            let newer = self.newer(path, id);
+            if let Err(error) = result {
+                return Some(self.fail(path, newer, &error));
+            }
+            if let Some(entry) = self.entries.get_mut(path) {
+                entry.0 = Some(rating);
+                if !newer {
+                    entry.1 = entry.0.clone();
+                }
+            }
+            None
+        }
+
+        fn read(&mut self, id: RequestId, ratings: &HashMap<PathBuf, Rating>, paths: &[PathBuf]) {
+            for path in paths {
+                let newer = self.newer(path, id);
+                let entry = self.entries.entry(path.clone()).or_default();
+                entry.0 = ratings.get(path).cloned();
+                if !newer {
+                    entry.1 = entry.0.clone();
+                }
+            }
+        }
+
+        fn fail_sent(&mut self) -> Vec<String> {
+            let mut failures = Vec::new();
+            while let Some((id, (path, _))) = self.sent.pop_first() {
+                let newer = self.newer(&path, id);
+                failures.push(self.fail(&path, newer, worker_stopped_text()));
+            }
+            failures
+        }
+
+        fn pending_paths(&self) -> Vec<PathBuf> {
+            let mut paths: Vec<PathBuf> = Vec::new();
+            for (path, _) in self.sent.values().chain(&self.queued) {
+                if !paths.contains(path) {
+                    paths.push(path.clone());
+                }
+            }
+            paths
+        }
+
+        fn failure_text(&self) -> Option<String> {
+            let (name, error) = self.failures.last()?;
+            Some(match self.failures.len() {
+                1 => failure_message(name, error),
+                count => failures_text(count, name, error),
+            })
+        }
+    }
+
+    #[test]
+    fn long_sequences_give_the_same_as_a_store_that_searches_every_write() {
+        let mut seed = 703_u64;
+        let mut random = move |below: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below
+        };
+        // Each image in two spellings that are the same `Path`: a write keeps the first one.
+        let images: Vec<PathBuf> = (0..5)
+            .flat_map(|i| {
+                let name = format!("model-{i}.ARW");
+                [
+                    std::env::temp_dir().join(&name),
+                    std::env::temp_dir().join(".").join(&name),
+                ]
+            })
+            .collect();
+        assert_eq!(images[0], images[1]);
+        assert_ne!(images[0].as_os_str(), images[1].as_os_str());
+        let keys = [
+            RatingKey::Stars(0),
+            RatingKey::Stars(3),
+            RatingKey::Label("Red"),
+            RatingKey::ClearLabel,
+            RatingKey::Reject,
+        ];
+        let spelled = |writer: FakeWriter| -> Vec<_> {
+            writer
+                .requests
+                .into_iter()
+                .map(|(id, path, rating)| (id, path.into_os_string(), rating))
+                .collect()
+        };
+
+        let mut store = RatingStore::default();
+        let mut model = Model::default();
+        let mut next_id = 1;
+        for step in 0..30_000 {
+            let path = images[random(images.len())].clone();
+            let some: Vec<PathBuf> = (0..1 + random(6))
+                .map(|_| images[random(images.len())].clone())
+                .collect();
+            let key = keys[random(keys.len())];
+            // Mostly the number of a sent write, else one that may be unknown.
+            let id = match model.sent.keys().nth(random(4)) {
+                Some(id) => *id,
+                None => 1 + random(40) as RequestId,
+            };
+            match random(16) {
+                0 | 1 => {
+                    assert_eq!(store.set(&path, key), Ok(()));
+                    model.failures.clear();
+                    model.put(&path, apply(&model.current(&path), key));
+                }
+                2..=4 => {
+                    assert_eq!(store.set_many(&some, key), Ok(some.len()));
+                    model.failures.clear();
+                    model.set_many(&some, key);
+                }
+                5 => {
+                    assert_eq!(store.restore(&path, loaded_rating(2)), Ok(()));
+                    model.failures.clear();
+                    model.put(&path, loaded_rating(2));
+                }
+                6..=8 => {
+                    let mut responses: Vec<_> = (0..random(5))
+                        .map(|_| match random(8) {
+                            0 => WriteResponse::Stopped,
+                            _ => WriteResponse::Accept,
+                        })
+                        .collect();
+                    responses.push(WriteResponse::QueueFull);
+                    // Now and then the numbers start again, so a sent write is replaced.
+                    if random(100) == 0 {
+                        next_id = 1;
+                    }
+                    let [mut writer, mut expected] = [(); 2].map(|()| {
+                        let mut writer = FakeWriter::with_responses(responses.clone());
+                        writer.next_id = next_id;
+                        writer
+                    });
+                    // What a copy sends does not change the store.
+                    store.clone().pump(&mut FakeWriter::default());
+                    assert_eq!(store.pump(&mut writer), model.pump(&mut expected), "{step}");
+                    next_id = writer.next_id;
+                    assert_eq!(spelled(writer), spelled(expected), "{step}");
+                }
+                9..=12 => {
+                    // Sometimes for another path than the one sent.
+                    let path = match model.sent.get(&id) {
+                        Some((sent, _)) if random(8) != 0 => sent.clone(),
+                        _ => path,
+                    };
+                    let result = match random(3) {
+                        0 => Err(format!("failed {step}")),
+                        _ => Ok(()),
+                    };
+                    assert_eq!(
+                        store.sent_rating(id, &path),
+                        model
+                            .sent
+                            .get(&id)
+                            .filter(|write| write.0 == path)
+                            .map(|write| write.1.clone())
+                    );
+                    assert_eq!(
+                        store.written(id, &path, result.clone()),
+                        model.written(id, &path, result),
+                        "{step}"
+                    );
+                }
+                13 => {
+                    let ratings = some
+                        .iter()
+                        .skip(1)
+                        .map(|path| (path.clone(), loaded_rating(random(6) as i8)))
+                        .collect();
+                    store.read(id, &ratings, &some);
+                    model.read(id, &ratings, &some);
+                }
+                14 => {
+                    let pending = model.pending_paths();
+                    store.prune(|kept| kept == path);
+                    model
+                        .entries
+                        .retain(|kept, _| *kept == path || pending.contains(kept));
+                }
+                _ if random(10) == 0 => {
+                    assert_eq!(store.fail_sent(), model.fail_sent(), "{step}")
+                }
+                _ => {}
+            }
+
+            assert_eq!(
+                store.pending(),
+                model.queued.len() + model.sent.len(),
+                "{step}"
+            );
+            assert_eq!(store.pending_paths(), model.pending_paths(), "{step}");
+            assert_eq!(store.failure_text(), model.failure_text(), "{step}");
+            for path in &images {
+                let entry = model.entries.get(path);
+                assert_eq!(store.contains(path), entry.is_some(), "{step}");
+                assert_eq!(
+                    store
+                        .entries
+                        .get(path)
+                        .map(|entry| (entry.confirmed.clone(), entry.shown.clone())),
+                    entry.cloned(),
+                    "{step}"
+                );
+                assert_eq!(store.is_queued(path), model.is_queued(path), "{step}");
+                // The number of unanswered writes, also when they are several.
+                let writes = model.queued.iter().chain(model.sent.values());
+                let count = writes.filter(|write| write.0 == *path).count();
+                assert_eq!(store.is_pending(path), count != 0, "{step}");
+                assert_eq!(
+                    store.pending_counts.get(path).copied().unwrap_or(0),
+                    count,
+                    "{step}"
+                );
+            }
+        }
     }
 }

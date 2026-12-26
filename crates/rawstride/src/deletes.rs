@@ -192,6 +192,8 @@ struct DeleteEntry {
 struct DeleteIndices {
     unsent: VecDeque<usize>,
     unanswered: VecDeque<usize>,
+    /// The entries not skipped, answered or not.
+    held: usize,
 }
 
 /// The deletes of one confirmation (ADR 0018 §2.3, B-Q10), as `Batch` is for the moves: each
@@ -217,6 +219,7 @@ impl DeleteBatch {
                 let indices = by_path.entry(image.clone()).or_default();
                 indices.unsent.push_back(index);
                 indices.unanswered.push_back(index);
+                indices.held += 1;
                 DeleteEntry {
                     image,
                     previous_unsent: index.checked_sub(1),
@@ -236,9 +239,9 @@ impl DeleteBatch {
 
     /// Whether `image` is one of the batch's images and is not skipped.
     pub fn contains(&self, image: &Path) -> bool {
-        self.images
-            .iter()
-            .any(|entry| !entry.skipped && entry.image == image)
+        self.by_path
+            .get(image)
+            .is_some_and(|indices| indices.held != 0)
     }
 
     /// Iterates over sendable images in batch order without marking them. Start each poll with
@@ -301,6 +304,7 @@ impl DeleteBatch {
         let Some(index) = indices.unsent.pop_front() else {
             return;
         };
+        indices.held = indices.held.saturating_sub(1);
         self.unlink_unsent(index);
         if let Some(entry) = self.images.get_mut(index) {
             entry.skipped = true;
@@ -1046,5 +1050,28 @@ mod tests {
         );
         assert!(DeleteStep::Confirming(plan_delete(Vec::new(), |_| true)).busy());
         assert!(DeleteStep::Running(DeleteBatch::new(Vec::new())).busy());
+    }
+
+    #[test]
+    fn a_batch_holds_an_image_until_every_entry_of_it_is_skipped() {
+        let a = path("D:/x/a.ARW");
+        let b = path("D:/x/b.ARW");
+        let mut batch = DeleteBatch::new(vec![a.clone(), b.clone(), a.clone()]);
+        assert!(
+            !batch.contains(Path::new("D:/x/A.ARW")),
+            "compared as given"
+        );
+        batch.skip(&a);
+        assert!(batch.contains(&a), "the second entry is left");
+        batch.skip(&a);
+        assert!(!batch.contains(&a));
+        // A sent or answered entry cannot be skipped and stays held.
+        batch.sent(&b);
+        batch.skip(&b);
+        assert!(batch.contains(&b));
+        batch.answered(&b, Ok(Vec::new()));
+        batch.skip(&b);
+        assert!(batch.contains(&b));
+        assert!(batch.done());
     }
 }

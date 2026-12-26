@@ -26,6 +26,7 @@ pub mod clipping;
 mod collection_numbers;
 pub mod collection_window;
 mod compare;
+pub mod computer_zone;
 mod deletes;
 mod deletes_text;
 mod editor;
@@ -68,6 +69,11 @@ pub mod map_draw;
 mod map_state;
 mod map_text;
 mod map_tiles;
+pub mod match_gpx;
+pub mod match_gpx_files;
+pub mod match_gpx_map;
+pub mod match_gpx_sidecars;
+mod match_gpx_text;
 pub mod meta_filter;
 mod monitor_profile;
 mod moves;
@@ -312,6 +318,14 @@ pub use map_text::{
 pub use map_tiles::{
     Clock, Fetch, MakeFetch, MapTiles, TileAnswer, TileImage, TileStatus, TileUse, map_tile_folder,
 };
+pub use match_gpx_text::{
+    MatchGpxSummaryLine, MatchGpxSummaryText, MatchGpxWindowText, match_gpx_count_lines,
+    match_gpx_file_names, match_gpx_file_text, match_gpx_images_text, match_gpx_list_text,
+    match_gpx_not_known_text, match_gpx_not_opened_text, match_gpx_not_reached_text,
+    match_gpx_reading_text, match_gpx_stopping_status_text, match_gpx_stopping_text,
+    match_gpx_summary_line, match_gpx_summary_text, match_gpx_window_text, match_gpx_write_count,
+    match_gpx_write_text, match_gpx_writing_text, match_gpx_zone_text,
+};
 pub use monitor_profile::{
     MonitorProfile, ProfileSource, load_monitor_profile, primary_monitor_profile_path,
 };
@@ -392,8 +406,8 @@ pub use tab_files::{
     CatalogEntry, CatalogFolder, CatalogIdentity, FileList, TabFiles, TooManyFiles,
 };
 pub use tabs::{
-    FolderTabsDeleted, FolderTabsMoved, LibraryMode, SortFollow, Tab, Tabs, ViewMode,
-    inside_lexically, same_absolute_folder, same_folder,
+    FolderTabsDeleted, FolderTabsMoved, LibraryMode, SortFollow, Tab, TabChange, Tabs, ViewMode,
+    inside_lexically, same_absolute_folder, same_folder, same_folder_lexically,
 };
 pub use tasks::{
     ClockTime, ImportRow, ImportStep, MAX_ERRORS, PendingWrite, TaskError, Tasks,

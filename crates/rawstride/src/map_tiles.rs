@@ -43,9 +43,11 @@ pub type MakeFetch = Arc<dyn Fn() -> Fetch + Send + Sync>;
 /// The current time in Unix seconds.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-/// Which map asks for tiles. The Location section's tiles are served first.
+/// Which map asks for tiles. The Match GPX Track window's are served first, then the Location
+/// section's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TileUse {
+    MatchGpx,
     MapView,
     Location,
 }
@@ -210,7 +212,7 @@ impl MapTiles {
             cache: None,
             no_fetch: false,
             theme,
-            lists: [Vec::new(), Vec::new()],
+            lists: Default::default(),
             listed: Vec::new(),
             tiles: HashMap::new(),
             in_flight: HashMap::new(),
@@ -243,8 +245,8 @@ impl MapTiles {
         let _ = self.orders.send(Message::Theme(theme));
     }
 
-    /// Replaces the list of tiles of `use_`. The worker serves both lists, the Location's tiles
-    /// first, each list in its own order; a tile in neither list is never fetched. A tile is
+    /// Replaces the list of tiles of `use_`. The worker serves all the lists, in the order of
+    /// [`TileUse`], each list in its own order; a tile in none of them is never fetched. A tile is
     /// answered once while it stays listed, so the same lists can be given every frame.
     pub fn want(&mut self, use_: TileUse, tiles: &[TileId]) {
         let _ = self.orders.send(Message::Want(use_, tiles.to_vec()));
@@ -341,8 +343,8 @@ struct Coordinator {
     /// Set when the cache did not open or a write failed: nothing new is fetched.
     no_fetch: bool,
     theme: TileTheme,
-    /// The Location's list, then the Map view's.
-    lists: [Vec<TileId>; 2],
+    /// The Match GPX Track window's list, the Location's, then the Map view's.
+    lists: [Vec<TileId>; 3],
     /// The union of the lists in serving order.
     listed: Vec<TileId>,
     /// The listed tiles already looked up in the cache.
@@ -402,8 +404,9 @@ impl Coordinator {
 
     fn want(&mut self, use_: TileUse, tiles: Vec<TileId>) {
         let index = match use_ {
-            TileUse::Location => 0,
-            TileUse::MapView => 1,
+            TileUse::MatchGpx => 0,
+            TileUse::Location => 1,
+            TileUse::MapView => 2,
         };
         if let Some(list) = self.lists.get_mut(index) {
             *list = tiles;
@@ -1262,6 +1265,27 @@ mod tests {
         answers(&mut tiles, 2);
         clock.rounds(2);
         server.none();
+    }
+
+    #[test]
+    fn the_match_gpx_tiles_are_fetched_before_the_locations_and_the_map_views() {
+        let folder = TempDir::new();
+        let [held, map_view, location, gpx] = [0, 1, 2, 3].map(|y| tile(3, 0, y));
+        let (make, server) = Server::new();
+        let clock = FakeClock::new();
+        let mut tiles = start(&folder.0, 1, make, &clock);
+        tiles.want(TileUse::MapView, &[held]);
+        let (_, reply) = server.next();
+        tiles.want(TileUse::MapView, &[held, map_view]);
+        tiles.want(TileUse::Location, &[location]);
+        tiles.want(TileUse::MatchGpx, &[gpx]);
+        reply.send(status(404)).unwrap();
+        for path in ["/3/0/3.png", "/3/0/2.png", "/3/0/1.png"] {
+            let (request, reply) = server.next();
+            assert_eq!(request.path, path);
+            reply.send(status(404)).unwrap();
+        }
+        answers(&mut tiles, 4);
     }
 
     #[test]

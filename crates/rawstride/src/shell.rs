@@ -966,6 +966,9 @@ pub enum Command {
     /// The capture time of the target images corrected in a window (Image ▸ Adjust Capture Time…;
     /// ADR 0020 C5-Q1, T388).
     AdjustCaptureTime,
+    /// The window that matches the marked or all shown images with GPX tracks (Edit ▸ Match GPX
+    /// Track…, no key; ADR 0028 L7, T679).
+    MatchGpxTrack,
     ToggleMode,
     /// The target images and their companion files sent to the Recycle Bin after a confirmation
     /// (Image ▸ Delete to Recycle Bin, Delete; ADR 0018 §2.1, B4, T189).
@@ -1095,6 +1098,9 @@ pub enum Command {
     SortDescending,
     LibraryMode(LibraryMode),
     SearchCatalog,
+    /// Opens the window of a new smart collection filled in from the active tab (Catalog menu and
+    /// View ▸ Filter, no key; ADR 0030 K-Q183, K-Q212, T705).
+    SaveAsCollection,
     UpdateCatalog,
     ReadCatalogAgain,
     /// Opens "Check for Updates…" from Help, without a key (ADR 0031 UC-Q2, T432).
@@ -1124,9 +1130,11 @@ impl Command {
     /// Where the command does something; elsewhere its menu item is disabled (not hidden).
     pub fn acts_in(self) -> Where {
         match self {
-            Self::SelectAll | Self::ClearSelection | Self::SearchCatalog | Self::ToggleMap => {
-                Where::Grid
-            }
+            Self::SelectAll
+            | Self::ClearSelection
+            | Self::SearchCatalog
+            | Self::ToggleMap
+            | Self::MatchGpxTrack => Where::Grid,
             Self::ToggleMode
             | Self::Fit
             | Self::ToggleZoom
@@ -1411,6 +1419,7 @@ pub const MENUS: &[Menu] = &[
             item(Command::ClearSelection, plain(Key::Escape)),
             MenuEntry::Separator,
             item(Command::Metadata, plain(Key::M)),
+            item(Command::MatchGpxTrack, None),
         ],
     },
     Menu {
@@ -1479,6 +1488,7 @@ pub const MENUS: &[Menu] = &[
                     alt: false,
                 }),
             ),
+            item(Command::SaveAsCollection, None),
             MenuEntry::Separator,
             item(Command::UpdateCatalog, None),
             item(Command::ReadCatalogAgain, None),
@@ -2284,6 +2294,7 @@ mod tests {
                         alt: false,
                     }),
                 ),
+                item(Command::SaveAsCollection, None),
                 MenuEntry::Separator,
                 item(Command::UpdateCatalog, None),
                 item(Command::ReadCatalogAgain, None),
@@ -3036,6 +3047,23 @@ mod tests {
                 alt: false,
             }
         );
+    }
+
+    /// Match GPX Track… ends the Edit menu, right after Metadata… (ADR 0028 L-Q13, L7-Q20, T679):
+    /// no key, not in the preview and in no right-click menu.
+    #[test]
+    fn match_gpx_track_follows_metadata_at_the_end_of_the_edit_menu() {
+        let edit = MENUS.iter().find(|menu| menu.kind == MenuKind::Edit);
+        assert_eq!(
+            edit.and_then(|menu| menu.entries.last_chunk()),
+            Some(&[
+                item(Command::Metadata, plain(Key::M)),
+                item(Command::MatchGpxTrack, None),
+            ])
+        );
+        assert_eq!(KeyAction::of_command(Command::MatchGpxTrack), None);
+        assert_eq!(Command::MatchGpxTrack.acts_in(), Where::Grid);
+        assert!(!IMAGE_CONTEXT_MENU.contains(&item(Command::MatchGpxTrack, None)));
     }
 
     /// The moves' items (ADR 0017 U9-Q5–U9-Q8, T174): Undo Move (Ctrl+Z) first in the Edit menu,

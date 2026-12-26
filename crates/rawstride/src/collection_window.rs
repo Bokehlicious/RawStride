@@ -1,12 +1,19 @@
 //! The draft of the window that makes or edits a smart collection (ADR 0030 §5.10, K-Q180, K-Q181,
-//! K-Q184), without UI or I/O. A rule the user has not touched is saved exactly as it was.
+//! K-Q184), without UI or I/O, and what a tab fills it in with (K-Q183). A rule the user has not
+//! touched is saved exactly as it was.
 
-use rawstride_core::rating_filter::{LabelFilter, StarCondition, StarFilter};
+use rawstride_catalog::Change;
+use rawstride_core::rating_filter::{Filter, LabelFilter, StarCondition, StarFilter};
 use rawstride_core::smart_collection::{Match, Rule, RuleError, RuleSet};
 
+use crate::catalog_tab::CatalogKind;
 use crate::filter_window::{DraftRow, Missing};
+use crate::library_catalog::{CatalogRow, CatalogRowId, LibraryCatalog};
 use crate::meta_filter::Field;
-use crate::smart_collections::{CollectionError, CollectionId, SmartCollection, checked_name};
+use crate::smart_collections::{
+    CollectionError, CollectionId, SmartCollection, checked_name, followed_place, followed_rule,
+};
+use crate::tabs::Tab;
 
 /// What a rule looks at: a field of "Filter…", or one of the four beside them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,14 +22,34 @@ pub enum RuleField {
     AnyText,
     Rating,
     Label,
-    /// Only read from the file: the window cannot make one.
+    /// A folder with its subfolders, or a whole disk.
     Folder,
     Row(Field),
 }
 
 impl RuleField {
     /// The fields that can be chosen beside those of "Filter…".
-    pub const BESIDE_ROWS: [Self; 3] = [Self::AnyText, Self::Rating, Self::Label];
+    pub const BESIDE_ROWS: [Self; 4] = [Self::AnyText, Self::Rating, Self::Label, Self::Folder];
+}
+
+/// The folder of a rule. An empty `folder` is everything on the disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleFolder {
+    pub volume_key: String,
+    pub folder: String,
+    /// The folder's path as shown.
+    pub shown: String,
+}
+
+/// The open list of the catalog's folders for one rule.
+#[derive(Clone, Debug)]
+pub struct RuleFolders {
+    /// The rule's index.
+    rule: usize,
+    pub expansion: LibraryCatalog,
+    pub selected: Option<CatalogRowId>,
+    /// The selected row, or the first one, is to be shown and given the keyboard.
+    pub reveal: bool,
 }
 
 /// A rule's condition and value as the window shows them.
@@ -31,19 +58,15 @@ pub enum RuleDraft {
     AnyText(String),
     Rating(StarFilter, StarCondition),
     Label(LabelFilter),
-    Folder {
-        volume_key: String,
-        folder: String,
-        /// The folder's path as shown.
-        shown: String,
-    },
+    /// `None` until a folder has been chosen.
+    Folder(Option<RuleFolder>),
     Row(DraftRow),
 }
 
 #[derive(Clone, Debug)]
 pub struct DraftRule {
     draft: RuleDraft,
-    /// The rule as Edit opened it.
+    /// The rule as Edit opened it, or as the tab filled it in.
     opened: Option<Rule>,
 }
 
@@ -60,11 +83,11 @@ impl DraftRule {
             Rule::AnyText(text) => RuleDraft::AnyText(text.clone()),
             Rule::Rating(stars, condition) => RuleDraft::Rating(*stars, *condition),
             Rule::Label(labels) => RuleDraft::Label(*labels),
-            Rule::Folder { volume_key, folder } => RuleDraft::Folder {
+            Rule::Folder { volume_key, folder } => RuleDraft::Folder(Some(RuleFolder {
                 volume_key: volume_key.clone(),
                 folder: folder.clone(),
                 shown: folder_text(volume_key, folder),
-            },
+            })),
             Rule::Row(row) => RuleDraft::Row(DraftRow::from_row(row)),
         };
         Self {
@@ -78,7 +101,7 @@ impl DraftRule {
             RuleDraft::AnyText(_) => RuleField::AnyText,
             RuleDraft::Rating(..) => RuleField::Rating,
             RuleDraft::Label(_) => RuleField::Label,
-            RuleDraft::Folder { .. } => RuleField::Folder,
+            RuleDraft::Folder(_) => RuleField::Folder,
             RuleDraft::Row(row) => RuleField::Row(row.field()),
         }
     }
@@ -87,14 +110,32 @@ impl DraftRule {
         &mut self.draft
     }
 
-    /// Changes the field, clearing the value; a condition both fields have is kept. A folder's rule
-    /// can only be removed, and none can be made.
+    /// Moves the rule's folder, and the rule as it was opened, as the catalog has made `change`.
+    fn follow(&mut self, change: &Change, folder_text: &impl Fn(&str, &str) -> String) {
+        if let Some(opened) = &mut self.opened
+            && let Some(followed) = followed_rule(opened, change)
+        {
+            *opened = followed;
+        }
+        if let RuleDraft::Folder(Some(place)) = &mut self.draft
+            && let Some((volume_key, folder)) =
+                followed_place(&place.volume_key, &place.folder, change)
+        {
+            *place = RuleFolder {
+                shown: folder_text(&volume_key, &folder),
+                volume_key,
+                folder,
+            };
+        }
+    }
+
+    /// Changes the field, clearing the value; a condition both fields have is kept.
     pub fn set_field(&mut self, field: RuleField) {
-        if self.field() == field || self.field() == RuleField::Folder {
+        if self.field() == field {
             return;
         }
         self.draft = match (field, &mut self.draft) {
-            (RuleField::Folder, _) => return,
+            (RuleField::Folder, _) => RuleDraft::Folder(None),
             (RuleField::Row(field), RuleDraft::Row(row)) => {
                 row.set_field(field);
                 return;
@@ -125,14 +166,10 @@ impl DraftRule {
             (RuleDraft::Label(labels), _) => Rule::Label(*labels),
             (RuleDraft::AnyText(text), _) if text.trim().is_empty() => return Err(Missing::Value),
             (RuleDraft::AnyText(text), _) => Rule::AnyText(text.clone()),
-            (
-                RuleDraft::Folder {
-                    volume_key, folder, ..
-                },
-                _,
-            ) => Rule::Folder {
-                volume_key: volume_key.clone(),
-                folder: folder.clone(),
+            (RuleDraft::Folder(None), _) => return Err(Missing::Folder),
+            (RuleDraft::Folder(Some(place)), _) => Rule::Folder {
+                volume_key: place.volume_key.clone(),
+                folder: place.folder.clone(),
             },
         })
     }
@@ -151,6 +188,139 @@ pub enum SaveBlocked {
     Incomplete,
 }
 
+/// Why Save as Smart Collection… cannot be chosen in the active tab (ADR 0030 K-Q183, K-Q208).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabBlocked {
+    CatalogClosed,
+    /// The tab has neither a folder nor a list from the catalog.
+    EmptyTab,
+    /// No rule describes what the tab lists.
+    NoRule,
+    /// The tab's collection is no longer in the list of collections.
+    CollectionGone,
+    /// The rules of the tab's collection are not known.
+    CollectionUnavailable,
+    /// The tab narrows a collection that matches any or none of its rules.
+    Filtered,
+}
+
+/// The rules of a new collection that finds what a tab shows; none for a tab without a search or a
+/// filter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabRules {
+    pub mode: Match,
+    pub rules: Vec<Rule>,
+}
+
+/// The rules of `tab` with `typed`, the text of its search box while that is not applied yet
+/// (ADR 0030 K-Q183). `collections` is the list as last read: the tab's own copy of its
+/// collection waits while answers are held. The folder of a folder's tab is never a rule.
+///
+/// Every field of the tab and every kind of catalog tab is named, so that a new one cannot be
+/// left out unnoticed.
+pub fn tab_rules(
+    tab: &Tab,
+    typed: Option<&str>,
+    collections: &[SmartCollection],
+) -> Result<TabRules, TabBlocked> {
+    let Tab {
+        folder,
+        catalog,
+        filter,
+        meta_filter,
+        // Its boxes narrow the filmstrip alone (ADR 0028 L3-Q18, L3-Q19).
+        map: _,
+        // An export under its original is hidden in a collection's tab by the same setting.
+        exports_hidden: _,
+        // What follows from the conditions above and what was read for them, not a condition.
+        files: _,
+        filter_values: _,
+        visible: _,
+        capture: _,
+        unread: _,
+        visible_change: _,
+        // How the images are shown, and what is chosen among them.
+        current: _,
+        mode: _,
+        selection: _,
+        sorted: _,
+        unplaced: _,
+        // The watch on the folder.
+        changed_on_disk: _,
+        unwatched: _,
+    } = tab;
+    let Filter {
+        stars,
+        condition,
+        label,
+    } = *filter;
+    let mut own = Vec::new();
+    let search = typed.unwrap_or(meta_filter.search());
+    if search.split_whitespace().next().is_some() {
+        own.push(Rule::AnyText(search.to_owned()));
+    }
+    match stars {
+        StarFilter::All => {}
+        StarFilter::Stars(_)
+        | StarFilter::Unrated
+        | StarFilter::Rejected
+        | StarFilter::NotRejected => own.push(Rule::Rating(stars, condition)),
+    }
+    if !label.is_all() {
+        own.push(Rule::Label(label));
+    }
+    own.extend(meta_filter.rows().iter().cloned().map(Rule::Row));
+
+    let Some(search) = catalog else {
+        return match folder {
+            Some(_) => Ok(TabRules {
+                mode: Match::All,
+                rules: own,
+            }),
+            None => Err(TabBlocked::EmptyTab),
+        };
+    };
+    match &search.kind {
+        // A month is among the tab's rows as long as the tab shows it alone.
+        CatalogKind::Search
+        | CatalogKind::AllPhotos
+        | CatalogKind::Month { year: _, month: _ }
+        | CatalogKind::Folder {
+            volume_key: _,
+            folder: _,
+            name: _,
+        } => Ok(TabRules {
+            mode: Match::All,
+            rules: own,
+        }),
+        CatalogKind::Undated
+        | CatalogKind::LastImport
+        | CatalogKind::Missing
+        | CatalogKind::Unreadable => Err(TabBlocked::NoRule),
+        CatalogKind::Collection {
+            id,
+            name: _,
+            rules: _,
+        } => {
+            let set = collections
+                .iter()
+                .find(|collection| collection.id() == *id)
+                .ok_or(TabBlocked::CollectionGone)?
+                .rules()
+                .ok_or(TabBlocked::CollectionUnavailable)?;
+            let mode = set.mode();
+            match mode {
+                Match::All => {}
+                Match::Any | Match::None if own.is_empty() => {}
+                Match::Any | Match::None => return Err(TabBlocked::Filtered),
+            }
+            let mut rules = set.rules().to_vec();
+            rules.append(&mut own);
+            Ok(TabRules { mode, rules })
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CollectionDraft {
     pub name: String,
@@ -158,6 +328,9 @@ pub struct CollectionDraft {
     rules: Vec<DraftRule>,
     /// The collection as Edit opened it; `None` for a new one.
     edited: Option<SmartCollection>,
+    folders: Option<RuleFolders>,
+    /// Opened from the tab of a folder that is not in the catalog (ADR 0030 K-Q221).
+    pub tab_folder_not_in_catalog: bool,
 }
 
 impl CollectionDraft {
@@ -168,7 +341,24 @@ impl CollectionDraft {
             mode: Match::All,
             rules: vec![DraftRule::new()],
             edited: None,
+            folders: None,
+            tab_folder_not_in_catalog: false,
         }
+    }
+
+    /// A new collection with the rules of a tab, each saved exactly as it is while it is not
+    /// touched; as `new` without rules. `folder_text` as for `edit`.
+    pub fn from_tab(from: &TabRules, folder_text: impl Fn(&str, &str) -> String) -> Self {
+        let mut draft = Self::new();
+        if !from.rules.is_empty() {
+            draft.mode = from.mode;
+            draft.rules = from
+                .rules
+                .iter()
+                .map(|rule| DraftRule::open(rule, &folder_text))
+                .collect();
+        }
+        draft
     }
 
     /// `None` for a collection whose rules are not known. `folder_text` gives the shown path of a
@@ -187,7 +377,76 @@ impl CollectionDraft {
                 .map(|rule| DraftRule::open(rule, &folder_text))
                 .collect(),
             edited: Some(collection.clone()),
+            folders: None,
+            tab_folder_not_in_catalog: false,
         })
+    }
+
+    /// Follows a folder that the catalog has moved, as the collections do: what is typed is kept,
+    /// and the edited collection is still the one that was opened. The list of folders is closed,
+    /// since it was made before the change.
+    pub fn follow(&mut self, change: &Change, folder_text: impl Fn(&str, &str) -> String) {
+        if let Some(edited) = &mut self.edited {
+            edited.follow(change);
+        }
+        for rule in &mut self.rules {
+            rule.follow(change, &folder_text);
+        }
+        self.folders = None;
+    }
+
+    /// Opens the list of the catalog's folders for a rule, at the folder it has.
+    pub fn open_folders(&mut self, rule: usize, rows: &[CatalogRow]) {
+        let Some(RuleDraft::Folder(place)) = self.rules.get(rule).map(|rule| &rule.draft) else {
+            return;
+        };
+        let mut expansion = LibraryCatalog::default();
+        let selected = place.as_ref().and_then(|place| {
+            let id = if place.folder.is_empty() {
+                CatalogRowId::Disk(place.volume_key.clone())
+            } else {
+                CatalogRowId::Folder {
+                    volume_key: place.volume_key.clone(),
+                    path: place.folder.clone(),
+                }
+            };
+            expansion.reveal(rows, &id).map(|row| row.id.clone())
+        });
+        self.folders = Some(RuleFolders {
+            rule,
+            expansion,
+            selected,
+            reveal: true,
+        });
+    }
+
+    pub fn folders_open(&self) -> bool {
+        self.folders.is_some()
+    }
+
+    pub fn folders_mut(&mut self) -> Option<&mut RuleFolders> {
+        self.folders.as_mut()
+    }
+
+    pub fn close_folders(&mut self) {
+        self.folders = None;
+    }
+
+    /// Gives the rule of the list the folder selected in it, and closes the list.
+    pub fn choose_folder(&mut self, folder_text: impl Fn(&str, &str) -> String) {
+        let Some(RuleFolders { rule, selected, .. }) = self.folders.take() else {
+            return;
+        };
+        let place = selected.as_ref().and_then(CatalogRowId::rule_place);
+        if let Some((volume_key, folder)) = place
+            && let Some(rule) = self.rules.get_mut(rule)
+        {
+            rule.draft = RuleDraft::Folder(Some(RuleFolder {
+                volume_key: volume_key.to_owned(),
+                folder: folder.to_owned(),
+                shown: folder_text(volume_key, folder),
+            }));
+        }
     }
 
     /// The edited collection; `None` for a new one.
@@ -540,28 +799,148 @@ mod tests {
         assert_eq!(rule.field(), RuleField::Row(Field::City));
     }
 
-    #[test]
-    fn a_folder_rule_can_only_be_removed() {
-        let folder = Rule::Folder {
+    fn in_folder(volume_key: &str, folder: &str) -> Rule {
+        Rule::Folder {
+            volume_key: volume_key.into(),
+            folder: folder.into(),
+        }
+    }
+
+    /// The disk with the catalog folder `Birds`, its subfolder `Birds\\Day` and `Trip`.
+    fn rows() -> Vec<CatalogRow> {
+        let root = |path: &str| rawstride_catalog::RootRow {
             volume_key: "disk".into(),
-            folder: "Birds".into(),
+            label: Some("Archive".into()),
+            last_letter: Some('E'),
+            last_seen: None,
+            path: path.into(),
         };
+        let summary = rawstride_catalog::LibrarySummary {
+            folders: ["Birds", r"Birds\Day"]
+                .map(|path| ("disk".into(), path.into()))
+                .into(),
+            months: Vec::new(),
+            undated: false,
+            missing: 0,
+            unreadable: 0,
+        };
+        let roots = vec![root("Birds"), root("Trip")];
+        crate::library_catalog::catalog_rows(summary, roots, &[], |_| true)
+    }
+
+    fn row_id(path: &str) -> CatalogRowId {
+        CatalogRowId::Folder {
+            volume_key: "disk".into(),
+            path: path.into(),
+        }
+    }
+
+    #[test]
+    fn a_folder_rule_can_be_made_changed_and_removed() {
+        assert!(RuleField::BESIDE_ROWS.contains(&RuleField::Folder));
         let mut rule = DraftRule::new();
         rule.set_field(RuleField::Folder);
-        assert_eq!(rule.field(), RuleField::Row(Field::FileName));
+        assert_eq!(rule.field(), RuleField::Folder);
+        assert_eq!(rule.rule(), Err(Missing::Folder));
 
+        let folder = in_folder("disk", r"Birds\Day");
         let text = Rule::AnyText("owl".into());
         let list = collections(vec![("One", set(vec![folder.clone(), text.clone()]))]);
         let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        assert!(matches!(
+            draft.rules_mut()[0].draft_mut(),
+            RuleDraft::Folder(Some(place)) if place.shown == r"disk:Birds\Day"
+        ));
+        // The list opens at the rule's folder, and a disk is everything on it.
+        for (id, changed) in [
+            (row_id("Trip"), in_folder("disk", "Trip")),
+            (CatalogRowId::Disk("disk".into()), in_folder("disk", "")),
+        ] {
+            draft.open_folders(0, &rows());
+            assert!(draft.folders_open());
+            draft.folders_mut().unwrap().selected = Some(id);
+            draft.choose_folder(folder_text);
+            assert!(!draft.folders_open());
+            assert_eq!(draft.rules_mut()[0].rule(), Ok(changed.clone()));
+            assert_eq!(draft.result(&list), Ok(set(vec![changed, text.clone()])));
+        }
+
         let rule = &mut draft.rules_mut()[0];
         rule.set_field(RuleField::AnyText);
-        assert_eq!(rule.field(), RuleField::Folder);
-        assert!(
-            matches!(rule.draft_mut(), RuleDraft::Folder { shown, .. } if shown == "disk:Birds")
-        );
-        assert_eq!(rule.rule(), Ok(folder));
+        assert_eq!(rule.field(), RuleField::AnyText);
+        // The folder is not kept for a rule that is made a folder's again.
+        rule.set_field(RuleField::Folder);
+        assert_eq!(draft.result(&list), Err(SaveBlocked::Incomplete));
         draft.remove_rule(0);
         assert_eq!(draft.result(&list), Ok(set(vec![text])));
+    }
+
+    #[test]
+    fn the_list_of_folders_opens_at_the_rules_folder_and_closing_it_changes_nothing() {
+        let folder = in_folder("disk", r"Birds\Day");
+        let list = collections(vec![("One", set(vec![folder.clone()]))]);
+        let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        draft.open_folders(0, &rows());
+        let open = draft.folders_mut().unwrap();
+        assert_eq!(open.selected, Some(row_id(r"Birds\Day")));
+        assert!(open.expansion.is_open(&CatalogRowId::Disk("disk".into())));
+        assert!(open.expansion.is_open(&row_id("Birds")));
+        open.selected = Some(row_id("Trip"));
+        draft.close_folders();
+        assert_eq!(draft.rules_mut()[0].rule(), Ok(folder.clone()));
+
+        // Without a folder nothing is selected, and a rule of another field has no list.
+        draft.add_rule();
+        draft.open_folders(1, &rows());
+        draft.open_folders(2, &rows());
+        assert!(!draft.folders_open());
+        draft.rules_mut()[1].set_field(RuleField::Folder);
+        draft.open_folders(1, &rows());
+        assert_eq!(draft.folders_mut().unwrap().selected, None);
+        draft.choose_folder(folder_text);
+        assert_eq!(draft.rules_mut()[1].rule(), Err(Missing::Folder));
+        assert_eq!(draft.rules_mut()[0].rule(), Ok(folder));
+    }
+
+    #[test]
+    fn a_draft_follows_a_moved_folder_with_what_was_typed_and_can_be_saved() {
+        let change = Change::FollowFolderMove {
+            volume_key: "disk".into(),
+            from: "Birds".into(),
+            to: r"Archive\Birds".into(),
+        };
+        let day = in_folder("disk", r"Birds\Day");
+        let mut list = collections(vec![("One", set(vec![day.clone(), day.clone()]))]);
+        let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        draft.name = "Two".into();
+        draft.open_folders(1, &rows());
+        draft.folders_mut().unwrap().selected = Some(row_id("Birds"));
+        draft.choose_folder(folder_text);
+        draft.open_folders(0, &rows());
+
+        assert!(list[0].follow(&change));
+        assert_eq!(draft.result(&list), Err(SaveBlocked::Changed));
+        draft.follow(&change, folder_text);
+        assert!(!draft.folders_open(), "the list is from before the change");
+        assert!(matches!(
+            draft.rules_mut()[0].draft_mut(),
+            RuleDraft::Folder(Some(place)) if place.shown == r"disk:Archive\Birds\Day"
+        ));
+        assert_eq!(draft.name, "Two");
+        assert_eq!(
+            draft.result(&list),
+            Ok(set(vec![
+                in_folder("disk", r"Archive\Birds\Day"),
+                in_folder("disk", r"Archive\Birds"),
+            ]))
+        );
+        assert_eq!(
+            draft.rules_mut()[0].opened,
+            Some(in_folder("disk", r"Archive\Birds\Day"))
+        );
+        // Another collection in the file is still another.
+        let changed = collections(vec![("One", set(vec![Rule::AnyText("owl".into())]))]);
+        assert_eq!(draft.result(&changed), Err(SaveBlocked::Changed));
     }
 
     #[test]
@@ -647,5 +1026,280 @@ mod tests {
         )]);
         let draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
         assert_eq!(draft.value_list_fields(), [Field::Keywords, Field::City]);
+    }
+
+    // ---------- from a tab ----------
+
+    fn folder_tab() -> Tab {
+        Tab {
+            folder: Some("Birds".into()),
+            ..Tab::default()
+        }
+    }
+
+    fn catalog_tab(kind: CatalogKind) -> Tab {
+        Tab {
+            catalog: Some(crate::CatalogSearch {
+                kind,
+                ..Default::default()
+            }),
+            ..Tab::default()
+        }
+    }
+
+    fn set_rows(tab: &mut Tab, rules: &[Rule]) {
+        let rows = rules.iter().map(|rule| match rule {
+            Rule::Row(row) => row.clone(),
+            other => panic!("not a row: {other:?}"),
+        });
+        tab.meta_filter.set_rows(rows.collect());
+    }
+
+    fn all_of(rules: Vec<Rule>) -> Result<TabRules, TabBlocked> {
+        Ok(TabRules {
+            mode: Match::All,
+            rules,
+        })
+    }
+
+    /// The rules that Save gives for the tab's window when nothing but the name is typed.
+    fn untouched(tab: &Tab, collections: &[SmartCollection]) -> RuleSet {
+        let rules = tab_rules(tab, None, collections).unwrap();
+        let mut draft = CollectionDraft::from_tab(&rules, folder_text);
+        assert_eq!((draft.name.as_str(), draft.edited()), ("", None));
+        draft.name = "New from the tab".into();
+        draft.result(collections).unwrap()
+    }
+
+    #[test]
+    fn every_condition_of_a_tab_becomes_its_rule_and_is_saved_unchanged() {
+        // Every number of stars and choice with every condition, each label, and every kind of row,
+        // with bounds between two values that the window can show.
+        let mut rows = Vec::new();
+        for rule in every_rule() {
+            let mut tab = folder_tab();
+            match &rule {
+                Rule::AnyText(text) => tab.meta_filter.set_search(text),
+                Rule::Rating(stars, condition) => {
+                    tab.filter.stars = *stars;
+                    tab.filter.condition = *condition;
+                }
+                Rule::Label(labels) => tab.filter.label = *labels,
+                Rule::Row(_) => {
+                    set_rows(&mut tab, std::slice::from_ref(&rule));
+                    rows.push(rule.clone());
+                }
+                Rule::Folder { .. } => continue,
+            }
+            assert_eq!(tab_rules(&tab, None, &[]), all_of(vec![rule.clone()]));
+            let saved = RuleSet::new(Match::All, vec![rule]).unwrap();
+            assert_eq!(untouched(&tab, &[]), saved);
+        }
+        let mut tab = folder_tab();
+        set_rows(&mut tab, &rows);
+        assert_eq!(
+            untouched(&tab, &[]),
+            RuleSet::new(Match::All, rows).unwrap()
+        );
+    }
+
+    /// A tab with one of each condition, and their rules in order.
+    fn narrow(tab: &mut Tab) -> Vec<Rule> {
+        let mut labels = LabelFilter::only(LabelChoice::NoLabel);
+        labels.toggle(LABEL_CHOICES[0]);
+        let rules = vec![
+            Rule::AnyText(" grey  Owl ".into()),
+            Rule::Rating(StarFilter::NotRejected, StarCondition::AtMost),
+            Rule::Label(labels),
+            row(Field::Iso, Condition::AtMost(400.000_1)),
+            row(Field::Title, Condition::HasNo),
+            row(Field::Iso, Condition::AtLeast(100.0)),
+        ];
+        tab.meta_filter.set_search(" grey  Owl ");
+        tab.filter = Filter {
+            stars: StarFilter::NotRejected,
+            condition: StarCondition::AtMost,
+            label: labels,
+        };
+        set_rows(tab, &rules[3..]);
+        rules
+    }
+
+    #[test]
+    fn the_rules_are_the_search_the_stars_the_labels_and_the_rows_and_never_a_folder() {
+        let folder = CatalogKind::Folder {
+            volume_key: "disk".into(),
+            folder: "Birds".into(),
+            name: "Birds".into(),
+        };
+        let month = CatalogKind::Month {
+            year: 2024,
+            month: 5,
+        };
+        for mut tab in [
+            folder_tab(),
+            catalog_tab(CatalogKind::Search),
+            catalog_tab(CatalogKind::AllPhotos),
+            catalog_tab(month.clone()),
+            catalog_tab(folder),
+        ] {
+            // Without a search and a filter: the window as New opens it. A condition for the stars
+            // says nothing alone.
+            tab.filter.condition = StarCondition::Exactly;
+            let empty = tab_rules(&tab, None, &[]);
+            assert_eq!(empty, all_of(Vec::new()));
+            let mut draft = CollectionDraft::from_tab(&empty.unwrap(), folder_text);
+            assert_eq!((draft.mode, draft.rules_mut().len()), (Match::All, 1));
+            assert_eq!(
+                draft.rules_mut()[0].field(),
+                RuleField::Row(Field::FileName)
+            );
+            assert_eq!(draft.rules_mut()[0].rule(), Err(Missing::Value));
+
+            let rules = narrow(&mut tab);
+            assert_eq!(tab_rules(&tab, None, &[]), all_of(rules));
+        }
+
+        // A month is the row that the tab has for it, and is left out once the user removed that.
+        let mut tab = catalog_tab(month);
+        let row = crate::month_capture_row(2024, 5).unwrap();
+        tab.meta_filter.set_rows(vec![row.clone()]);
+        assert_eq!(tab_rules(&tab, None, &[]), all_of(vec![Rule::Row(row)]));
+    }
+
+    #[test]
+    fn a_search_counts_as_typed_and_only_with_a_word() {
+        let mut tab = folder_tab();
+        for (applied, typed, rule) in [
+            ("owl", None, Some("owl")),
+            ("", Some("hawk"), Some("hawk")),
+            ("owl", Some(" hawk owl "), Some(" hawk owl ")),
+            ("owl", Some(""), None),
+            ("owl", Some(" \t "), None),
+            (" \u{3000} ", None, None),
+        ] {
+            tab.meta_filter.set_search(applied);
+            let rules = rule.map(|text| Rule::AnyText(text.into()));
+            assert_eq!(
+                tab_rules(&tab, typed, &[]),
+                all_of(rules.into_iter().collect()),
+                "{applied:?}, {typed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tab_that_no_rule_describes_or_that_shows_nothing_says_so() {
+        for kind in [
+            CatalogKind::Undated,
+            CatalogKind::LastImport,
+            CatalogKind::Missing,
+            CatalogKind::Unreadable,
+        ] {
+            let mut tab = catalog_tab(kind);
+            assert_eq!(tab_rules(&tab, None, &[]), Err(TabBlocked::NoRule));
+            narrow(&mut tab);
+            assert_eq!(tab_rules(&tab, Some("owl"), &[]), Err(TabBlocked::NoRule));
+        }
+        let mut tab = Tab::default();
+        assert_eq!(tab_rules(&tab, None, &[]), Err(TabBlocked::EmptyTab));
+        narrow(&mut tab);
+        assert_eq!(tab_rules(&tab, None, &[]), Err(TabBlocked::EmptyTab));
+    }
+
+    #[test]
+    fn a_collections_rules_come_from_the_list_and_only_all_takes_the_tabs_own() {
+        let rules = every_rule();
+        let sets: Vec<_> = [Match::All, Match::Any, Match::None]
+            .map(|mode| RuleSet::new(mode, rules.clone()).unwrap())
+            .into();
+        let list = collections(vec![
+            ("All", sets[0].clone()),
+            ("Any", sets[1].clone()),
+            ("None", sets[2].clone()),
+        ]);
+        for (collection, set) in list.iter().zip(&sets) {
+            // The tab's own copy is an older one, with another name, mode and rule.
+            let mut tab = catalog_tab(CatalogKind::Collection {
+                id: collection.id(),
+                name: "Before".into(),
+                rules: RuleSet::new(
+                    match set.mode() {
+                        Match::All => Match::Any,
+                        Match::Any | Match::None => Match::All,
+                    },
+                    vec![Rule::AnyText("before".into())],
+                )
+                .unwrap(),
+            });
+            assert_eq!(&untouched(&tab, &list), set);
+            // A blank search is none.
+            assert!(tab_rules(&tab, Some("  "), &list).is_ok());
+
+            let typed = tab_rules(&tab, Some("owl"), &list);
+            let own = narrow(&mut tab);
+            if set.mode() == Match::All {
+                let mut both = rules.clone();
+                both.push(Rule::AnyText("owl".into()));
+                assert_eq!(typed, all_of(both));
+                let both = rules.iter().cloned().chain(own).collect();
+                assert_eq!(
+                    untouched(&tab, &list),
+                    RuleSet::new(Match::All, both).unwrap()
+                );
+            } else {
+                assert_eq!(typed, Err(TabBlocked::Filtered));
+                // Each condition alone is enough.
+                for only in 0..4 {
+                    let mut one = tab.clone();
+                    if only != 0 {
+                        one.meta_filter.set_search("");
+                    }
+                    if only != 1 {
+                        one.filter.stars = StarFilter::All;
+                    }
+                    if only != 2 {
+                        one.filter.label = LabelFilter::all();
+                    }
+                    if only != 3 {
+                        one.meta_filter.set_rows(Vec::new());
+                    }
+                    assert_eq!(tab_rules(&one, None, &list), Err(TabBlocked::Filtered));
+                }
+            }
+            let others: Vec<_> = list
+                .iter()
+                .filter(|other| other.id() != collection.id())
+                .cloned()
+                .collect();
+            assert_eq!(
+                tab_rules(&tab, None, &others),
+                Err(TabBlocked::CollectionGone)
+            );
+        }
+    }
+
+    #[test]
+    fn the_window_of_a_tab_shows_a_value_rounded_and_saves_the_bound_behind_it() {
+        let bound = row(Field::ExposureTime, Condition::AtMost(0.004_000_000_01));
+        let day = row(Field::CaptureDate, Condition::AtLeast(10.5 * DAY));
+        let mut tab = folder_tab();
+        set_rows(&mut tab, &[bound.clone(), day.clone()]);
+        let rules = tab_rules(&tab, None, &[]).unwrap();
+        let mut draft = CollectionDraft::from_tab(&rules, folder_text);
+        let shown: Vec<_> = draft
+            .rules_mut()
+            .iter_mut()
+            .map(|rule| row_of(rule).text().to_owned())
+            .collect();
+        assert_eq!(shown, ["1/250", "1970-01-11"]);
+        assert_eq!(draft.rules_mut()[0].rule(), Ok(bound));
+        assert_eq!(draft.rules_mut()[1].rule(), Ok(day));
+        // Not a changed one.
+        *row_of(&mut draft.rules_mut()[1]).text_mut() = "1970-01-12".into();
+        assert_eq!(
+            draft.rules_mut()[1].rule(),
+            Ok(row(Field::CaptureDate, Condition::AtLeast(11.0 * DAY)))
+        );
     }
 }

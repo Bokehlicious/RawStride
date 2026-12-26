@@ -28,6 +28,12 @@ dropped is removed; git history and `done/` keep it.
   the conflict, both marked XMP, so it does not say which is which. The position from the GPS
   fields is the one used, and it is listed last. (T546, 2026-12-13.) Corrected the next time the
   info panel's code is changed (owner, 2026-12-13, at the sort after ADR 0028 L1).
+- **Extra details in a place or a person can be lost.** *You notice:* another program has saved a detail
+  that RawStride does not know in a place or a person of an image; after you change that place or person in
+  RawStride, or set a position on an image that has Location Created, the detail is gone. *Details:*
+  `build_struct` (`read.rs`) leaves out fields that are not in the property table, and the whole structure is
+  written back. Read in the code, not tried or seen in use. ADR 0032 H2 keeps them in sidecars; images with
+  embedded metadata follow with H6 and H7 (Q-E31, owner, 2026-12-23; the chain review of H2).
 - **RawStride's own read at the replace** (T450, 2026-12-05): T450 waits about a second for a
   lock at the precheck only. A read of the file by RawStride's view between the precheck and the
   replace can still make `ReplaceFileW` fail; the original stays intact and the write is reported
@@ -567,6 +573,36 @@ only if it is seen in use.)
   the file already holds the shifted time from elsewhere, it counts as written (C5-Q10), though the
   given zone was not written. A task only if it is seen in use.
 
+## Match GPX Track (ADR 0028 L7)
+
+Each item starts with what a user notices, in plain words; the details and where it came from
+follow (`reviewing.md` §9). Sorted by what the user does.
+
+- **Pins missing on the map while positions are written.** *You notice:* while Match GPX Track
+  writes its positions, the images of a folder you open meanwhile are not on the map until the
+  writing is done. *Details:* positions and IPTC values are not read for any tab while the
+  positions are written, as for Set Position for Marked, but a run can take longer.
+  (ADR 0028 L7-Q48, owner, 2026-12-24.)
+- **An old position back in Location Created.** *You notice:* you have unsaved changes in the
+  metadata window for an image that gets its position from the track meanwhile; when you then save a
+  change in Location Created, the old position can be there again. *Details:* the window saves the
+  field as it was read. The position that RawStride uses first stays right.
+  (ADR 0028 L7-Q43, owner, 2026-12-24.)
+- **Remove Position grey after F5 during the writing.** *You notice:* you press F5, or open the
+  folder again, while the positions are written; Mark Written Images then marks the right images, but
+  Remove Position cannot be chosen for several of them. Open the map once, with T, and it can.
+  *Details:* both empty what the tab knows of positions, and these are read again only for the map or
+  a filter that needs them. (ADR 0028 L7-Q54, owner, 2026-12-24.)
+- **Mark Written Images grey during a compare.** *You notice:* you compare two images in a catalog
+  tab when the writing ends, or a question about a delete waits, and the button stays grey. Close
+  the window and mark the images yourself. *Details:* the catalog has a new list for the tab that is
+  held back until then, and it would clear the marks. (ADR 0028 L7-Q55, owner, 2026-12-24.)
+- **An import can close Match GPX Track.** *You notice:* you open the window while an import goes on,
+  and it vanishes, with the files and choices in it. Nothing has been written; open it again.
+  *Details:* the import makes a tab active when its first image, or the first of its next folder,
+  is placed, and the window closes when its tab is no longer the active one, as Adjust Capture
+  Time… does. Rare. (The review of the whole of ADR 0028 L7; owner, 2026-12-24.)
+
 ## Filter on text and metadata (ADR 0022)
 
 - *An ExifTool that hangs* (T337, 2026-11-26): `execute` has no read timeout, so an ExifTool that
@@ -820,11 +856,9 @@ Items a user cannot notice. Read when a task in the area is written.
   original's folder and the link's subfolders itself, while the query uses `export_location`
   (`rawstride-catalog`, T566). They agree today; `export_targets` is made to call
   `export_location` the next time that code is changed. (T566's review, 2026-12-14.)
-- *Rating or turning many images at once is still quadratic:* T615 made the delete's lookups
-  linear, but `RatingStore::put` and `OrientationStore::put` (and `is_queued`,
-  `has_newer_pending`, `turn_many`'s `targets.contains`) still search the queue per image, and
-  `DeleteBatch::contains` its batch. Not measured; a task if a rating of thousands of marked
-  images is seen to stall. (T615's extra code review, 2026-12-19.)
+- *Each frame lists every waiting write:* while ratings or turns of many images are being written,
+  `pending_paths` of the two stores goes through all of them in each frame: about 2 ms for 10,000
+  images on the machine of T703. A task if it is seen. (T703, 2026-12-25.)
 
 ### Thumbnails (`rawstride-thumbcache`)
 
@@ -849,4 +883,8 @@ Items a user cannot notice. Read when a task in the area is written.
 
 ### Tests that fail now and then
 
-None known.
+- `a_folder_being_changed_refuses_the_write_until_something_is_changed` (`main.rs`, T686) failed
+  once on GitHub (Windows, run 51644625015): "expected painted text The 2 marked", in its last
+  change. It passed in the two runs before. The cause is not known: 72 runs on Linux under load
+  passed, and 45 with the file's read, the tracks' preparation and the frames delayed. Since then the
+  message says which texts were painted, and where.

@@ -12,12 +12,17 @@
 use std::path::{Path, PathBuf};
 
 use rawstride_metadata::date::IptcDate;
+use rawstride_metadata::edit::{Edit, EditError, EditOptions, PositionEdit};
 use rawstride_metadata::iim::{CodedCharset, Fallback};
+use rawstride_metadata::journal::Journal;
 use rawstride_metadata::read::{FileNotice, MetadataRead};
 use rawstride_metadata::reconcile::{FileKind, IimDigest};
+use rawstride_metadata::safe_write::{NoImageCheck, WriteReport};
 use rawstride_metadata::value::{ConflictRule, LangAlt, Origin, StructValue, Value};
 use rawstride_metadata::write_plan::{ExifPresent, XmpPresent};
-use rawstride_metadata::{ExifTool, FilterValues};
+use rawstride_metadata::{
+    ExifTool, FilterValues, ImagePosition, ImageTime, ImageZone, PositionOrigin,
+};
 
 /// The small baseline JPEG of `crates/rawstride-thumbcache/src/jpeg_fixture.rs`, copied.
 const SMALL: &[u8] = &[
@@ -489,6 +494,412 @@ fn filter_and_catalog_values_share_xmp_camera_and_absent_positions() {
         catalog,
         images.into_iter().zip(positions).collect::<Vec<_>>()
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sidecar with `exif:DateTimeOriginal` as given, without ExifTool's own check of the value.
+fn capture_time_sidecar(value: &str) -> String {
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/">
+   <exif:DateTimeOriginal>{value}</exif:DateTimeOriginal>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"#
+    )
+}
+
+/// The error, if any, of a matched position's write to `image`, whose capture time is
+/// `capture_time`. It must leave `image` and its sidecar as they were.
+fn matched_position_error(
+    et: &mut ExifTool,
+    image: &Path,
+    capture_time: ImageTime,
+    keep_existing: bool,
+) -> Option<EditError> {
+    let bytes = |image: &Path| {
+        (
+            std::fs::read(image).ok(),
+            std::fs::read(image.with_extension("xmp")).ok(),
+        )
+    };
+    let journal_dir = temp_dir("matched-journal");
+    let journal = Journal::open(&journal_dir).unwrap();
+    let before = bytes(image);
+    let result = et.write_edits_safely(
+        image,
+        &[Edit::MatchedPosition {
+            position: PositionEdit {
+                latitude: "10.5".to_string(),
+                longitude: "20.5".to_string(),
+                altitude: None,
+            },
+            capture_time,
+            keep_existing,
+        }],
+        &EditOptions::default(),
+        &NoImageCheck,
+        &journal,
+    );
+    assert_eq!(bytes(image), before, "{}", image.display());
+    let _ = std::fs::remove_dir_all(&journal_dir);
+    match result {
+        Ok(done) => {
+            assert_eq!(done.report, WriteReport::Unchanged, "{}", image.display());
+            None
+        }
+        Err(error) => Some(error),
+    }
+}
+
+/// The capture time with fraction and zone, and the position, of JPEGs and of RAW files with a
+/// sidecar (ADR 0028 L7, T677). The malformed XMP zone is written as text, not with ExifTool.
+#[test]
+fn times_zones_and_positions_are_read_back() {
+    let mut et = exiftool();
+    let dir = temp_dir("times-positions");
+    let images = [
+        "camera.jpg",
+        "bad-zone.jpg",
+        "sidecar.ARW",
+        "bad-xmp-zone.ARW",
+    ]
+    .map(|name| dir.join(name));
+    for image in &images {
+        std::fs::write(image, SMALL).unwrap();
+    }
+    let mut tags = CAMERA_GPS.to_vec();
+    tags.extend([
+        "-ExifIFD:DateTimeOriginal=2026:10:27 14:28:37",
+        "-ExifIFD:SubSecTimeOriginal=25",
+        "-ExifIFD:OffsetTimeOriginal=+01:00",
+    ]);
+    write(&mut et, &images[0], &tags);
+    write(
+        &mut et,
+        &images[1],
+        &[
+            "-ExifIFD:DateTimeOriginal=2026:10:27 14:28:37",
+            "-ExifIFD:OffsetTimeOriginal#=abc",
+        ],
+    );
+    write(
+        &mut et,
+        &dir.join("sidecar.xmp"),
+        &[
+            "-XMP-exif:DateTimeOriginal=2026:10:27 15:28:37.4-05:30",
+            "-XMP-exif:GPSLatitude=55.5",
+            "-XMP-exif:GPSLongitude=-13.25",
+        ],
+    );
+    std::fs::write(
+        dir.join("bad-xmp-zone.xmp"),
+        capture_time_sidecar("2026-10-27T15:28:37.25+1:00"),
+    )
+    .unwrap();
+
+    let time = |hour, nanosecond, zone| {
+        Some(ImageTime {
+            year: 2026,
+            month: 10,
+            day: 27,
+            hour,
+            minute: 28,
+            second: 37,
+            nanosecond,
+            zone,
+        })
+    };
+    let expected = [
+        (
+            time(14, 250_000_000, ImageZone::Minutes(60)),
+            Some((-33.9, -151.2, PositionOrigin::Camera)),
+        ),
+        (time(14, 0, ImageZone::Unreadable), None),
+        (
+            time(15, 400_000_000, ImageZone::Minutes(-330)),
+            Some((55.5, -13.25, PositionOrigin::Added)),
+        ),
+        (time(15, 250_000_000, ImageZone::Unreadable), None),
+    ];
+    let reads = et
+        .read_times_and_positions(&images, Fallback::Windows1252)
+        .unwrap();
+    assert_eq!(reads.len(), images.len());
+    for (((path, read), image), (capture_time, position)) in
+        reads.into_iter().zip(&images).zip(expected)
+    {
+        assert_eq!(&path, image);
+        let read = read.unwrap();
+        assert_eq!(read.capture_time, capture_time, "{}", image.display());
+        match (read.position, position) {
+            (ImagePosition::Missing, None) => {}
+            (
+                ImagePosition::Found {
+                    latitude,
+                    longitude,
+                    origin,
+                },
+                Some(expected),
+            ) => {
+                assert!((latitude - expected.0).abs() < 1e-9, "{latitude}");
+                assert!((longitude - expected.1).abs() < 1e-9, "{longitude}");
+                assert_eq!(origin, expected.2);
+            }
+            other => panic!("{}: unexpected position {other:?}", image.display()),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A damaged JPEG or sidecar is that image's error, and the images around it are read (T677).
+#[test]
+fn damaged_files_give_no_times_and_positions() {
+    let mut et = exiftool();
+    let dir = temp_dir("times-damaged");
+    let sidecar = capture_time_sidecar("2026-10-27T15:28:37Z");
+    let cut_off = sidecar.split("</rdf:Description>").next().unwrap();
+    let mut images = Vec::new();
+    let mut add = |name: &str, image: &[u8], sidecar: Option<&str>| {
+        let path = dir.join(name);
+        std::fs::write(&path, image).unwrap();
+        if let Some(sidecar) = sidecar {
+            std::fs::write(path.with_extension("xmp"), sidecar).unwrap();
+        }
+        images.push(path);
+    };
+    add("first.ARW", SMALL, Some(&sidecar));
+    add("empty.jpg", b"", None);
+    add("text.jpg", b"This is not an image.\n", None);
+    add("empty-sidecar.ARW", SMALL, Some(""));
+    add("text-sidecar.ARW", SMALL, Some("This is not XMP.\n"));
+    add("cut-off-sidecar.ARW", SMALL, Some(cut_off));
+    add("last.jpg", SMALL, None);
+
+    let reads = et
+        .read_times_and_positions(&images, Fallback::Windows1252)
+        .unwrap();
+    assert_eq!(reads.len(), images.len());
+    for ((path, read), image) in reads.iter().zip(&images) {
+        assert_eq!(path, image);
+        let good = image.ends_with("first.ARW") || image.ends_with("last.jpg");
+        assert_eq!(read.is_ok(), good, "{}: {read:?}", image.display());
+    }
+    let first = reads[0].1.as_ref().unwrap().capture_time.unwrap();
+    assert_eq!((first.hour, first.zone), (15, ImageZone::Minutes(0)));
+    // The write of a matched position refuses the same files, and says why (T684).
+    for ((image, read), keep_existing) in reads
+        .iter()
+        .filter(|(_, read)| read.is_err())
+        .flat_map(|read| [(read, true), (read, false)])
+    {
+        let error = matched_position_error(&mut et, image, first, keep_existing);
+        assert!(
+            matches!(error, Some(EditError::Read(_))),
+            "{}: {error:?}, {read:?}",
+            image.display()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One IFD at `start`: its entries (tag, format, count, value), then the values over four bytes.
+fn ifd(start: usize, entries: &[(u16, u16, u32, Vec<u8>)]) -> Vec<u8> {
+    let count = u16::try_from(entries.len()).unwrap();
+    let mut directory = count.to_le_bytes().to_vec();
+    let mut values: Vec<u8> = Vec::new();
+    let values_start = start + 2 + 12 * entries.len() + 4;
+    for (tag, format, count, value) in entries {
+        directory.extend(tag.to_le_bytes());
+        directory.extend(format.to_le_bytes());
+        directory.extend(count.to_le_bytes());
+        if value.len() > 4 {
+            let offset = u32::try_from(values_start + values.len()).unwrap();
+            directory.extend(offset.to_le_bytes());
+            values.extend(value);
+        } else {
+            let mut value = value.clone();
+            value.resize(4, 0);
+            directory.extend(value);
+        }
+    }
+    directory.extend([0; 4]);
+    directory.extend(values);
+    directory
+}
+
+/// A little-endian TIFF with a capture time and a position, and where its Exif and GPS directories
+/// start. `extra` entries come last in the Exif directory.
+fn tiff_with_gps(extra: &[(u16, u16, u32, Vec<u8>)]) -> (Vec<u8>, usize, usize) {
+    const ASCII: u16 = 2;
+    const LONG: u16 = 4;
+    const RATIONAL: u16 = 5;
+    let long = |value: usize| u32::try_from(value).unwrap().to_le_bytes().to_vec();
+    let degrees = |degrees: u32, minutes: u32| -> Vec<u8> {
+        [degrees, 1, minutes, 1, 0, 1]
+            .iter()
+            .flat_map(|number| number.to_le_bytes())
+            .collect()
+    };
+    let first = |exif: usize, gps: usize| {
+        ifd(
+            8,
+            &[
+                (0x0100, LONG, 1, long(1)),
+                (0x0101, LONG, 1, long(1)),
+                (0x010f, ASCII, 8, b"TestCam\0".to_vec()),
+                (0x8769, LONG, 1, long(exif)),
+                (0x8825, LONG, 1, long(gps)),
+            ],
+        )
+    };
+    let exif = 8 + first(0, 0).len();
+    let mut entries = vec![(0x9003, ASCII, 20, b"2026:10:27 15:28:37\0".to_vec())];
+    entries.extend_from_slice(extra);
+    let exif_directory = ifd(exif, &entries);
+    let gps = exif + exif_directory.len();
+    let gps_directory = ifd(
+        gps,
+        &[
+            (1, ASCII, 2, b"N\0".to_vec()),
+            (2, RATIONAL, 3, degrees(59, 30)),
+            (3, ASCII, 2, b"E\0".to_vec()),
+            (4, RATIONAL, 3, degrees(18, 15)),
+        ],
+    );
+    let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+    tiff.extend(first(exif, gps));
+    tiff.extend(exif_directory);
+    tiff.extend(gps_directory);
+    (tiff, exif, gps)
+}
+
+/// `SMALL` with `tiff` as its Exif segment.
+fn jpeg_with_exif(tiff: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(tiff.len() + 8).unwrap();
+    let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+    jpeg.extend(length.to_be_bytes());
+    jpeg.extend(b"Exif\0\0");
+    jpeg.extend(tiff);
+    jpeg.extend(&SMALL[2..]);
+    jpeg
+}
+
+/// An image whose Exif or GPS directory is cut off or not where its pointer says is an error, also
+/// when ExifTool warns of something else first. Other warnings do not matter (T677).
+#[test]
+fn damaged_directories_give_no_times_and_positions() {
+    let mut et = exiftool();
+    let dir = temp_dir("times-damaged-directories");
+    let (tiff, exif, gps) = tiff_with_gps(&[]);
+    // A UserComment beyond the end of the Exif segment.
+    let comment = (0x9286, 7, 0x00ff_ff00, vec![0, 0xff, 0xff, 0]);
+    let (warned, _, warned_gps) = tiff_with_gps(&[comment]);
+    let with_pointer = |tiff: &[u8], from: usize| {
+        let mut tiff = tiff.to_vec();
+        let from = u32::try_from(from).unwrap().to_le_bytes();
+        let at = tiff.windows(4).position(|bytes| bytes == from).unwrap();
+        tiff[at..at + 4].copy_from_slice(&0x00ff_ff00_u32.to_le_bytes());
+        tiff
+    };
+    let files = [
+        ("good.tif", tiff.clone(), None),
+        ("before-exif.tif", tiff[..exif].to_vec(), Some("ExifIFD")),
+        ("in-exif.tif", tiff[..exif + 4].to_vec(), Some("ExifIFD")),
+        (
+            "in-exif-value.tif",
+            tiff[..exif + 20].to_vec(),
+            Some("DateTimeOriginal"),
+        ),
+        ("in-gps.tif", tiff[..gps + 4].to_vec(), Some("GPS")),
+        (
+            "in-gps-value.tif",
+            tiff[..tiff.len() - 20].to_vec(),
+            Some("GPSLongitude"),
+        ),
+        ("in-exif.dng", tiff[..exif + 4].to_vec(), Some("ExifIFD")),
+        ("in-gps.arw", tiff[..gps + 4].to_vec(), Some("GPS")),
+        (
+            "bad-exif-pointer.jpg",
+            jpeg_with_exif(&with_pointer(&tiff, exif)),
+            Some("ExifOffset"),
+        ),
+        (
+            "bad-gps-pointer.jpg",
+            jpeg_with_exif(&with_pointer(&tiff, gps)),
+            Some("GPSInfo"),
+        ),
+        (
+            "other-warning-first.jpg",
+            jpeg_with_exif(&with_pointer(&warned, warned_gps)),
+            Some("GPSInfo"),
+        ),
+        ("other-warning.jpg", jpeg_with_exif(&warned), None),
+        ("good.jpg", jpeg_with_exif(&tiff), None),
+    ];
+    let images: Vec<_> = files
+        .iter()
+        .map(|(name, bytes, _)| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        })
+        .collect();
+
+    let reads = et
+        .read_times_and_positions(&images, Fallback::Windows1252)
+        .unwrap();
+    assert_eq!(reads.len(), images.len());
+    for ((path, read), (name, _, damage)) in reads.iter().zip(&files) {
+        assert_eq!(path, &dir.join(name));
+        match (read, damage) {
+            (Err(error), Some(damage)) => {
+                let error = error.to_string();
+                assert!(error.contains(damage), "{name}: {error}");
+            }
+            (Ok(read), None) => {
+                let time = read.capture_time.unwrap();
+                assert_eq!((time.day, time.hour, time.second), (27, 15, 37), "{name}");
+                let ImagePosition::Found {
+                    latitude,
+                    longitude,
+                    origin,
+                } = read.position
+                else {
+                    panic!("{name}: {read:?}");
+                };
+                assert!((latitude - 59.5).abs() < 1e-9, "{name}: {latitude}");
+                assert!((longitude - 18.25).abs() < 1e-9, "{name}: {longitude}");
+                assert_eq!(origin, PositionOrigin::Camera);
+            }
+            _ => panic!("{name}: {read:?}"),
+        }
+    }
+
+    // The write of a matched position refuses the same files. The others have a position, which
+    // it leaves alone when asked (T684).
+    let matched = reads[0].1.as_ref().unwrap().capture_time.unwrap();
+    for (name, _, damage) in &files {
+        let error = matched_position_error(&mut et, &dir.join(name), matched, true);
+        match (error, damage) {
+            (Some(EditError::Read(error)), Some(damage)) => {
+                let error = error.to_string();
+                assert!(error.contains(damage), "{name}: {error}");
+            }
+            (None, None) => {}
+            (error, _) => panic!("{name}: {error:?}"),
+        }
+    }
+
+    // The other warning is there and comes first, and the read's option ended with the read.
+    for name in ["other-warning-first.jpg", "other-warning.jpg"] {
+        let warning = et
+            .execute(&["-s3", "-Warning", &dir.join(name).to_string_lossy()].map(str::to_string))
+            .unwrap();
+        assert!(warning.contains("UserComment"), "{name}: {warning}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

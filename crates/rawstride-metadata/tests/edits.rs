@@ -19,7 +19,9 @@ use rawstride_metadata::safe_write::{NoImageCheck, WriteReport};
 use rawstride_metadata::value::{ConflictRule, LangAlt, PositionSource, StructValue, Value};
 use rawstride_metadata::variables::VariableError;
 use rawstride_metadata::write_plan::WriteNotice;
-use rawstride_metadata::{ExifTool, Rating};
+use rawstride_metadata::{
+    ExifTool, ImagePosition, ImageTime, ImageZone, PositionOrigin, Rating, TimeAndPosition,
+};
 
 /// The small baseline JPEG of `crates/rawstride-thumbcache/src/jpeg_fixture.rs`, copied.
 const SMALL: &[u8] = &[
@@ -1636,4 +1638,403 @@ fn a_sub_field_emptied_by_filling_is_dropped_from_its_entry() {
     );
     s.assert_clean();
     s.remove();
+}
+
+// --- A position matched from a track (ADR 0028 L7, T684) ---
+
+/// The capture time of [`matched_image`].
+const MATCHED_TIME: ImageTime = ImageTime {
+    year: 2026,
+    month: 10,
+    day: 27,
+    hour: 14,
+    minute: 28,
+    second: 37,
+    nanosecond: 250_000_000,
+    zone: ImageZone::Minutes(60),
+};
+const MATCHED_TIME_TAGS: [&str; 3] = [
+    "-ExifIFD:DateTimeOriginal=2026:10:27 14:28:37",
+    "-ExifIFD:SubSecTimeOriginal=25",
+    "-ExifIFD:OffsetTimeOriginal=+01:00",
+];
+const CAMERA_POSITION: [&str; 6] = [
+    "-GPS:GPSLatitude=33.9",
+    "-GPS:GPSLatitudeRef=S",
+    "-GPS:GPSLongitude=151.2",
+    "-GPS:GPSLongitudeRef=E",
+    "-GPS:GPSAltitude=12.5",
+    "-GPS:GPSAltitudeRef#=0",
+];
+
+/// An XMP packet with these elements, without ExifTool's own check of the values.
+fn xmp_with(elements: &str) -> String {
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/">
+{elements}
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"#
+    )
+}
+
+fn xmp_position(latitude: &str, longitude: &str) -> String {
+    xmp_with(&format!(
+        "<exif:GPSLatitude>{latitude}</exif:GPSLatitude>\n\
+         <exif:GPSLongitude>{longitude}</exif:GPSLongitude>"
+    ))
+}
+
+/// Location Created with a city, a position and an altitude.
+fn xmp_location() -> String {
+    xmp_with(
+        r#"<Iptc4xmpExt:LocationCreated><rdf:Bag><rdf:li rdf:parseType="Resource">
+        <Iptc4xmpExt:City>Lund</Iptc4xmpExt:City>
+        <exif:GPSLatitude>55,42.0N</exif:GPSLatitude>
+        <exif:GPSLongitude>13,12.0E</exif:GPSLongitude>
+        <exif:GPSAltitude>123/1</exif:GPSAltitude>
+        <exif:GPSAltitudeRef>0</exif:GPSAltitudeRef>
+        </rdf:li></rdf:Bag></Iptc4xmpExt:LocationCreated>"#,
+    )
+}
+
+/// An image taken at [`MATCHED_TIME`] with `tags` too: a JPEG with `xmp` in the file, or a RAW
+/// (a JPEG's bytes under a RAW's name) with `xmp` as its sidecar. Also gives the file that holds
+/// its XMP.
+fn matched_image(
+    et: &mut ExifTool,
+    s: &Scratch,
+    raw: bool,
+    tags: &[&str],
+    xmp: Option<&str>,
+) -> (PathBuf, PathBuf) {
+    let jpeg = s.jpeg();
+    let tags: Vec<&str> = MATCHED_TIME_TAGS.iter().chain(tags).copied().collect();
+    write(et, &jpeg, &tags);
+    let sidecar = s.dir.join("TN0001.xmp");
+    if let Some(xmp) = xmp {
+        std::fs::write(&sidecar, xmp).unwrap();
+    }
+    if raw {
+        let image = s.dir.join("TN0001.ARW");
+        std::fs::rename(&jpeg, &image).unwrap();
+        return (image, sidecar);
+    }
+    if xmp.is_some() {
+        write(et, &jpeg, &[&format!("-XMP<={}", sidecar.display())]);
+        std::fs::remove_file(&sidecar).unwrap();
+    }
+    (jpeg.clone(), jpeg)
+}
+
+/// The position of the tests, without an altitude, matched by `capture_time`.
+fn matched(capture_time: ImageTime, keep_existing: bool) -> [Edit; 1] {
+    [Edit::MatchedPosition {
+        position: PositionEdit {
+            latitude: "59.5".to_string(),
+            longitude: "-18.25".to_string(),
+            altitude: None,
+        },
+        capture_time,
+        keep_existing,
+    }]
+}
+
+/// What the window reads of `image`.
+fn window_read(et: &mut ExifTool, image: &Path) -> TimeAndPosition {
+    let mut reads = et
+        .read_times_and_positions(&[image.to_path_buf()], Fallback::default())
+        .unwrap();
+    reads.remove(0).1.unwrap()
+}
+
+/// Every file in the test's folder with its bytes, by name.
+fn files(s: &Scratch) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(&s.dir)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            (folder_name(&path), std::fs::read(&path).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Writes the matched position to `image`, which must leave every file in the folder as it was
+/// and make none.
+fn write_that_keeps(
+    et: &mut ExifTool,
+    s: &Scratch,
+    image: &Path,
+    keep_existing: bool,
+) -> Result<EditReport, EditError> {
+    let before = files(s);
+    let result = s.edit(et, image, &matched(MATCHED_TIME, keep_existing));
+    assert!(files(s) == before, "{}: a file changed", image.display());
+    s.assert_clean();
+    result
+}
+
+/// The matched position is in `image`, in its XMP and in Location Created, without an altitude.
+fn assert_matched_position(et: &mut ExifTool, image: &Path, target: &Path) {
+    let held = window_read(et, image);
+    assert_eq!(held.capture_time, Some(MATCHED_TIME));
+    let ImagePosition::Found {
+        latitude,
+        longitude,
+        origin,
+    } = held.position
+    else {
+        panic!("{}: {held:?}", image.display());
+    };
+    assert!((latitude - 59.5).abs() < 1e-9, "{latitude}");
+    assert!((longitude + 18.25).abs() < 1e-9, "{longitude}");
+    assert_eq!(origin, PositionOrigin::Added);
+    let xmp = json_without_source_file(et, target, &["-n", "-struct", "-XMP:all"]);
+    for holder in [&xmp, &xmp["LocationCreated"][0]] {
+        assert_eq!(holder["GPSLatitude"], 59.5, "{xmp}");
+        assert_eq!(holder["GPSLongitude"], -18.25, "{xmp}");
+        assert!(holder.get("GPSAltitude").is_none(), "{xmp}");
+        assert!(holder.get("GPSAltitudeRef").is_none(), "{xmp}");
+    }
+}
+
+/// An image that is another one, or has another fraction or zone, than the one matched is not
+/// written, whether or not a position there is kept (L7-Q37).
+#[test]
+fn a_matched_position_is_not_written_to_an_image_with_another_capture_time() {
+    let mut et = exiftool();
+    for raw in [false, true] {
+        for (name, tags) in [
+            (
+                "another",
+                &[
+                    "-ExifIFD:DateTimeOriginal=2025:01:02 03:04:05",
+                    "-IFD0:Model=X",
+                ][..],
+            ),
+            ("no-time", &["-ExifIFD:all="]),
+            ("fraction", &["-ExifIFD:SubSecTimeOriginal=26"]),
+            ("no-fraction", &["-ExifIFD:SubSecTimeOriginal="]),
+            ("zone", &["-ExifIFD:OffsetTimeOriginal=+02:00"]),
+            ("no-zone", &["-ExifIFD:OffsetTimeOriginal="]),
+        ] {
+            let s = Scratch::new(&format!("matched-{name}-{raw}"));
+            let (image, _) = matched_image(&mut et, &s, raw, &[], None);
+            assert_eq!(
+                window_read(&mut et, &image).capture_time,
+                Some(MATCHED_TIME)
+            );
+            // Another file takes the name. ExifTool does not write a JPEG under a RAW's name.
+            let other = s.jpeg();
+            write(&mut et, &other, &MATCHED_TIME_TAGS);
+            write(&mut et, &other, tags);
+            if other != image {
+                std::fs::remove_file(&image).unwrap();
+                std::fs::rename(&other, &image).unwrap();
+            }
+            for keep_existing in [true, false] {
+                let result = write_that_keeps(&mut et, &s, &image, keep_existing);
+                assert!(
+                    matches!(result, Err(EditError::CaptureTimeChanged)),
+                    "{name} {raw} {keep_existing}: {result:?}"
+                );
+            }
+            s.remove();
+        }
+    }
+    // A sidecar with another time appeared.
+    let s = Scratch::new("matched-sidecar-time");
+    let (image, sidecar) = matched_image(&mut et, &s, true, &[], None);
+    std::fs::write(
+        &sidecar,
+        xmp_with("<exif:DateTimeOriginal>2026-10-27T15:28:37</exif:DateTimeOriginal>"),
+    )
+    .unwrap();
+    for keep_existing in [true, false] {
+        let result = write_that_keeps(&mut et, &s, &image, keep_existing);
+        assert!(
+            matches!(result, Err(EditError::CaptureTimeChanged)),
+            "{result:?}"
+        );
+    }
+    s.remove();
+}
+
+/// When asked, any position is kept: one of any origin, one closer than 0.0001° to the new one,
+/// and one that cannot be used (L7-Q7).
+#[test]
+fn a_matched_position_leaves_an_image_with_any_position_alone() {
+    let mut et = exiftool();
+    let near = xmp_position("59,30.003N", "18,15.0W");
+    let unusable = xmp_position("95,0.0N", "10,0.0E");
+    let half = xmp_with("<exif:GPSLatitude>55,30.0N</exif:GPSLatitude>");
+    let location = xmp_location();
+    for raw in [false, true] {
+        for (name, tags, xmp, usable) in [
+            ("near", &[][..], Some(near.as_str()), true),
+            ("camera", &CAMERA_POSITION[..], None, true),
+            ("location", &[], Some(&location), true),
+            ("unusable", &[], Some(&unusable), false),
+            ("half", &[], Some(&half), false),
+            ("unusable-camera", &CAMERA_POSITION, Some(&unusable), false),
+        ] {
+            let s = Scratch::new(&format!("matched-kept-{name}-{raw}"));
+            let (image, _) = matched_image(&mut et, &s, raw, tags, xmp);
+            let held = window_read(&mut et, &image);
+            assert_eq!(held.capture_time, Some(MATCHED_TIME));
+            if usable {
+                assert!(
+                    matches!(held.position, ImagePosition::Found { .. }),
+                    "{name} {raw}: {held:?}"
+                );
+            } else {
+                assert_eq!(held.position, ImagePosition::Unusable, "{name} {raw}");
+            }
+            let result = write_that_keeps(&mut et, &s, &image, true);
+            assert_edit(result, WriteReport::Unchanged, &[]);
+            s.remove();
+        }
+    }
+}
+
+/// An image without a position, or with only blank tags, gets the matched one also when a
+/// position is kept.
+#[test]
+fn a_matched_position_is_written_to_an_image_without_one() {
+    let mut et = exiftool();
+    let other = xmp_with("<exif:UserComment/>");
+    let blank = xmp_position(" ", "");
+    for (name, raw, xmp) in [
+        ("jpeg", false, None),
+        ("jpeg-blank", false, Some(blank.as_str())),
+        ("raw", true, None),
+        ("raw-sidecar", true, Some(&other)),
+        ("raw-blank", true, Some(&blank)),
+    ] {
+        let s = Scratch::new(&format!("matched-written-{name}"));
+        let (image, target) = matched_image(&mut et, &s, raw, &[], xmp);
+        let held = window_read(&mut et, &image);
+        assert_eq!(held.position, ImagePosition::Missing, "{name}");
+        let before = std::fs::read(&image).unwrap();
+        assert_edit(
+            s.edit(&mut et, &image, &matched(MATCHED_TIME, true)),
+            written(&target),
+            &[],
+        );
+        assert_matched_position(&mut et, &image, &target);
+        if raw {
+            assert!(std::fs::read(&image).unwrap() == before, "{name}");
+        }
+        assert_eq!(files(&s).len(), if raw { 2 } else { 1 }, "{name}");
+        s.assert_clean();
+        // Now it has one.
+        let again = write_that_keeps(&mut et, &s, &image, true);
+        assert_edit(again, WriteReport::Unchanged, &[]);
+        s.remove();
+    }
+}
+
+/// When not asked to keep it, a position is replaced, also one that cannot be used, and its
+/// altitude goes with it (L5-Q7). The camera's own tags stay.
+#[test]
+fn a_matched_position_replaces_another_one_and_its_altitude() {
+    let mut et = exiftool();
+    let altitude = "<exif:GPSAltitude>123/1</exif:GPSAltitude>\n\
+                    <exif:GPSAltitudeRef>1</exif:GPSAltitudeRef>";
+    let added = xmp_with(&format!(
+        "<exif:GPSLatitude>55,42.0N</exif:GPSLatitude>\n\
+         <exif:GPSLongitude>13,12.0E</exif:GPSLongitude>\n{altitude}"
+    ));
+    let unusable = xmp_with(&format!(
+        "<exif:GPSLatitude>95,0.0N</exif:GPSLatitude>\n{altitude}"
+    ));
+    let location = xmp_location();
+    for raw in [false, true] {
+        for (name, tags, xmp) in [
+            ("added", &[][..], Some(added.as_str())),
+            ("camera", &CAMERA_POSITION[..], None),
+            ("location", &[], Some(&location)),
+            ("unusable", &[], Some(&unusable)),
+            ("unusable-camera", &CAMERA_POSITION, Some(&unusable)),
+        ] {
+            let s = Scratch::new(&format!("matched-replaced-{name}-{raw}"));
+            let (image, target) = matched_image(&mut et, &s, raw, tags, xmp);
+            let held = window_read(&mut et, &image);
+            assert_ne!(held.position, ImagePosition::Missing, "{name} {raw}");
+            let camera = |et: &mut ExifTool| {
+                json_without_source_file(et, &image, &["-n", "-a", "-G1", "-GPS:all"])
+            };
+            let camera_before = camera(&mut et);
+            let before = std::fs::read(&image).unwrap();
+            assert_edit(
+                s.edit(&mut et, &image, &matched(MATCHED_TIME, false)),
+                written(&target),
+                &[],
+            );
+            assert_matched_position(&mut et, &image, &target);
+            assert_eq!(camera(&mut et), camera_before, "{name} {raw}");
+            if raw {
+                assert!(std::fs::read(&image).unwrap() == before, "{name}");
+            }
+            if name == "location" {
+                let xmp = json_without_source_file(&mut et, &target, &["-struct", "-XMP:all"]);
+                assert_eq!(xmp["LocationCreated"][0]["City"], "Lund");
+            }
+            s.assert_clean();
+            s.remove();
+        }
+    }
+}
+
+/// A damaged sidecar, an empty RAW and a RAW that is gone are errors, never "no position", and no
+/// sidecar is made.
+#[test]
+fn a_matched_position_is_not_written_beside_damage_or_to_a_raw_that_is_gone() {
+    let mut et = exiftool();
+    let whole = xmp_with("<exif:UserComment/>");
+    let cut_off = whole.split("</rdf:Description>").next().unwrap();
+    for name in ["cut-off-sidecar", "empty-raw", "gone", "gone-sidecar"] {
+        let s = Scratch::new(&format!("matched-damage-{name}"));
+        let sidecar = (name == "gone-sidecar").then_some(whole.as_str());
+        let (image, target) = matched_image(&mut et, &s, true, &[], sidecar);
+        assert_eq!(
+            window_read(&mut et, &image).capture_time,
+            Some(MATCHED_TIME)
+        );
+        let reason = match name {
+            "cut-off-sidecar" => {
+                std::fs::write(&target, cut_off).unwrap();
+                "XMP format error"
+            }
+            "empty-raw" => {
+                std::fs::write(&image, b"").unwrap();
+                "File is empty"
+            }
+            _ => {
+                std::fs::remove_file(&image).unwrap();
+                "TN0001.ARW"
+            }
+        };
+        for keep_existing in [true, false] {
+            match write_that_keeps(&mut et, &s, &image, keep_existing) {
+                Err(EditError::Read(error)) => {
+                    let error = error.to_string();
+                    assert!(error.contains(reason), "{name}: {error}");
+                }
+                other => panic!("{name} {keep_existing}: {other:?}"),
+            }
+        }
+        assert_eq!(
+            target.exists(),
+            name.ends_with("sidecar"),
+            "{name}: the sidecar"
+        );
+        s.remove();
+    }
 }

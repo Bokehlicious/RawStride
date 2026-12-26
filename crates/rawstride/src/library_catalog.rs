@@ -101,6 +101,16 @@ pub fn collection_rows(collections: &[SmartCollection]) -> Vec<CollectionRow> {
 }
 
 impl CatalogRowId {
+    /// The disk's key and the path on it that a Folder rule keeps for this row; a disk's own row is
+    /// the empty path. `None` for a row that is no disk or folder.
+    pub fn rule_place(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Disk(volume_key) => Some((volume_key, "")),
+            Self::Folder { volume_key, path } => Some((volume_key, path)),
+            _ => None,
+        }
+    }
+
     /// Drive letters can change between the library query and opening the menu.
     pub fn connected_folder(&self) -> Option<PathBuf> {
         let Self::Folder { volume_key, path } = self else {
@@ -262,7 +272,7 @@ impl CatalogRow {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LibraryCatalog {
     open: HashSet<CatalogRowId>,
 }
@@ -501,6 +511,46 @@ pub(crate) fn mark_missing_folders(
                 folder.mark_missing(letter, false, &gone);
             }
         }
+    }
+}
+
+/// Whether the folder of a rule is not found (ADR 0030 K-Q207): the catalog's `rows` no longer have
+/// it, or show it, or the catalog folder above it, as not found.
+pub fn rule_folder_not_found(rows: &[CatalogRow], volume_key: &str, folder: &str) -> bool {
+    let disk = rows
+        .iter()
+        .find(|row| matches!(&row.id, CatalogRowId::Disk(key) if key == volume_key));
+    let Some(disk) = disk else {
+        return true;
+    };
+    if folder.is_empty() {
+        return false;
+    }
+    let path = |row: &CatalogRow| match &row.id {
+        CatalogRowId::Folder { path, .. } => Some(path.clone()),
+        _ => None,
+    };
+    let mut rows = &disk.children;
+    loop {
+        let above = rows.iter().find_map(|row| {
+            path(row)
+                .filter(|path| lies_under(folder, path))
+                .zip(Some(row))
+        });
+        let Some((above, row)) = above else {
+            // A folder that only has catalog folders under it has no row of its own.
+            return !rows
+                .iter()
+                .filter_map(path)
+                .any(|path| lies_under(&path, folder));
+        };
+        if row.not_found_root || row.not_found_folder {
+            return true;
+        }
+        if above == folder {
+            return false;
+        }
+        rows = &row.children;
     }
 }
 
@@ -1071,6 +1121,65 @@ mod tests {
                 assert_eq!(row.action, Some(expected));
             }
         }
+    }
+
+    /// The rule's folder is found by the rows alone: `Photos` holds `Sommar` and `Sommar\\Dag`, `Away`
+    /// is not found, and `Deep\\A` and `Deep\\B` are catalog folders without one above them.
+    #[test]
+    fn a_rules_folder_is_not_found_when_the_catalog_lacks_it_or_shows_it_so() {
+        let folder = |path: &str| ("disk".to_owned(), path.to_owned());
+        let rows = |drives: &[Drive]| {
+            let summary = LibrarySummary {
+                folders: [
+                    r"Photos\Sommar",
+                    r"Photos\Sommar\Dag",
+                    r"Photos\Gone",
+                    r"Photos\Gone\Dag",
+                    r"Away\Dag",
+                ]
+                .map(folder)
+                .into(),
+                months: Vec::new(),
+                undated: false,
+                missing: 0,
+                unreadable: 0,
+            };
+            let roots = ["Photos", "Away", r"Deep\A", r"Deep\B"]
+                .map(|path| root("disk", None, 'E', path))
+                .into();
+            let mut rows = catalog_rows(summary, roots, drives, |path| !path.ends_with("Away"));
+            mark_missing_folders(&mut rows, drives, |_, path| path == r"Photos\Gone");
+            rows
+        };
+        let connected = rows(&[drive("disk", 'E')]);
+        let away = rows(&[]);
+        for (path, not_found) in [
+            ("", false),
+            ("Photos", false),
+            (r"Photos\Sommar", false),
+            (r"Photos\Sommar\Dag", false),
+            // Only catalog folders are under it.
+            ("Deep", false),
+            // The catalog has none of these.
+            ("Birds", true),
+            ("Dee", true),
+            (r"Photos\Sommar 2", true),
+            (r"Photos\Sommar\Dag\Kväll", true),
+        ] {
+            for rows in [&connected, &away] {
+                assert_eq!(
+                    rule_folder_not_found(rows, "disk", path),
+                    not_found,
+                    "{path}"
+                );
+            }
+        }
+        // Shown as not found, with what is under it; not while the disk is not connected.
+        for path in ["Away", r"Away\Dag", r"Photos\Gone", r"Photos\Gone\Dag"] {
+            assert!(rule_folder_not_found(&connected, "disk", path), "{path}");
+            assert!(!rule_folder_not_found(&away, "disk", path), "{path}");
+        }
+        assert!(rule_folder_not_found(&connected, "other", ""));
     }
 
     #[test]

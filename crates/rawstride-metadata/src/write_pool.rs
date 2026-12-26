@@ -12,9 +12,9 @@
 //!   [`MIN_EXIFTOOL_VERSION`], or whose version cannot be read,
 //!   answers [`JobAnswer::TooOld`] without running the job (D9). A process that breaks
 //!   ([`MetadataBackend::is_broken`]) is dropped and the thread's next job starts a new one.
-//! - **Order:** every job has a [`WriteKey`] ([`write_key`]: the image's folder and its file stem
-//!   in lower case, so the files that may share one sidecar have one key). Two jobs with one key
-//!   never run at the same time and run in the order given: a job is held back while an earlier
+//! - **Order:** every job has a [`WriteKey`] ([`write_key`]: the image's folder and its file stem,
+//!   both in lower case, so the files that may share one sidecar have one key). Two jobs with one
+//!   key never run at the same time and run in the order given: a job is held back while an earlier
 //!   one with its key has not answered. Jobs with different keys may answer in any order.
 //! - **Answers** come back on an unbounded channel, so a pool thread never waits to give one:
 //!   [`WritePool::try_answer`] and [`WritePool::answer_timeout`]. Every job given is answered
@@ -90,20 +90,26 @@ pub(crate) fn start_backend(
     })
 }
 
-/// What decides which jobs may run at the same time: the image's folder as given and its file
-/// stem in lower case ([`write_key`]).
+/// What decides which jobs may run at the same time: the image's folder and its file stem, both in
+/// lower case ([`write_key`]). Never a path to read or write.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WriteKey {
     folder: PathBuf,
     stem: String,
 }
 
-/// The key of a write of `image`: its folder (compared as given) and its file stem in lower case,
-/// so `a.CR2` and `a.NEF` in one folder, which may share the sidecar `a.xmp`
-/// ([`sidecar_path`](crate::sidecar_path)), have one key.
+/// The key of a write of `image`: its folder and its file stem, both in lower case, so `a.CR2` and
+/// `a.NEF` in one folder, which may share the sidecar `a.xmp`
+/// ([`sidecar_path`](crate::sidecar_path)), have one key, also when the folder is spelled with
+/// other upper and lower case. The folder is compared as a path, part by part. Two folders that
+/// differ only in letter case, where a file system has such, share keys: their writes wait for each
+/// other.
 pub fn write_key(image: &Path) -> WriteKey {
     WriteKey {
-        folder: image.parent().map(Path::to_path_buf).unwrap_or_default(),
+        folder: image
+            .parent()
+            .map(|folder| folder.to_string_lossy().to_lowercase().into())
+            .unwrap_or_default(),
         stem: image
             .file_stem()
             .map(|stem| stem.to_string_lossy().to_lowercase())
@@ -651,6 +657,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn two_spellings_of_one_folder_never_overlap_and_run_in_the_order_given() {
+        let factory = FakeFactory::new(Ok(MIN_EXIFTOOL_VERSION));
+        let mut pool = WritePool::start_with_backend(Arc::new(factory), 2).unwrap();
+        let events: Arc<Mutex<Vec<&str>>> = Arc::default();
+        let record = |event: &'static str| -> Job<&'static str> {
+            let events = Arc::clone(&events);
+            Box::new(move |_| {
+                events.lock().unwrap().push(event);
+                event
+            })
+        };
+        // Made after the pool, so that it is gone first and a failing test does not hang.
+        let (release, released) = mpsc::channel::<()>();
+        let of_first = Arc::clone(&events);
+        let first = pool.submit(
+            key("D:/Photos/Åre/a.jpg"),
+            Box::new(move |_| {
+                of_first.lock().unwrap().push("first starts");
+                let _ = released.recv();
+                of_first.lock().unwrap().push("first ends");
+                "first"
+            }),
+        );
+        let second = pool.submit(key("d:/photos/åre/a.jpg"), record("second"));
+        // The other thread passes the second job by, or runs it before this one.
+        let third = pool.submit(key("D:/Photos/Åre/b.jpg"), record("third"));
+
+        assert_eq!(answer(&mut pool), (third, JobAnswer::Done("third")));
+        assert_eq!(pool.try_answer(), None);
+        release.send(()).unwrap();
+        assert_eq!(
+            answers(&mut pool, 2),
+            [
+                (first, JobAnswer::Done("first")),
+                (second, JobAnswer::Done("second"))
+            ]
+        );
+        let mut events = events.lock().unwrap().clone();
+        // The first and the third run side by side.
+        events.retain(|event| *event != "third");
+        assert_eq!(events, ["first starts", "first ends", "second"]);
+    }
+
+    #[test]
     fn a_broken_process_is_replaced_and_the_other_threads_go_on() {
         let mut pool = fake_pool("slow", 2);
         // Keeps one thread busy while the other's process breaks.
@@ -920,9 +970,43 @@ pub(crate) mod tests {
         assert_eq!(
             key("C:/photos/a.jpg"),
             WriteKey {
-                folder: PathBuf::from("C:/photos"),
+                folder: PathBuf::from("c:/photos"),
                 stem: "a".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn two_spellings_of_one_folder_give_one_key_and_two_folders_do_not() {
+        for (one, other) in [
+            ("D:/Photos/a.jpg", "d:/photos/a.jpg"),
+            ("D:/Resa/Åre/a.jpg", "D:/resa/åre/a.jpg"),
+            ("//Server/Bilder/År 1/a.jpg", "//SERVER/bilder/år 1/a.jpg"),
+            ("//Server/Bilder/a.jpg", "//server/bilder/a.jpg"),
+            // Compared part by part.
+            ("D:/Photos/a.jpg", "d:/photos//./a.jpg"),
+        ] {
+            assert_eq!(key(one), key(other));
+        }
+        for (one, other) in [
+            ("D:/Photos/a.jpg", "E:/Photos/a.jpg"),
+            ("D:/Åre/a.jpg", "D:/Are/a.jpg"),
+            ("D:/Photos/a.jpg", "D:/Photos/2026/a.jpg"),
+            ("//server/bilder/a.jpg", "//server/bilder2/a.jpg"),
+            ("//server/bilder/a.jpg", "//other/bilder/a.jpg"),
+        ] {
+            assert_ne!(key(one), key(other));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn both_separators_of_windows_give_one_key() {
+        assert_eq!(key("D:/Photos/a.jpg"), key(r"d:\photos\a.jpg"));
+        assert_eq!(
+            key("//Server/Bilder/År 1/a.jpg"),
+            key(r"\\server\bilder\år 1\A.JPG")
+        );
+        assert_ne!(key("D:/Photos/a.jpg"), key(r"d:\photos 2\a.jpg"));
     }
 }

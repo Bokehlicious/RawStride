@@ -277,6 +277,9 @@ pub fn capture_error_text(name: &str, error: &WriteError) -> String {
             format!("{name}: not changed, the metadata tool could not write the file")
         }
         WriteError::NoJournal => format!("{name}: not changed, the write log could not be opened"),
+        WriteError::CaptureTimeChanged => {
+            format!("{name}: not changed, its capture time has changed since it was matched")
+        }
         WriteError::ExifToolTooOld => {
             format!(
                 "{name}: not changed, the metadata tool is too old or its version could not be read"
@@ -284,6 +287,9 @@ pub fn capture_error_text(name: &str, error: &WriteError) -> String {
         }
         WriteError::Other(_) => {
             format!("{name}: not changed, the file's metadata could not be changed")
+        }
+        WriteError::Lost(_) => {
+            format!("{name}: the write stopped unexpectedly; the file may have been changed")
         }
         WriteError::NotSafe { original, .. } => match original {
             OriginalState::Intact => format!(
@@ -738,6 +744,14 @@ mod tests {
                 assert!(!text.contains(&payload));
             }
         }
+    }
+
+    #[test]
+    fn a_lost_write_never_says_that_the_file_is_unchanged() {
+        assert_eq!(
+            capture_error_text("a.jpg", &WriteError::Lost("ExifTool".into())),
+            "a.jpg: the write stopped unexpectedly; the file may have been changed"
+        );
     }
 
     #[test]

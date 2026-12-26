@@ -49,7 +49,10 @@ use crate::properties::{self, Occurrence, ValueKind};
 use crate::reconcile::{
     ExifFields, FileKind, IimDigest, IimRead, Notice, Readings, Reconciled, reconcile,
 };
-use crate::value::{LOCATION_POSITION, LangAlt, Origin, StructValue, Value};
+use crate::time_and_position::{
+    ImagePosition, ImageTime, ImageZone, TimeAndPosition, XmpTimeParts, nanoseconds,
+};
+use crate::value::{LOCATION_POSITION, LangAlt, Metadata, Origin, StructValue, Value};
 use crate::variables::VariableValues;
 use crate::write_plan::{ExifPresent, FileState, XmpPresent};
 use crate::{Error, ExifTool, Result};
@@ -117,6 +120,12 @@ pub(crate) struct MetadataObjects {
     pub metadata: (MetadataRead, VariableValues),
 }
 
+/// What [`ExifTool::read_undamaged_metadata`] found in one image.
+pub(crate) struct UndamagedRead {
+    pub metadata: (MetadataRead, VariableValues),
+    pub held: TimeAndPosition,
+}
+
 /// Something about the files next to the image, or the image's IIM block, the user is told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileNotice {
@@ -164,13 +173,37 @@ impl ExifTool {
         fallback: Fallback,
         extra_image_tags: &[&str],
     ) -> Result<MetadataObjects> {
+        self.read_objects(image, fallback, extra_image_tags, &[])
+    }
+
+    /// Reads one image for the write of a matched position (ADR 0028 L7): its metadata, and its
+    /// capture time and position as [`ExifTool::read_times_and_positions`] gives them. An image or
+    /// sidecar that read refuses as unreadable or damaged is an error here too.
+    pub(crate) fn read_undamaged_metadata(
+        &mut self,
+        image: &Path,
+        fallback: Fallback,
+    ) -> Result<UndamagedRead> {
+        let only_damage = no_warning_but_damage();
+        let tags = damage_tags(&only_damage);
+        let objects = self.read_objects(image, fallback, &tags, &tags)?;
+        undamaged_read(image, objects, fallback)
+    }
+
+    fn read_objects(
+        &mut self,
+        image: &Path,
+        fallback: Fallback,
+        extra_image_tags: &[&str],
+        extra_sidecar_tags: &[&str],
+    ) -> Result<MetadataObjects> {
         let kind = file_kind(image)?;
         let file = self.read_json(&image_args(image, extra_image_tags), image)?;
         let sidecars = find_sidecars(image)?;
 
         let sidecar = sidecars
             .raw_sidecar(kind)
-            .map(|path| self.read_json(&sidecar_args(path), path))
+            .map(|path| self.read_json(&sidecar_args(path, extra_sidecar_tags), path))
             .transpose()?;
         let metadata =
             metadata_from_objects(image, &file, sidecar.as_ref(), sidecars, kind, fallback);
@@ -202,33 +235,62 @@ impl ExifTool {
         images: &[PathBuf],
         fallback: Fallback,
     ) -> Result<Vec<(PathBuf, Result<MetadataRead>)>> {
+        self.read_checked(
+            images,
+            &["-Error", "-MIMEType"],
+            |image, file, sidecar, sidecars, kind| {
+                Ok(metadata_from_objects(image, file, sidecar, sidecars, kind, fallback).0)
+            },
+        )
+    }
+
+    /// Reads each image's capture time with fraction and zone, and its position, in input order
+    /// (ADR 0028 L7). An unreadable image or sidecar is that image's error, and a failed batch is
+    /// reported separately. `fallback` is as in [`ExifTool::read_metadata`].
+    pub fn read_times_and_positions(
+        &mut self,
+        images: &[PathBuf],
+        fallback: Fallback,
+    ) -> Result<Vec<(PathBuf, Result<TimeAndPosition>)>> {
+        let only_damage = no_warning_but_damage();
+        self.read_checked(
+            images,
+            &damage_tags(&only_damage),
+            |image, file, sidecar, sidecars, kind| {
+                check_undamaged(image, file, sidecar)?;
+                Ok(time_and_position(
+                    image, file, sidecar, sidecars, kind, fallback,
+                ))
+            },
+        )
+    }
+
+    /// A batch read where an image that ExifTool could not read is an error. `extra_tags` holds
+    /// `-Error` and `-MIMEType`, and may hold options for this read.
+    fn read_checked<T>(
+        &mut self,
+        images: &[PathBuf],
+        extra_tags: &[&str],
+        read: impl Fn(
+            &Path,
+            &Map<String, Json>,
+            Option<&Map<String, Json>>,
+            Sidecars,
+            FileKind,
+        ) -> Result<T>,
+    ) -> Result<Vec<(PathBuf, Result<T>)>> {
         // ExifTool can emit a SourceFile object even for unreadable files. Ask it to include
         // the per-file error in the object, for both images and sidecars. The MIME type tells
         // an image from a file whose content is not one (ADR 0030 K-Q73).
-        let batch = self.read_metadata_batch(images, &["-Error", "-MIMEType"]);
+        let batch = self.read_metadata_batch(images, extra_tags);
         for answer in [&batch.files, &batch.sidecars] {
             if let Err(reason) = answer {
                 return Err(Error::ExifTool(reason.clone()));
             }
         }
         Ok(batch.reads(images, |image, file, sidecar, sidecars, kind| {
-            if let Some(reason) = [Some(file), sidecar]
-                .into_iter()
-                .flatten()
-                .find_map(|object| object.get("ExifTool:Error").and_then(Json::as_str))
-            {
-                return Err(Error::ExifTool(format!("{}: {reason}", image.display())));
-            }
-            // Only the image's own object: a sidecar's MIME type is not an image's.
-            if let Some(mime) = file.get("File:MIMEType").and_then(Json::as_str)
-                && !mime.starts_with("image/")
-            {
-                return Err(Error::ExifTool(format!(
-                    "{}: not an image ({mime})",
-                    image.display()
-                )));
-            }
-            Ok(metadata_from_objects(image, file, sidecar, sidecars, kind, fallback).0)
+            check_readable(image, file, sidecar)?;
+            read(image, file, sidecar, sidecars, kind)
         }))
     }
 
@@ -423,6 +485,330 @@ fn batch_object<'a>(
     })
 }
 
+/// What a read asks for besides its values, of the image and of its sidecar, so that
+/// [`check_readable`] and [`check_undamaged`] can tell. `only_damage` is [`no_warning_but_damage`].
+fn damage_tags(only_damage: &str) -> [&str; 5] {
+    ["-Error", "-MIMEType", "-Warning", "-api", only_damage]
+}
+
+/// The checks and the values of [`ExifTool::read_undamaged_metadata`] on ExifTool's answers.
+fn undamaged_read(
+    image: &Path,
+    objects: MetadataObjects,
+    fallback: Fallback,
+) -> Result<UndamagedRead> {
+    let MetadataObjects {
+        kind,
+        file,
+        sidecar,
+        metadata,
+    } = objects;
+    check_readable(image, &file, sidecar.as_ref())?;
+    check_undamaged(image, &file, sidecar.as_ref())?;
+    let held = time_and_position_in(
+        &metadata.0.reconciled.metadata,
+        &file,
+        sidecar.as_ref(),
+        kind,
+        fallback,
+    );
+    Ok(UndamagedRead { metadata, held })
+}
+
+/// Refuses an image or sidecar ExifTool reported an error for, and an image whose content is not
+/// one.
+fn check_readable(
+    image: &Path,
+    file: &Map<String, Json>,
+    sidecar: Option<&Map<String, Json>>,
+) -> Result<()> {
+    if let Some(reason) = [Some(file), sidecar]
+        .into_iter()
+        .flatten()
+        .find_map(|object| object.get("ExifTool:Error").and_then(Json::as_str))
+    {
+        return Err(Error::ExifTool(format!("{}: {reason}", image.display())));
+    }
+    // Only the image's own object: a sidecar's MIME type is not an image's.
+    if let Some(mime) = file.get("File:MIMEType").and_then(Json::as_str)
+        && !mime.starts_with("image/")
+    {
+        return Err(Error::ExifTool(format!(
+            "{}: not an image ({mime})",
+            image.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The warnings, by how they start, with which ExifTool reports a file it stopped reading before
+/// the metadata's end, or a directory it could not reach. It gives no error for them. `*` stands
+/// for any text. [`damage_warnings`] has the whole list.
+const DAMAGE_WARNINGS: &[&str] = &[
+    "XMP format error",
+    "Missing CDATA terminator",
+    "Missing comment terminator",
+    "JPEG format error",
+    "Malformed APP1 EXIF segment",
+    "ExifIFD pointer references previous IFD0 directory",
+    "GPS pointer references previous IFD0 directory",
+    "GPS pointer references previous ExifIFD directory",
+    // An entry with an unknown format elsewhere may be any tag, so only this directory's count.
+    "Bad format (*) for GPS entry",
+];
+
+/// The warnings with which ExifTool gives up the rest of the directory `{}`.
+const DIRECTORY_WARNINGS: &[&str] = &[
+    "Bad {} directory",
+    "Illegal {} directory size",
+    "First entry for {} has an invalid format",
+    "Too many warnings -- {} parsing aborted",
+    "Invalid offset for {} entry",
+    "Error reading value for {} entry",
+];
+
+/// The directories a time or position is read from. Those of maker notes, thumbnails and previews
+/// have other names, and damage in them says nothing about the time and position.
+const DIRECTORIES: &[&str] = &["IFD0", "ExifIFD", "GPS"];
+
+/// The warnings with which ExifTool leaves out one value, `{tag}` in the directory `{}`.
+const VALUE_WARNINGS: &[&str] = &[
+    "Invalid size (*) for {} tag * {tag}",
+    "Bad offset for {} {tag}",
+    "Suspicious {} offset for {tag}",
+];
+
+/// The values a time or position is read from, by directory, and in IFD0 the pointers to the other
+/// directories and to a TIFF's XMP. The GPS names also stand for their `Ref` tags.
+const VALUES: &[(&str, &str)] = &[
+    ("IFD0", "ExifOffset"),
+    ("IFD0", "GPSInfo"),
+    ("IFD0", "ApplicationNotes"),
+    ("IFD0", "DateTimeOriginal"),
+    ("ExifIFD", "DateTimeOriginal"),
+    ("ExifIFD", "SubSecTimeOriginal"),
+    ("ExifIFD", "OffsetTimeOriginal"),
+    ("GPS", "GPSLatitude"),
+    ("GPS", "GPSLongitude"),
+];
+
+/// The warnings with which ExifTool does not follow the pointer `{tag}`.
+const POINTER_WARNINGS: &[&str] = &[
+    "Bad {tag} SubDirectory start",
+    "Bad value for {tag}",
+    "Wrong format (*) for IFD0 * {tag}",
+];
+
+const POINTERS: &[&str] = &["ExifOffset", "GPSInfo"];
+
+/// Every warning that makes an image or sidecar damaged, by how it starts; `*` stands for any
+/// text. The texts are those of ExifTool 13.64.
+fn damage_warnings() -> impl Iterator<Item = String> {
+    let fixed = DAMAGE_WARNINGS.iter().map(|text| text.to_string());
+    let directories = DIRECTORIES.iter().flat_map(|directory| {
+        DIRECTORY_WARNINGS
+            .iter()
+            .map(move |text| text.replace("{}", directory))
+    });
+    let values = VALUES.iter().flat_map(|(directory, tag)| {
+        VALUE_WARNINGS
+            .iter()
+            .map(move |text| text.replace("{}", directory).replace("{tag}", tag))
+    });
+    let pointers = POINTERS.iter().flat_map(|tag| {
+        POINTER_WARNINGS
+            .iter()
+            .map(move |text| text.replace("{tag}", tag))
+    });
+    fixed.chain(directories).chain(values).chain(pointers)
+}
+
+/// The value of `-api` that makes ExifTool drop every warning but those of [`damage_warnings`].
+/// Its JSON holds the first warning only, so another one would hide the damage.
+fn no_warning_but_damage() -> String {
+    let mut pattern = String::new();
+    for warning in damage_warnings() {
+        if !pattern.is_empty() {
+            pattern.push('|');
+        }
+        for character in warning.chars() {
+            match character {
+                '*' => pattern.push_str(".*"),
+                '(' | ')' => pattern.extend(['\\', character]),
+                _ => pattern.push(character),
+            }
+        }
+    }
+    format!("NoWarning=^(?!{pattern})")
+}
+
+/// Whether ExifTool's warning is one of [`damage_warnings`]. One marked `[minor]` is not: ExifTool
+/// read on. `[Minor]` marks one that changed what it read.
+fn is_damage(warning: &str) -> bool {
+    let warning = warning.strip_prefix("[Minor] ").unwrap_or(warning);
+    damage_warnings().any(|damage| {
+        let mut parts = damage.split('*');
+        let start = parts.next().unwrap_or_default();
+        warning.strip_prefix(start).is_some_and(|rest| {
+            parts
+                .try_fold(rest, |rest, part| {
+                    rest.split_once(part).map(|(_, after)| after)
+                })
+                .is_some()
+        })
+    })
+}
+
+/// Refuses an image or sidecar that ExifTool could only read in part, and a sidecar whose content
+/// is not XML: a time or position could be missing from the answer.
+fn check_undamaged(
+    image: &Path,
+    file: &Map<String, Json>,
+    sidecar: Option<&Map<String, Json>>,
+) -> Result<()> {
+    if let Some(reason) = [Some(file), sidecar]
+        .into_iter()
+        .flatten()
+        .filter_map(|object| object.get("ExifTool:Warning").and_then(Json::as_str))
+        .find(|text| is_damage(text))
+    {
+        return Err(Error::ExifTool(format!("{}: {reason}", image.display())));
+    }
+    if let Some(mime) = sidecar
+        .and_then(|object| object.get("File:MIMEType"))
+        .and_then(Json::as_str)
+        && !mime.contains("xml")
+    {
+        return Err(Error::ExifTool(format!(
+            "{}: the sidecar is not XMP ({mime})",
+            image.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The capture time and position of one image. The values are chosen as in
+/// [`metadata_from_objects`], except that an XMP time with a bad fraction or zone is kept.
+fn time_and_position(
+    image: &Path,
+    file: &Map<String, Json>,
+    sidecar: Option<&Map<String, Json>>,
+    sidecars: Sidecars,
+    kind: FileKind,
+    fallback: Fallback,
+) -> TimeAndPosition {
+    let (read, _) = metadata_from_objects(image, file, sidecar, sidecars, kind, fallback);
+    time_and_position_in(&read.reconciled.metadata, file, sidecar, kind, fallback)
+}
+
+/// [`time_and_position`], with the `metadata` made from the same objects.
+fn time_and_position_in(
+    metadata: &Metadata,
+    file: &Map<String, Json>,
+    sidecar: Option<&Map<String, Json>>,
+    kind: FileKind,
+    fallback: Fallback,
+) -> TimeAndPosition {
+    let primary = primary_xmp(file, sidecar, kind);
+    let exif = exif_fields(file, fallback);
+    let other_coordinates = exif.gps_latitude.is_some()
+        || exif.gps_longitude.is_some()
+        || location_has_coordinates(primary, file, kind);
+    let xmp_gps = primary_xmp_gps(primary)
+        .iter()
+        .flatten()
+        .any(|text| !iim::is_blank(text));
+    TimeAndPosition {
+        capture_time: image_time(primary, &exif),
+        position: ImagePosition::from_metadata(metadata, xmp_gps, other_coordinates),
+    }
+}
+
+/// The capture time in use: primary XMP's when its date and time are valid, otherwise Exif's.
+/// Exif's fraction and zone are used when the XMP value has none.
+fn image_time(primary: Option<&Map<String, Json>>, exif: &ExifFields) -> Option<ImageTime> {
+    let exif_fraction = exif.sub_sec_time_original.as_deref().and_then(nanoseconds);
+    let exif_zone = exif
+        .offset_time_original
+        .as_deref()
+        .map_or(ImageZone::Missing, ImageZone::parse);
+    let xmp = primary
+        .and_then(|object| object.get("XMP-exif:DateTimeOriginal"))
+        .and_then(Json::as_str)
+        .and_then(XmpTimeParts::parse);
+    let (local, fraction, zone) = match xmp {
+        Some(XmpTimeParts {
+            local,
+            nanosecond,
+            zone: ImageZone::Missing,
+        }) => (local, nanosecond.or(exif_fraction), exif_zone),
+        Some(xmp) => (xmp.local, xmp.nanosecond.or(exif_fraction), xmp.zone),
+        None => {
+            let text = exif.date_time_original.as_deref()?;
+            let local = IptcDate::from_exif(text.trim_matches([' ', '\0']), None, None).ok()?;
+            (local, exif_fraction, exif_zone)
+        }
+    };
+    ImageTime::new(&local, fraction.unwrap_or(0), zone)
+}
+
+/// Whether the first entry of Location Created has a latitude or longitude that is not blank. A
+/// RAW file's own XMP is used when its sidecar has no Location Created.
+fn location_has_coordinates(
+    primary: Option<&Map<String, Json>>,
+    file: &Map<String, Json>,
+    kind: FileKind,
+) -> bool {
+    let first = [primary, (kind == FileKind::Raw).then_some(file)]
+        .into_iter()
+        .flatten()
+        .filter_map(|object| object.get("XMP-iptcExt:LocationCreated"))
+        .find(|location| !is_blank_json(location))
+        .and_then(|location| match location {
+            Json::Array(entries) => entries.first(),
+            entry => Some(entry),
+        });
+    ["GPSLatitude", "GPSLongitude"]
+        .iter()
+        .filter_map(|tag| first?.get(tag))
+        .any(|value| !is_blank_json(value))
+}
+
+/// Whether a JSON value holds no text but spaces and NULs, at any depth.
+fn is_blank_json(json: &Json) -> bool {
+    match json {
+        Json::Null => true,
+        Json::String(text) => iim::is_blank(text),
+        Json::Array(items) => items.iter().all(is_blank_json),
+        Json::Object(object) => object.values().all(is_blank_json),
+        Json::Bool(_) | Json::Number(_) => false,
+    }
+}
+
+/// The object with the primary XMP: a manufacturer RAW file's sidecar, otherwise the image.
+fn primary_xmp<'a>(
+    file: &'a Map<String, Json>,
+    sidecar: Option<&'a Map<String, Json>>,
+    kind: FileKind,
+) -> Option<&'a Map<String, Json>> {
+    if kind == FileKind::Raw {
+        sidecar
+    } else {
+        Some(file)
+    }
+}
+
+/// The top-level GPS tags in primary XMP, in the order of [`LOCATION_POSITION`].
+fn primary_xmp_gps(primary: Option<&Map<String, Json>>) -> [Option<String>; 4] {
+    LOCATION_POSITION.map(|id| {
+        let json = primary?.get(&format!("XMP-{id}"))?;
+        Some(
+            json.as_str()
+                .map_or_else(|| json.to_string(), str::to_owned),
+        )
+    })
+}
+
 fn metadata_from_objects(
     image: &Path,
     file: &Map<String, Json>,
@@ -497,11 +883,7 @@ fn metadata_from_objects(
         })
         .collect();
 
-    let primary_xmp = if kind == FileKind::Raw {
-        sidecar
-    } else {
-        Some(file)
-    };
+    let primary_xmp = primary_xmp(file, sidecar, kind);
     let capture_time = primary_xmp
         .and_then(|object| object.get("XMP-exif:DateTimeOriginal"))
         .and_then(Json::as_str)
@@ -523,13 +905,7 @@ fn metadata_from_objects(
     let mut reconciled = reconcile(Readings {
         kind,
         xmp: primary.values,
-        xmp_gps: LOCATION_POSITION.map(|id| {
-            let json = primary_xmp?.get(&format!("XMP-{id}"))?;
-            Some(
-                json.as_str()
-                    .map_or_else(|| json.to_string(), str::to_owned),
-            )
-        }),
+        xmp_gps: primary_xmp_gps(primary_xmp),
         camera_xmp: camera.values,
         iim,
         exif,
@@ -619,9 +995,10 @@ fn image_args(image: &Path, extra_tags: &[&str]) -> Vec<String> {
         .collect()
 }
 
-fn sidecar_args(sidecar: &Path) -> Vec<String> {
+fn sidecar_args(sidecar: &Path, extra_tags: &[&str]) -> Vec<String> {
     JSON_OPTIONS
         .iter()
+        .chain(extra_tags)
         .map(|arg| arg.to_string())
         .chain([sidecar.to_string_lossy().into_owned()])
         .collect()
@@ -1139,9 +1516,12 @@ fn sextet(byte: u8) -> std::result::Result<u8, InvalidBase64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PositionOrigin;
     use crate::date::{Time, Zone};
+    use crate::edit::{Edit, EditError, PositionEdit, apply_edits, matched_edits};
     use crate::iim_read::IimNotice;
     use crate::value::ValueError;
+    use crate::write_plan::{self, WriteSettings};
 
     fn object(json: &str) -> Map<String, Json> {
         match serde_json::from_str::<Json>(json) {
@@ -1354,6 +1734,541 @@ mod tests {
                 "{case}"
             );
             assert!(read.reconciled.notices.is_empty(), "{case}");
+        }
+    }
+
+    /// The answer for a JPEG with all the tags in the file, and for a RAW with the XMP in its
+    /// sidecar. They must be the same.
+    fn jpeg_and_raw(image_tags: &str, xmp: &str) -> TimeAndPosition {
+        let camera = object(image_tags);
+        let xmp = object(xmp);
+        let mut both = camera.clone();
+        both.extend(xmp.clone());
+        let read = |image: &str, file, sidecar, kind| {
+            time_and_position(
+                Path::new(image),
+                file,
+                sidecar,
+                Sidecars::default(),
+                kind,
+                Fallback::default(),
+            )
+        };
+        let jpeg = read("a.jpg", &both, None, FileKind::Jpeg);
+        let raw = read("a.arw", &camera, Some(&xmp), FileKind::Raw);
+        assert_eq!(jpeg, raw, "{camera:?} {xmp:?}");
+        jpeg
+    }
+
+    /// 2026-10-27 `hour`:28:37.
+    fn time(hour: u8, nanosecond: u32, zone: ImageZone) -> Option<ImageTime> {
+        Some(ImageTime {
+            year: 2026,
+            month: 10,
+            day: 27,
+            hour,
+            minute: 28,
+            second: 37,
+            nanosecond,
+            zone,
+        })
+    }
+
+    #[test]
+    fn the_capture_time_comes_from_xmp_before_exif() {
+        use ImageZone::{Minutes, Missing, Unreadable};
+        const EXIF: &str = r#"{
+            "ExifIFD:DateTimeOriginal": "2026:10:27 14:28:37",
+            "ExifIFD:SubSecTimeOriginal": "25",
+            "ExifIFD:OffsetTimeOriginal": "+01:00"
+        }"#;
+        const NO_ZONE: &str = r#"{"ExifIFD:DateTimeOriginal": "2026:10:27 14:28:37"}"#;
+        const BAD_ZONE: &str = r#"{
+            "ExifIFD:DateTimeOriginal": "2026:10:27 14:28:37",
+            "ExifIFD:OffsetTimeOriginal": "abc"
+        }"#;
+        const QUARTER: u32 = 250_000_000;
+        for (exif, xmp, expected) in [
+            (EXIF, None, time(14, QUARTER, Minutes(60))),
+            // An XMP zone goes before Exif's, and Exif's fills a missing one.
+            (EXIF, Some("15:28:37"), time(15, QUARTER, Minutes(60))),
+            (
+                EXIF,
+                Some("15:28:37+02:00"),
+                time(15, QUARTER, Minutes(120)),
+            ),
+            (EXIF, Some("15:28:37.4Z"), time(15, 400_000_000, Minutes(0))),
+            (EXIF, Some("15:28:37.0"), time(15, 0, Minutes(60))),
+            (NO_ZONE, Some("15:28:37"), time(15, 0, Missing)),
+            (NO_ZONE, Some("15:28:37+23:59"), time(15, 0, Minutes(1439))),
+            (BAD_ZONE, None, time(14, 0, Unreadable)),
+            (BAD_ZONE, Some("15:28:37"), time(15, 0, Unreadable)),
+            (BAD_ZONE, Some("15:28:37Z"), time(15, 0, Minutes(0))),
+            // A bad zone never gives way to the embedded time or zone (L7-Q14).
+            (EXIF, Some("15:28:37-00:00"), time(15, QUARTER, Unreadable)),
+            (EXIF, Some("15:28:37+1:00"), time(15, QUARTER, Unreadable)),
+            (EXIF, Some("15:28:37.4CET"), time(15, QUARTER, Unreadable)),
+            // An unusable XMP time does.
+            (EXIF, Some("25:28:37+02:00"), time(14, QUARTER, Minutes(60))),
+            (EXIF, Some(""), time(14, QUARTER, Minutes(60))),
+            ("{}", Some("15:28:37"), time(15, 0, Missing)),
+            ("{}", Some("25:28:37"), None),
+            ("{}", None, None),
+        ] {
+            let xmp_json = xmp.map_or_else(
+                || "{}".to_string(),
+                |clock| format!(r#"{{"XMP-exif:DateTimeOriginal": "2026:10:27 {clock}"}}"#),
+            );
+            assert_eq!(
+                jpeg_and_raw(exif, &xmp_json).capture_time,
+                expected,
+                "{exif} {xmp:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn exif_time_fraction_and_zone_are_read_separately() {
+        use ImageZone::{Minutes, Missing, Unreadable};
+        let read = |time: &str, fraction: &str, zone: &str| {
+            jpeg_and_raw(
+                &format!(
+                    r#"{{"ExifIFD:DateTimeOriginal": "{time}",
+                        "ExifIFD:SubSecTimeOriginal": "{fraction}",
+                        "ExifIFD:OffsetTimeOriginal": "{zone}"}}"#
+                ),
+                "{}",
+            )
+            .capture_time
+        };
+        const TIME: &str = "2026:10:27 14:28:37";
+        for (fraction, zone, expected) in [
+            ("05 ", " -05:30\\u0000", time(14, 50_000_000, Minutes(-330))),
+            ("", "", time(14, 0, Missing)),
+            ("  ", "   :  ", time(14, 0, Missing)),
+            ("\\u0000", "\\u0000\\u0000", time(14, 0, Missing)),
+            ("x", "Z", time(14, 0, Minutes(0))),
+            ("5", "-00:00", time(14, 500_000_000, Unreadable)),
+            ("x", "+1:00", time(14, 0, Unreadable)),
+        ] {
+            assert_eq!(read(TIME, fraction, zone), expected, "{fraction} {zone}");
+            let padded = format!(" {TIME}\\u0000");
+            assert_eq!(read(&padded, fraction, zone), expected, "{fraction} {zone}");
+        }
+        for unusable in [
+            "0000:00:00 00:00:00",
+            "    :  :     :  :  ",
+            "2026:13:27 14:28:37",
+        ] {
+            assert_eq!(read(unusable, "5", "+01:00"), None, "{unusable}");
+        }
+        let ifd0 = r#"{"IFD0:DateTimeOriginal": "2026:10:27 14:28:37"}"#;
+        assert_eq!(jpeg_and_raw(ifd0, "{}").capture_time, time(14, 0, Missing));
+    }
+
+    /// The write of a matched position to an image with these tags, up to its write plan: once to a
+    /// JPEG and once to a RAW with the XMP in its sidecar, which must be the same. The arguments
+    /// are the plan's; none means that nothing is written.
+    fn matched_write(
+        image_tags: &str,
+        xmp: &str,
+        capture_time: ImageTime,
+        keep_existing: bool,
+    ) -> std::result::Result<Vec<String>, EditError> {
+        let camera = object(image_tags);
+        let xmp = object(xmp);
+        let mut both = camera.clone();
+        both.extend(xmp.clone());
+        let write = |image: &str, file, sidecar, kind| {
+            let read = undamaged(image, file, sidecar, kind).map_err(EditError::Read)?;
+            let edits = [Edit::MatchedPosition {
+                position: PositionEdit {
+                    latitude: "59.5".to_string(),
+                    longitude: "18.25".to_string(),
+                    altitude: None,
+                },
+                capture_time,
+                keep_existing,
+            }];
+            let edits = matched_edits(&edits, &read.held)?;
+            let mut metadata = read.metadata.0.reconciled.metadata;
+            apply_edits(&mut metadata, &edits)?;
+            write_plan::plan(&metadata, &read.metadata.0.state, WriteSettings::default())
+                .map(|plan| plan.args)
+                .map_err(EditError::Plan)
+        };
+        let jpeg = write("a.jpg", both, None, FileKind::Jpeg);
+        let raw = write("a.arw", camera, Some(xmp), FileKind::Raw);
+        assert_eq!(format!("{jpeg:?}"), format!("{raw:?}"));
+        jpeg
+    }
+
+    /// The write's own read of these answers from ExifTool.
+    fn undamaged(
+        image: &str,
+        file: Map<String, Json>,
+        sidecar: Option<Map<String, Json>>,
+        kind: FileKind,
+    ) -> Result<UndamagedRead> {
+        let image = Path::new(image);
+        let fallback = Fallback::default();
+        let sidecars = Sidecars::default();
+        let metadata =
+            metadata_from_objects(image, &file, sidecar.as_ref(), sidecars, kind, fallback);
+        undamaged_read(
+            image,
+            MetadataObjects {
+                kind,
+                file,
+                sidecar,
+                metadata,
+            },
+            fallback,
+        )
+    }
+
+    const MATCHED_TIME: &str = r#""ExifIFD:DateTimeOriginal": "2026:10:27 14:28:37",
+        "ExifIFD:SubSecTimeOriginal": "25", "ExifIFD:OffsetTimeOriginal": "+01:00""#;
+
+    #[test]
+    fn a_matched_position_needs_the_capture_time_it_was_matched_by() {
+        const QUARTER: u32 = 250_000_000;
+        let matched = time(14, QUARTER, ImageZone::Minutes(60)).unwrap();
+        const POSITION: &str = r#""GPS:GPSLatitude": "33.5", "GPS:GPSLatitudeRef": "S",
+            "GPS:GPSLongitude": "151.25", "GPS:GPSLongitudeRef": "E""#;
+        for (tags, same) in [
+            (MATCHED_TIME.to_string(), true),
+            (MATCHED_TIME.replace("14:28:37", "14:28:38"), false),
+            (MATCHED_TIME.replace("2026:10:27", "2025:10:27"), false),
+            (MATCHED_TIME.replace(r#""25""#, r#""26""#), false),
+            (MATCHED_TIME.replace(r#""25""#, r#""""#), false),
+            (MATCHED_TIME.replace("+01:00", "+02:00"), false),
+            (MATCHED_TIME.replace("+01:00", ""), false),
+            (MATCHED_TIME.replace("+01:00", "abc"), false),
+            (r#""IFD0:Make": "SONY""#.to_string(), false),
+        ] {
+            for keep_existing in [true, false] {
+                for (position, writes) in [("", true), (POSITION, !keep_existing)] {
+                    let comma = if position.is_empty() { "" } else { "," };
+                    let image = format!("{{{tags}{comma}{position}}}");
+                    let result = matched_write(&image, "{}", matched, keep_existing);
+                    if same {
+                        assert_eq!(!result.unwrap().is_empty(), writes, "{image}");
+                    } else {
+                        assert!(
+                            matches!(result, Err(EditError::CaptureTimeChanged)),
+                            "{keep_existing} {image}: {result:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // The time in the XMP is the one in use.
+        let xmp = r#"{"XMP-exif:DateTimeOriginal": "2026:10:27 15:28:37"}"#;
+        let result = matched_write(&format!("{{{MATCHED_TIME}}}"), xmp, matched, false);
+        assert!(matches!(result, Err(EditError::CaptureTimeChanged)));
+    }
+
+    #[test]
+    fn a_matched_position_without_an_altitude_removes_the_old_one() {
+        let matched = time(14, 250_000_000, ImageZone::Minutes(60)).unwrap();
+        for latitude in ["55.5", "95"] {
+            let position = format!(
+                r#""GPSLatitude": "{latitude}", "GPSLongitude": "10",
+                   "GPSAltitude": "123", "GPSAltitudeRef": "0""#
+            );
+            let xmp = format!(
+                r#"{{{}, "XMP-iptcExt:LocationCreated": [{{"City": "Lund", {position}}}]}}"#,
+                position.replace(r#""GPS"#, r#""XMP-exif:GPS"#)
+            );
+            let image = format!("{{{MATCHED_TIME}}}");
+            assert_eq!(
+                matched_write(&image, &xmp, matched, true).unwrap(),
+                Vec::<String>::new()
+            );
+            let args = matched_write(&image, &xmp, matched, false).unwrap();
+            for wanted in [
+                "-XMP-exif:GPSLatitude=59.5",
+                "-XMP-exif:GPSLongitude=18.25",
+                "-XMP-exif:GPSAltitude=",
+                "-XMP-exif:GPSAltitudeRef=",
+            ] {
+                assert!(args.iter().any(|arg| arg == wanted), "{wanted}: {args:?}");
+            }
+            let location = args
+                .iter()
+                .find(|arg| arg.contains("LocationCreated"))
+                .unwrap();
+            assert!(
+                location.contains("Lund") && location.contains("59.5"),
+                "{location}"
+            );
+            assert!(!location.contains("Altitude"), "{location}");
+        }
+    }
+
+    #[test]
+    fn the_write_of_a_matched_position_refuses_damage() {
+        const CUT_OFF: &str = r#"{"File:MIMEType": "application/rdf+xml",
+            "ExifTool:Warning": "XMP format error (no closing tag for rdf:RDF)"}"#;
+        let image = |more: &str| object(&format!(r#"{{{MATCHED_TIME}, {more}}}"#));
+        let good = image(r#""File:MIMEType": "image/jpeg""#);
+        let read = |file: &Map<String, Json>, sidecar: Option<&str>| {
+            undamaged("a.arw", file.clone(), sidecar.map(object), FileKind::Raw)
+                .map(|read| read.held)
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(
+            read(&good, Some(r#"{"File:MIMEType": "application/rdf+xml"}"#)),
+            Ok(TimeAndPosition {
+                capture_time: time(14, 250_000_000, ImageZone::Minutes(60)),
+                position: ImagePosition::Missing,
+            })
+        );
+        for (file, sidecar, reason) in [
+            (
+                image(r#""ExifTool:Error": "File is empty""#),
+                None,
+                "File is empty",
+            ),
+            (
+                image(r#""File:MIMEType": "text/plain""#),
+                None,
+                "text/plain",
+            ),
+            (
+                image(r#""ExifTool:Warning": "Bad GPS directory""#),
+                None,
+                "Bad GPS",
+            ),
+            (good.clone(), Some(CUT_OFF), "XMP format error"),
+            (
+                good.clone(),
+                Some(r#"{"ExifTool:Error": "File is empty"}"#),
+                "File is empty",
+            ),
+            (
+                good.clone(),
+                Some(r#"{"File:MIMEType": "text/plain"}"#),
+                "text/plain",
+            ),
+        ] {
+            let error = read(&file, sidecar).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_xmp_inside_a_raw_gives_neither_time_nor_position() {
+        let file = object(
+            r#"{"XMP-exif:DateTimeOriginal": "2026:10:27 15:28:37",
+                "XMP-exif:GPSLatitude": "51", "XMP-exif:GPSLongitude": "17"}"#,
+        );
+        for sidecar in [None, Some(&Map::new())] {
+            let read = time_and_position(
+                Path::new("a.arw"),
+                &file,
+                sidecar,
+                Sidecars::default(),
+                FileKind::Raw,
+                Fallback::default(),
+            );
+            assert_eq!(read.capture_time, None);
+            assert_eq!(read.position, ImagePosition::Missing);
+        }
+    }
+
+    #[test]
+    fn a_position_is_found_missing_or_unusable() {
+        use ImagePosition::{Missing, Unusable};
+        const CAMERA: &str = r#"{"GPS:GPSLatitude": "33.5", "GPS:GPSLatitudeRef": "S",
+            "GPS:GPSLongitude": "151.25", "GPS:GPSLongitudeRef": "E"}"#;
+        const BLANK_CAMERA: &str = r#"{"GPS:GPSLatitude": " ", "GPS:GPSLatitudeRef": "\u0000",
+            "GPS:GPSLongitude": "", "GPS:GPSLongitudeRef": " "}"#;
+        const LOCATION: &str = r#"{"XMP-iptcExt:LocationCreated":
+            [{"GPSLatitude": "55.5", "GPSLongitude": "-13.25"}]}"#;
+        let found = |latitude, longitude, origin| ImagePosition::Found {
+            latitude,
+            longitude,
+            origin,
+        };
+        let camera = found(-33.5, 151.25, PositionOrigin::Camera);
+        let added = found(55.5, -13.25, PositionOrigin::Added);
+        for (image, xmp, expected) in [
+            ("{}", "{}", Missing),
+            (CAMERA, "{}", camera),
+            (BLANK_CAMERA, "{}", Missing),
+            (r#"{"GPS:GPSLatitude": "33.5"}"#, "{}", Unusable),
+            (
+                r#"{"GPS:GPSLatitude": "undef", "GPS:GPSLongitude": "undef"}"#,
+                "{}",
+                Unusable,
+            ),
+            // Primary XMP GPS.
+            (
+                CAMERA,
+                r#"{"XMP-exif:GPSLatitude": "55.5", "XMP-exif:GPSLongitude": "-13.25"}"#,
+                added,
+            ),
+            (
+                CAMERA,
+                r#"{"XMP-exif:GPSLatitude": "-33.5", "XMP-exif:GPSLongitude": "151.25"}"#,
+                camera,
+            ),
+            (
+                CAMERA,
+                r#"{"XMP-exif:GPSLatitude": " ", "XMP-exif:GPSLongitude": "\u0000"}"#,
+                camera,
+            ),
+            (CAMERA, r#"{"XMP-exif:GPSLatitude": "55.5"}"#, Unusable),
+            (
+                CAMERA,
+                r#"{"XMP-exif:GPSLatitude": "95", "XMP-exif:GPSLongitude": "10"}"#,
+                Unusable,
+            ),
+            (
+                "{}",
+                r#"{"XMP-exif:GPSLatitude": "abc", "XMP-exif:GPSLongitude": "10",
+                    "XMP-iptcExt:LocationCreated":
+                        [{"GPSLatitude": "55.5", "GPSLongitude": "-13.25"}]}"#,
+                Unusable,
+            ),
+            // The first entry of Location Created.
+            ("{}", LOCATION, added),
+            (CAMERA, LOCATION, added),
+            (
+                "{}",
+                r#"{"XMP-iptcExt:LocationCreated": [{"GPSLatitude": "55.5"}]}"#,
+                Unusable,
+            ),
+            (
+                "{}",
+                r#"{"XMP-iptcExt:LocationCreated":
+                    {"GPSLatitude": "95", "GPSLongitude": "10"}}"#,
+                Unusable,
+            ),
+            (
+                CAMERA,
+                r#"{"XMP-iptcExt:LocationCreated": [{"GPSLatitude": "55.5"}]}"#,
+                camera,
+            ),
+            (
+                "{}",
+                r#"{"XMP-iptcExt:LocationCreated":
+                    [{"City": "Lund", "GPSLatitude": " ", "GPSLongitude": ""}]}"#,
+                Missing,
+            ),
+            (
+                "{}",
+                r#"{"XMP-iptcExt:LocationCreated": [{"City": "Lund"},
+                    {"GPSLatitude": "95", "GPSLongitude": "10"}]}"#,
+                Missing,
+            ),
+        ] {
+            assert_eq!(jpeg_and_raw(image, xmp).position, expected, "{image} {xmp}");
+            // The write of a matched position decides by the same values.
+            let mut timed = object(image);
+            timed.extend(object(&format!("{{{MATCHED_TIME}}}")));
+            let timed = Json::Object(timed).to_string();
+            let matched = time(14, 250_000_000, ImageZone::Minutes(60)).unwrap();
+            for keep_existing in [true, false] {
+                let args = matched_write(&timed, xmp, matched, keep_existing).unwrap();
+                assert_eq!(
+                    !args.is_empty(),
+                    !keep_existing || expected == Missing,
+                    "{keep_existing} {image} {xmp}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_images_and_sidecars_are_errors() {
+        let good = object(r#"{"File:MIMEType": "image/jpeg", "ExifTool:Warning": "[minor] x"}"#);
+        let good_sidecar = object(r#"{"File:MIMEType": "application/rdf+xml"}"#);
+        let check = |file: &Map<String, Json>, sidecar: Option<&Map<String, Json>>| {
+            let image = Path::new("a.arw");
+            check_readable(image, file, sidecar)
+                .and_then(|()| check_undamaged(image, file, sidecar))
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(check(&good, None), Ok(()));
+        assert_eq!(check(&good, Some(&good_sidecar)), Ok(()));
+        for (damaged, reason) in [
+            (r#"{"ExifTool:Error": "File is empty"}"#, "File is empty"),
+            (r#"{"File:MIMEType": "text/plain"}"#, "(text/plain)"),
+            (
+                r#"{"File:MIMEType": "image/jpeg",
+                    "ExifTool:Warning": "XMP format error (no closing tag for rdf:RDF)"}"#,
+                "XMP format error",
+            ),
+        ] {
+            let damaged = object(damaged);
+            for result in [check(&damaged, None), check(&good, Some(&damaged))] {
+                let error = result.unwrap_err();
+                assert!(error.contains("a.arw") && error.contains(reason), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_warnings_about_lost_times_and_positions_are_damage() {
+        for damage in [
+            "XMP format error (no closing tag for rdf:RDF) [x2]",
+            "Bad IFD0 directory",
+            "Bad ExifIFD directory",
+            "Bad GPS directory",
+            "Error reading value for ExifIFD entry 0, ID 0x9003 DateTimeOriginal",
+            "Error reading value for GPS entry 3, ID 0x0004 GPSLongitude",
+            "[Minor] Too many warnings -- GPS parsing aborted",
+            "Bad format (77) for GPS entry 2",
+            "Bad ExifOffset SubDirectory start",
+            "Bad GPSInfo SubDirectory start",
+            "Bad offset for IFD0 GPSInfo",
+            "Invalid size (4026531844) for IFD0 tag 0x8825 GPSInfo",
+            "Suspicious GPS offset for GPSLatitudeRef",
+        ] {
+            assert!(is_damage(damage), "{damage}");
+        }
+        for other in [
+            "Missing JPEG SOS",
+            "IPTCDigest is not current. XMP may be out of sync",
+            "[minor] Bad MakerNotes directory",
+            "[minor] Error reading value for IFD0 entry 40, ID 0xc519 HasselbladXML",
+            "Bad IFD1 directory",
+            "Bad SubIFD directory",
+            "Bad InteropIFD directory",
+            "Error reading value for IFD1 entry 3, ID 0x0201 ThumbnailOffset",
+            "Bad PreviewIFD SubDirectory start",
+            "Bad offset for ExifIFD UserComment",
+            "Bad format (77) for IFD0 entry 2",
+            "Invalid size (4026531844) for ExifIFD tag 0x9286 UserComment",
+        ] {
+            assert!(!is_damage(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_warning_option_keeps_the_damage_warnings() {
+        let option = no_warning_but_damage();
+        assert!(
+            option.starts_with("NoWarning=^(?!XMP format error|"),
+            "{option}"
+        );
+        assert!(
+            option.contains(r"|Bad format \(.*\) for GPS entry|Bad IFD0 directory|"),
+            "{option}"
+        );
+        assert!(!option.contains(['{', '}', '\n']), "{option}");
+        // Every other character of the list stands for itself in the pattern.
+        for warning in damage_warnings() {
+            assert!(
+                warning
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " -()*".contains(c)),
+                "{warning}"
+            );
+            assert!(is_damage(&warning.replace('*', "x")), "{warning}");
         }
     }
 
