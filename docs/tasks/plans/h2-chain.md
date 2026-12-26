@@ -112,8 +112,8 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 4. **From T706, 4b:** a plan gives the removal of image regions, which the engine refuses (`NotWritten`); ExifTool then makes the write.
    **RawStride writes the copy** (`safe_write.rs`: the inner seam, a writer and a verifier; `settings.rs`).
    - The split: **4a** the comparison before the replace, for ExifTool's writing too; it
-     needs no engine and closes a gap that is there today, so it can come first in H2b. **4b** the writer, its
-     checks, the fallback and the switch. **4c** the line the user sees.
+     needs no engine and closes a gap that is there today, so it comes first of what is left, before
+     ADR 0030 K10e (owner, 2026-12-26). **4b** the writer, its checks, the fallback and the switch. **4c** the line the user sees.
    - Chain review, 4a: the safe write gets a finished plan, so the comparison and the new start cannot be made there
      alone. The sidecar's bytes, or that there is none, are taken **before** the values are read, in each of
      the five writes; the plan and the engine build on those bytes; a new start does the whole write again.
