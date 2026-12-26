@@ -96,6 +96,12 @@ take up the owner's request.
 ## 6. Writing a Task (owner and reviewer)
 
 ### Before the tasks
+**A walkthrough before the questions**, for a step where the user notices something new (not for
+restructuring or measurements alone): before the step's questions are written, the reviewer writes
+in Swedish, without technical terms, how a working day looks when the step is done, compared with
+the ADR's sketches; the owner approves it as the step's goal. A proposal that changes what the
+walkthrough describes says so in its own line. The hand check follows the walkthrough.
+
 1. **Edge cases before the tasks**: each proposal for an ADR part's questions answers,
    where it applies: one image and a batch of marked images; the import; a file without the value
    used (e.g. no capture time); a write that fails halfway, for one image and in a batch; a value
@@ -306,9 +312,5 @@ result.
 New ways of working are tried on one task or chain before they become a rule in `README.md` or
 §1–§11. Each says where it is tried and when it is judged; §3 lists them.
 
-- **A walkthrough before the questions** (2026-12-13), tried on ADR 0028 L3–L7. Before a step's
-  questions are written, the reviewer writes in Swedish, without technical terms, how a working day
-  looks when the step is done, compared with the ADR's sketches; the owner approves it as the
-  step's goal. A proposal that changes what the walkthrough describes says so in its own line. The
-  hand check follows the walkthrough. Judged after L7's hand check: kept if it caught a deviation
-  before the tasks, otherwise struck.
+None now. The walkthrough before the questions, tried on ADR 0028 L3–L7, became a rule on 2026-12-26
+(§6, "Before the tasks").
