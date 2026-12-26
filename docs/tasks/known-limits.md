@@ -573,36 +573,6 @@ only if it is seen in use.)
   the file already holds the shifted time from elsewhere, it counts as written (C5-Q10), though the
   given zone was not written. A task only if it is seen in use.
 
-## Match GPX Track (ADR 0028 L7)
-
-Each item starts with what a user notices, in plain words; the details and where it came from
-follow (`reviewing.md` §9). Sorted by what the user does.
-
-- **Pins missing on the map while positions are written.** *You notice:* while Match GPX Track
-  writes its positions, the images of a folder you open meanwhile are not on the map until the
-  writing is done. *Details:* positions and IPTC values are not read for any tab while the
-  positions are written, as for Set Position for Marked, but a run can take longer.
-  (ADR 0028 L7-Q48, owner, 2026-12-24.)
-- **An old position back in Location Created.** *You notice:* you have unsaved changes in the
-  metadata window for an image that gets its position from the track meanwhile; when you then save a
-  change in Location Created, the old position can be there again. *Details:* the window saves the
-  field as it was read. The position that RawStride uses first stays right.
-  (ADR 0028 L7-Q43, owner, 2026-12-24.)
-- **Remove Position grey after F5 during the writing.** *You notice:* you press F5, or open the
-  folder again, while the positions are written; Mark Written Images then marks the right images, but
-  Remove Position cannot be chosen for several of them. Open the map once, with T, and it can.
-  *Details:* both empty what the tab knows of positions, and these are read again only for the map or
-  a filter that needs them. (ADR 0028 L7-Q54, owner, 2026-12-24.)
-- **Mark Written Images grey during a compare.** *You notice:* you compare two images in a catalog
-  tab when the writing ends, or a question about a delete waits, and the button stays grey. Close
-  the window and mark the images yourself. *Details:* the catalog has a new list for the tab that is
-  held back until then, and it would clear the marks. (ADR 0028 L7-Q55, owner, 2026-12-24.)
-- **An import can close Match GPX Track.** *You notice:* you open the window while an import goes on,
-  and it vanishes, with the files and choices in it. Nothing has been written; open it again.
-  *Details:* the import makes a tab active when its first image, or the first of its next folder,
-  is placed, and the window closes when its tab is no longer the active one, as Adjust Capture
-  Time… does. Rare. (The review of the whole of ADR 0028 L7; owner, 2026-12-24.)
-
 ## Filter on text and metadata (ADR 0022)
 
 - *An ExifTool that hangs* (T337, 2026-11-26): `execute` has no read timeout, so an ExifTool that
