@@ -107,6 +107,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   program had not read anything from yet were left out.
 - The metadata window and the info panel no longer wait until a whole folder has been read, which could
   take long in a large folder of JPEG, TIFF or DNG files.
+- While the metadata window waits for its values, the catalog stops reading from the disk the image is on. It
+  goes on by itself afterwards.
 
 #### Saving
 

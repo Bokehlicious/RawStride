@@ -710,3 +710,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T711](T711-the-window-keeps-another-programs-list-entries.md) | The metadata window keeps list entries that another program has added |
 | [T712](T712-the-metadata-window-does-not-wait-for-the-folder.md) | The metadata window does not wait for the whole folder's read |
 | [T713](T713-a-cr3-is-read-without-its-image-data.md) | A CR3's metadata is read without its image data |
+| [T714](T714-the-catalog-gives-way-to-the-metadata-window.md) | The catalog gives way on the disk while the metadata window waits |

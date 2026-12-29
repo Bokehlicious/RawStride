@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T714](T714-the-catalog-gives-way-to-the-metadata-window.md) | The catalog gives way on the disk while the metadata window waits | Ready for review |
 | [T715](T715-other-reads-wait-for-the-metadata-window.md) | RawStride's other reads wait while the metadata window waits | Ready for review |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
