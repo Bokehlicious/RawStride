@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T718](T718-the-images-of-several-collections.md) | K10e: the images of several collections, and their number measured | Blocked |
+| [T718](T718-the-images-of-several-collections.md) | K10e: the images of several collections, and their number measured | Open |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
 ## Writing a task (owner and reviewer)
