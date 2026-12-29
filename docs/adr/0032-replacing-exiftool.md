@@ -246,7 +246,7 @@ behaviour stays as it is, and the golden files are what shows it.
 
 ### 5.2 H2's questions
 
-Decided by the owner, 2026-12-23, every row as proposed; Q-E31 and Q-E32 were raised by the chain review. Q-E33 was added 2026-12-25. Q-E34–Q-E37 were decided by the owner 2026-12-29, after T708's cold read.
+Decided by the owner, 2026-12-23, every row as proposed; Q-E31 and Q-E32 were raised by the chain review. Q-E33 was added 2026-12-25. Q-E34–Q-E37 were decided by the owner 2026-12-29, after T708's cold read, and Q-E38 and Q-E39 the same day, after T710's.
 
 | # | Question | Decision |
 |---|---|---|
@@ -265,6 +265,8 @@ Decided by the owner, 2026-12-23, every row as proposed; Q-E31 and Q-E32 were ra
 | Q-E35 | **The sidecar disappears while RawStride writes it** (with Q-E25) | Nothing is saved and the user is told; no new sidecar is made in its place. The user presses again |
 | Q-E36 | **RawStride ends in the middle of a sidecar's write** (with Q-E32): the next start deletes the backup when the sidecar is there | For a sidecar the backup is kept and named in the message at the next start. The cost is a file the user removes, at times one that holds nothing new |
 | Q-E37 | **The texts of Q-E25, Q-E32 and Q-E35** | "another program was saving the file at the same time; nothing was saved", "another program removed the file while it was being saved; nothing was saved", and "saved, but another program changed the file at the same moment; its version is kept as [file name]" |
+| Q-E38 | **The star and label filter when an image is read again after a collision** and no longer matches (Q-E25, T710) | The image stays and shows its new values; it leaves, and one that now matches comes, when the list is next made, for example at a star key or a change of the filter. The sort does not move it (ADR 0017 U14-Q5) |
+| Q-E39 | **The undo of an X whose own write met another program's new stars** (T710) | The undo gives back the stars shown when X was pressed, not the other program's |
 
 ## 6. Risks and what is not decided
 

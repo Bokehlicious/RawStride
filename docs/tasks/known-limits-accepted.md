@@ -8,6 +8,10 @@ then becomes a task and is removed from here. Ordered by the same areas as `know
 
 ## Metadata and the safe write (`pw-metadata`)
 
+- **Undo after X and another program's stars.** *You notice:* another program gives an image new stars in the
+  same moment as you press X with moving to subfolders on; Ctrl+Z gives back the stars RawStride showed when you
+  pressed X, not the other program's. Everything else that program saved is kept. (ADR 0032 Q-E39, T710;
+  accepted for good, 2026-12-29 (owner).)
 - **List entries in `Edit::Entries`** (**accepted for good, 2026-11-24**; reviewer and `/code-review` of T179, 2026-11-17; none is
   reached by T180's use):
   - *`same_value` compares list entries on the IIM prediction:* removing a keyword over 64 bytes
