@@ -26,6 +26,10 @@ pub trait MetadataBackend: Send {
     fn is_broken(&self) -> bool;
     /// Corresponds to [`ExifTool::read_folder_values`].
     fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues>;
+    /// Reads the values of `image` again after a write, as [`ExifTool::read_values_again`].
+    fn read_values_again(&mut self, image: &Path) -> Result<FolderValues> {
+        self.read_folder_values(&[image.to_path_buf()])
+    }
     /// Reads the metadata used by the catalog.
     fn read_catalog_values(
         &mut self,
@@ -97,6 +101,12 @@ pub trait MetadataBackend: Send {
         checks: &dyn ImageCheck,
         journal: &Journal,
     ) -> std::result::Result<EditReport, EditError>;
+    /// Whether the last write started over because another program changed the image's sidecar
+    /// meanwhile (ADR 0032 Q-E25), whatever came of it then. Asked once after each write: the next
+    /// write's answer does not carry it.
+    fn take_started_over(&mut self) -> bool {
+        false
+    }
 }
 
 /// Creates independent instances of a metadata backend.
@@ -181,6 +191,10 @@ impl MetadataBackend for ExifTool {
 
     fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues> {
         ExifTool::read_folder_values(self, images)
+    }
+
+    fn read_values_again(&mut self, image: &Path) -> Result<FolderValues> {
+        ExifTool::read_values_again(self, image)
     }
 
     fn read_catalog_values(
@@ -270,6 +284,10 @@ impl MetadataBackend for ExifTool {
         journal: &Journal,
     ) -> std::result::Result<EditReport, EditError> {
         ExifTool::apply_template_file_safely(self, image, template, options, checks, journal)
+    }
+
+    fn take_started_over(&mut self) -> bool {
+        ExifTool::take_started_over(self)
     }
 }
 

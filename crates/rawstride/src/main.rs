@@ -4253,7 +4253,12 @@ fn locate_place(folder: &Path) -> Result<CatalogPlace, String> {
 fn own_metadata_writes(answers: &[WriteAnswer]) -> Vec<OwnWrite> {
     answers
         .iter()
-        .filter(|answer| answer.succeeded)
+        .filter(|answer| match &answer.value {
+            // The write that succeeded was given itself; after one that did not, the file may be
+            // another than the one the index knows.
+            Some(WrittenValue::ReadAgain { after_failure, .. }) => *after_failure,
+            _ => answer.succeeded,
+        })
         .map(|answer| OwnWrite::Written(answer.path.clone()))
         .collect()
 }
@@ -24226,7 +24231,7 @@ impl Loupe {
     /// file, under each tab's own spelling of the path (T539): of a rating only the stars or the
     /// label when the write changed only that. Other successful answers use the turn shown in the
     /// active tab when it lists the file (T481 point 4) and its rating without the changes that
-    /// have no answer yet.
+    /// have no answer yet. Values read again (T710) are taken as read.
     fn note_catalog_write(&mut self, cwd: Option<&Path>, written: &WriteAnswer) {
         #[cfg(test)]
         let _timed = part_timing::Timed::start(part_timing::Part::Lookup);
@@ -24264,6 +24269,10 @@ impl Loupe {
                             }
                         }
                         Some(WrittenValue::Turn(turn)) => catalog.note_turn(&file, *turn),
+                        Some(WrittenValue::ReadAgain { rating, turn, .. }) => match turn {
+                            Some(turn) => catalog.note_written(&file, rating.clone(), *turn),
+                            None => catalog.note_rating(&file, rating.clone()),
+                        },
                         None | Some(WrittenValue::Position) => {
                             if let Some((rating, turn)) = shown
                                 && let Some(details) = catalog.details.get(&file)
@@ -24276,6 +24285,26 @@ impl Loupe {
                 }
             }
         }
+    }
+
+    /// The capture time of an image read again (T710), for the catalog tabs that list it. A time
+    /// that is gone waits for the index. The filter is applied again only for a new time.
+    fn note_catalog_time(&mut self, cwd: Option<&Path>, path: &Path) {
+        // After every answer of the poll, so that a later write's time is not covered.
+        let Some(time) = self
+            .metadata
+            .xmp_capture_time(path)
+            .and_then(CaptureTime::parse)
+        else {
+            return;
+        };
+        let mut matches = Tabs::matching_file(cwd, path);
+        let new = self.tabs.catalog_tabs_mut().any(|(_, catalog)| {
+            catalog.details.iter().any(|(file, details)| {
+                details.xmp_capture_time.as_deref() != Some(time.as_str()) && matches(file)
+            })
+        });
+        self.exif_arrived |= self.tabs.note_capture_written(cwd, path, &time) && new;
     }
 
     // Cover writes started by this frame, including commands after drawing.
@@ -24315,6 +24344,12 @@ impl Loupe {
         self.own_writes.extend(own_metadata_writes(&written));
         let mut volumes = VolumeCache::new();
         for written in written {
+            // No write: what follows a write has followed that one's own answer.
+            if matches!(written.value, Some(WrittenValue::ReadAgain { .. })) {
+                self.note_catalog_write(cwd.as_deref(), &written);
+                self.note_catalog_time(cwd.as_deref(), &written.path);
+                continue;
+            }
             self.tabs.forget_iptc(cwd.as_deref(), &written.path);
             self.pin_after_written(cwd.as_deref(), &written);
             self.histograms.written(
@@ -31939,6 +31974,28 @@ mod tests {
             );
         }
 
+        /// An image read again (T710) is handed over only after a write that did not succeed: the
+        /// other was handed over with its own answer.
+        #[test]
+        fn an_image_read_again_is_handed_over_after_a_failed_write() {
+            let answers =
+                [("failed.ARW", true), ("written.ARW", false)].map(|(path, after_failure)| {
+                    WriteAnswer {
+                        path: path.into(),
+                        succeeded: true,
+                        value: Some(crate::metadata::WrittenValue::ReadAgain {
+                            rating: Default::default(),
+                            turn: None,
+                            after_failure,
+                        }),
+                    }
+                });
+            assert_eq!(
+                own_metadata_writes(&answers),
+                [OwnWrite::Written("failed.ARW".into())]
+            );
+        }
+
         #[test]
         fn move_answers_include_all_moved_files_and_reverse_undo_paths() {
             let image = Moved {
@@ -37289,7 +37346,7 @@ mod tests {
             use crate::metadata::tests::FakeSubmit;
             use crate::{Batch, CatalogDetails, MoveKind, UndoImage, UndoStep};
             use rawstride::RatingKey;
-            use rawstride_metadata::{Moved, Rating, RatingChange, WorkerEvent};
+            use rawstride_metadata::{Moved, Rating, RatingChange, SubmitError, WorkerEvent};
 
             fn rating(stars: Option<i8>, label: Option<&str>) -> Rating {
                 Rating {
@@ -37600,6 +37657,285 @@ mod tests {
                     answer(&mut loupe, false);
                     assert_eq!(details(&loupe, path), with(&both), "a failed write");
                     assert_eq!(loupe.metadata.current_rating(path), both);
+                }
+            }
+
+            /// An X whose own write met another program (Q-E39, T710): the file is read again
+            /// before the move and has the X, so the undo gives back the stars shown when X was
+            /// pressed. What the other program set besides is shown.
+            #[test]
+            fn the_undo_of_an_x_that_met_another_program_gives_back_the_stars_shown_at_the_x() {
+                let dir = TestFolder(folder("undo-x-collision", &[]));
+                let ctx = egui::Context::default();
+                let (mut loupe, _) = contact_sheet(&ctx, &dir.0);
+                loupe.settings.shell.move_to_subfolders = true;
+                let image = dir.0.join("shots").join("IMG_1.ARW");
+                let mut worker = FakeSubmit::new([Ok(7), Err(SubmitError::QueueFull), Ok(101)]);
+                worker.write_result = Some(Ok(()));
+                worker.write_kept = Some("IMG_1.pwbak-1.xmp".into());
+                let images = vec![image.clone()];
+                loupe.metadata.begin_load(images, &mut worker).unwrap();
+                let first = read_answer(&image, Ok(rating(Some(4), None)));
+                worker.events.push_back(first);
+                loupe.metadata.poll(&mut worker);
+                loupe.follow_metadata(&ctx);
+
+                let (_, moves) = loupe.rate_paths(RatingKey::Reject, vec![image.clone()]);
+                loupe.queue_moves(MoveKind::Reject, moves);
+                let mut batch: Batch = loupe.moves.waiting.pop_front().unwrap();
+                loupe.metadata.poll(&mut worker);
+                // The X is answered and its read has no place in the queue: the move waits.
+                loupe.metadata.poll(&mut worker);
+                assert_eq!(loupe.metadata.pending_writes(), 0);
+                assert!(loupe.metadata.is_pending(&image));
+                loupe.metadata.poll(&mut worker);
+                assert!(!loupe.metadata.is_pending(&image), "sent before the move");
+                let mut again = read_answer(&image, Ok(rating(Some(-1), Some("Red"))));
+                if let WorkerEvent::RatingsRead { id, .. } = &mut again {
+                    *id = 101;
+                }
+                worker.events.push_back(again);
+                loupe.metadata.poll(&mut worker);
+                loupe.follow_metadata(&ctx);
+                let shown = rating(Some(-1), Some("Red"));
+                assert_eq!(loupe.metadata.shown_rating(&image), Some(&shown));
+
+                let moved = Moved {
+                    from: image.clone(),
+                    to: dir.0.join("shots").join("_rejected").join("IMG_1.ARW"),
+                };
+                batch.sent(&image);
+                batch.answered(&image, Ok(vec![moved]));
+                loupe.batch_done(&ctx, batch);
+                let Some(UndoStep::Images(step)) = loupe.moves.undo.pop() else {
+                    panic!("expected the move as an undo step");
+                };
+                let restored: Vec<_> = step
+                    .iter()
+                    .map(|moved| moved.restore.clone().unwrap().stars)
+                    .collect();
+                assert_eq!(restored, [Some(4)]);
+            }
+
+            /// The answer of a write of `image` that met another program, and of the read after it.
+            fn collision(
+                image: &Path,
+                refused: bool,
+                stars: i8,
+                turn: Option<u16>,
+            ) -> [WorkerEvent; 2] {
+                let write = WorkerEvent::EditsWritten {
+                    id: 100,
+                    path: image.to_owned(),
+                    result: if refused {
+                        Err(rawstride_metadata::WriteError::ChangedMeanwhile)
+                    } else {
+                        Ok(rawstride_metadata::edit::EditReport {
+                            report: rawstride_metadata::safe_write::WriteReport::Unchanged,
+                            notices: Vec::new(),
+                        })
+                    },
+                    met_other: true,
+                };
+                let read = WorkerEvent::RatingsRead {
+                    id: 101,
+                    result: Ok(HashMap::from([(
+                        image.to_owned(),
+                        rating(Some(stars), Some("Red")),
+                    )])),
+                    orientations: turn
+                        .map(|turn| (image.to_owned(), turn))
+                        .into_iter()
+                        .collect(),
+                    capture_times: HashMap::from([(image.to_owned(), READ_TIME.into())]),
+                    preserved_names: HashMap::new(),
+                };
+                [write, read]
+            }
+
+            const READ_TIME: &str = "2026:11:29 12:30:00";
+
+            /// Points 5 and 7 of T710: every catalog tab with the image gets the values read again,
+            /// also one that is not shown, and a key answered after the read is on top of them.
+            #[test]
+            fn catalog_tabs_get_the_values_read_again_in_the_order_of_the_answers() {
+                let dir = TestFolder(folder("catalog-read-again", &[]));
+                let ctx = egui::Context::default();
+                let (mut loupe, _) = contact_sheet(&ctx, &dir.0);
+                let place = dir.0.to_str().unwrap();
+                let [raw, jpeg] = ["IMG_1.ARW", "IMG_2.jpg"].map(|name| dir.0.join(name));
+                let old = CatalogDetails {
+                    rating: rating(Some(4), Some("Blue")),
+                    turn: Some(6),
+                    xmp_capture_time: None,
+                };
+                for kind in [crate::CatalogKind::AllPhotos, crate::CatalogKind::Undated] {
+                    let rows = [&raw, &jpeg]
+                        .map(|path| (path.clone(), "disk", place, true, Default::default()));
+                    let hits = rawstride::CatalogFiles {
+                        files: rawstride::catalog_files_at_for_test(rows),
+                        ..Default::default()
+                    };
+                    loupe
+                        .tabs
+                        .open_catalog(
+                            kind,
+                            crate::Filter::default(),
+                            crate::MetaFilter::default(),
+                            SortOrder::default(),
+                            hits,
+                            (0, 0),
+                        )
+                        .unwrap();
+                    let search = loupe.tabs.active_mut().unwrap().catalog.as_mut().unwrap();
+                    for path in [&raw, &jpeg] {
+                        search.details.insert(path.clone(), old.clone());
+                    }
+                }
+                loupe.metadata.add_catalog_details(
+                    [&raw, &jpeg].map(|path| (path.clone(), old.rating.clone(), old.turn, None)),
+                );
+                let details = |loupe: &mut Loupe, path: &Path| {
+                    let tabs = loupe.tabs.catalog_tabs_mut();
+                    let all: Vec<_> = tabs.map(|(_, tab)| tab.details[path].clone()).collect();
+                    assert_eq!(all.len(), 2);
+                    assert_eq!(all[0], all[1], "both tabs");
+                    all[0].clone()
+                };
+
+                for (path, turn, key) in [
+                    (&raw, Some(3), false),
+                    (&raw, None, true),
+                    (&jpeg, None, false),
+                ] {
+                    let mut worker = FakeSubmit::new([Ok(101)]);
+                    let [write, read] = collision(path, false, 2, turn);
+                    worker.events.push_back(write);
+                    loupe.metadata.poll(&mut worker);
+                    // What the write's own answer brings to the tabs is done before the read's.
+                    loupe.follow_metadata(&ctx);
+                    if key {
+                        loupe.rate_paths(RatingKey::Stars(5), vec![path.clone()]);
+                        loupe.metadata.poll(&mut worker);
+                    }
+                    worker.events.push_back(read);
+                    if key {
+                        worker.events.push_back(WorkerEvent::RatingWritten {
+                            id: 100,
+                            path: path.clone(),
+                            change: RatingChange::of_stars(Some(5)),
+                            result: Ok(()),
+                            kept: None,
+                            met_other: false,
+                        });
+                    }
+                    loupe.metadata.poll(&mut worker);
+                    loupe.follow_metadata(&ctx);
+                    let expected = CatalogDetails {
+                        rating: rating(Some(if key { 5 } else { 2 }), Some("Red")),
+                        // The JPEG's turn is not in the read, the RAW's that is gone is.
+                        turn: if *path == jpeg { Some(6) } else { turn },
+                        xmp_capture_time: Some(READ_TIME.into()),
+                    };
+                    assert_eq!(details(&mut loupe, path), expected);
+                    assert_eq!(loupe.metadata.shown_rating(path), Some(&expected.rating));
+                    assert_eq!(loupe.metadata.orientation(path), expected.turn);
+                }
+            }
+
+            /// Q-E38: an image read again to other stars keeps its place in a list sorted and
+            /// filtered by stars, in a folder tab and a catalog tab; the next filter takes it out.
+            #[test]
+            fn an_image_read_again_stays_in_a_list_sorted_and_filtered_by_stars() {
+                for catalog in [false, true] {
+                    let name = if catalog {
+                        "again-list-catalog"
+                    } else {
+                        "again-list-folder"
+                    };
+                    let dir = TestFolder(folder(name, &[]));
+                    let ctx = egui::Context::default();
+                    let (mut loupe, paths) = contact_sheet(&ctx, &dir.0);
+                    loupe.settings.shell.sort = SortOrder {
+                        key: SortKey::Rating,
+                        descending: true,
+                    };
+                    let filter = crate::Filter {
+                        stars: crate::StarFilter::Stars(3),
+                        condition: rawstride::StarCondition::AtLeast,
+                        ..crate::Filter::default()
+                    };
+                    let mut worker = FakeSubmit::new([Ok(7), Ok(101)]);
+                    let stars = [5, 4].map(|stars| rating(Some(stars), None));
+                    loupe
+                        .metadata
+                        .begin_load(paths.to_vec(), &mut worker)
+                        .unwrap();
+                    worker.events.push_back(WorkerEvent::RatingsRead {
+                        id: 7,
+                        result: Ok(paths.iter().cloned().zip(stars.clone()).collect()),
+                        orientations: HashMap::new(),
+                        capture_times: HashMap::new(),
+                        preserved_names: HashMap::new(),
+                    });
+                    loupe.metadata.poll(&mut worker);
+                    if catalog {
+                        let place = dir.0.to_str().unwrap();
+                        let rows = [&paths[0], &paths[1]]
+                            .map(|path| (path.clone(), "disk", place, true, Default::default()));
+                        let hits = rawstride::CatalogFiles {
+                            files: rawstride::catalog_files_at_for_test(rows),
+                            ..Default::default()
+                        };
+                        loupe
+                            .tabs
+                            .open_catalog(
+                                crate::CatalogKind::AllPhotos,
+                                filter,
+                                crate::MetaFilter::default(),
+                                loupe.settings.shell.sort,
+                                hits,
+                                (0, 0),
+                            )
+                            .unwrap();
+                    }
+                    let frame = |loupe: &mut Loupe| {
+                        loupe.follow_metadata(&ctx);
+                        loupe.follow_unread();
+                        loupe.refilter_when_ratings_change();
+                        loupe.follow_sort(&ctx);
+                        loupe.follow_filter_values(&ctx);
+                    };
+                    frame(&mut loupe);
+                    if !catalog {
+                        loupe.apply_filter(&ctx, filter);
+                    }
+                    let list = |loupe: &Loupe| {
+                        let tab = loupe.tabs.active().unwrap();
+                        let shown = tab
+                            .visible
+                            .iter()
+                            .map(|&index| tab.files.path(index).unwrap());
+                        shown.collect::<Vec<_>>()
+                    };
+                    let before = list(&loupe);
+                    assert_eq!(before, paths, "{name}");
+
+                    let events = collision(&paths[0], true, 1, None);
+                    for event in events {
+                        worker.events.push_back(event);
+                        loupe.metadata.poll(&mut worker);
+                        frame(&mut loupe);
+                        assert_eq!(list(&loupe), before, "{name}");
+                    }
+                    let new = rating(Some(1), Some("Red"));
+                    assert_eq!(loupe.metadata.shown_rating(&paths[0]), Some(&new));
+
+                    // The list is next made: here by the filter chosen again.
+                    if !catalog {
+                        loupe.refilter_active(None);
+                        assert_eq!(list(&loupe), paths[1..], "{name}");
+                    }
                 }
             }
         }
@@ -44217,6 +44553,7 @@ mod tests {
                     id,
                     path: path.to_path_buf(),
                     result,
+                    met_other: false,
                 };
                 let unchanged = || rawstride_metadata::edit::EditReport {
                     report: rawstride_metadata::safe_write::WriteReport::Unchanged,
@@ -52475,7 +52812,12 @@ mod tests {
                     result: Result<EditReport, WriteError>,
                 ) {
                     let (id, path, _) = worker.edits_writes[index].clone();
-                    let event = WorkerEvent::EditsWritten { id, path, result };
+                    let event = WorkerEvent::EditsWritten {
+                        id,
+                        path,
+                        result,
+                        met_other: false,
+                    };
                     worker.events.push_back(event);
                     assert!(window.loupe.metadata.poll(worker).is_empty());
                 }
@@ -60528,6 +60870,44 @@ mod tests {
 
                         search.wait_for_follow("the follow answer is applied", |_| true);
                         assert_eq!(search.names(), before, "an own write moves no image");
+                    }
+
+                    /// The refused write leaves the index as it was; the read after it makes the
+                    /// index read the file again, so that its next answer has the file's values
+                    /// (T710).
+                    #[test]
+                    fn a_refused_write_reaches_the_index_when_its_image_is_read_again() {
+                        let Some(mut search) = SearchWindow::follow_fixture(
+                            "follow-refused",
+                            &[("m1.jpg", Some(1), 59.0)],
+                        ) else {
+                            return;
+                        };
+                        search.open_kind(CatalogKind::AllPhotos);
+                        assert_eq!(search.record(0).stars, Some(3));
+                        let mut worker = crate::metadata::tests::FakeSubmit::new([Ok(101)]);
+                        let written = rawstride_metadata::WorkerEvent::EditsWritten {
+                            id: 100,
+                            path: search.paths[0].clone(),
+                            result: Err(rawstride_metadata::WriteError::ChangedMeanwhile),
+                            met_other: true,
+                        };
+                        let read = rawstride_metadata::WorkerEvent::RatingsRead {
+                            id: 101,
+                            result: Ok(Default::default()),
+                            orientations: Default::default(),
+                            capture_times: Default::default(),
+                            preserved_names: Default::default(),
+                        };
+                        // The fake reads of the index give the image no rating.
+                        for (event, stars) in [(written, Some(3)), (read, None)] {
+                            worker.events.push_back(event);
+                            let window = &mut search.window;
+                            window.loupe.metadata.poll(&mut worker);
+                            window.loupe.follow_metadata(&window.ctx);
+                            window.finish();
+                            assert_eq!(search.record(0).stars, stars);
+                        }
                     }
 
                     #[test]
@@ -70771,6 +71151,7 @@ mod tests {
                             .push_back(rawstride_metadata::WorkerEvent::EditsWritten {
                                 id: 900,
                                 path: first,
+                                met_other: false,
                                 result: Err(rawstride_metadata::WriteError::ReadOnly),
                             });
                         metadata.poll(&mut worker);
@@ -70830,6 +71211,7 @@ mod tests {
                         let answer = |id, path| rawstride_metadata::WorkerEvent::EditsWritten {
                             id,
                             path,
+                            met_other: false,
                             result: if fail {
                                 Err(rawstride_metadata::WriteError::ReadOnly)
                             } else {

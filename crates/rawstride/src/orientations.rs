@@ -337,6 +337,11 @@ impl OrientationStore {
         }
     }
 
+    /// Whether something is kept for `path` (absolute).
+    pub fn contains(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
     /// The shown value of `path` (absolute); `None` means "the file's own".
     pub fn orientation(&self, path: &Path) -> Option<u16> {
         self.entries.get(path)?.shown

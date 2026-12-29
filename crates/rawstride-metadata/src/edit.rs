@@ -136,7 +136,8 @@
 //! capture time's, takes the RAW's sidecar before it reads the values, and the safe write compares
 //! it before the replace. One that changed or appeared starts the whole write over once, so the
 //! change is made on the other program's values; after a second time nothing is written
-//! (`ExifTool::start_over_once`).
+//! (`ExifTool::start_over_once`). A new start is noted, so that the caller can read the values again
+//! ([`MetadataBackend::take_started_over`](crate::MetadataBackend::take_started_over)).
 //!
 //! The old in-place write of ratings and templates (without the plan, the safe write or the
 //! journal), kept for the Tauri app by owner decision D7, was removed after that app was retired
@@ -753,12 +754,14 @@ pub(crate) fn has_open_conflict(metadata: &Metadata, property: &str) -> bool {
 impl ExifTool {
     /// Runs one whole write of `image`, from the read of its values, with its sidecar as it was
     /// before that. Runs it once more when another program changed the sidecar, or made one,
-    /// before the replace. A refusal of the values as they were read is not looked into.
+    /// before the replace, and notes that. A refusal of the values as they were read is not looked
+    /// into.
     pub(crate) fn start_over_once<T>(
         &mut self,
         image: &Path,
         mut write: impl FnMut(&mut Self, &Before) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
+        self.note_started_over(false);
         let mut again = false;
         loop {
             let before = Before::take(image)
@@ -780,6 +783,7 @@ impl ExifTool {
                 return Err(EditError::Write(error));
             }
             again = true;
+            self.note_started_over(true);
         }
     }
 

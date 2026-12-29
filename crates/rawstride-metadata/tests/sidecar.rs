@@ -356,6 +356,75 @@ fn read_ratings_gives_what_folder_values_give() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The read of one image again, asked for as the worker asks.
+#[cfg(windows)]
+fn read_again(
+    tool: &mut dyn rawstride_metadata::MetadataBackend,
+    image: &Path,
+) -> rawstride_metadata::Result<rawstride_metadata::FolderValues> {
+    tool.read_values_again(image)
+}
+
+/// T710: an image read again after a write gives what the folder read gives; one without a sidecar
+/// has no values.
+#[cfg(windows)]
+#[test]
+fn an_image_read_again_gives_the_values_of_its_sidecar() {
+    let dir = temp_dir("read-again");
+    let image = image_with_sidecar(
+        &dir,
+        "all.ARW",
+        Some(
+            "xmp:Rating='4' xmp:Label='Red' tiff:Orientation='6' \
+             exif:DateTimeOriginal='2026-05-01T10:00:00'",
+        ),
+    );
+    let empty = image_with_sidecar(&dir, "empty.ARW", Some(""));
+    let bare = image_with_sidecar(&dir, "bare.ARW", None);
+    let mut et = exiftool();
+
+    let values = read_again(&mut et, &image).unwrap();
+    assert_eq!(
+        values,
+        et.read_folder_values(std::slice::from_ref(&image)).unwrap()
+    );
+    assert_eq!(values.ratings[&image].stars, Some(4));
+    assert_eq!(values.orientations[&image], 6);
+    assert_eq!(values.capture_times[&image], "2026:05:01 10:00:00");
+    for image in [empty, bare] {
+        assert_eq!(
+            read_again(&mut et, &image).unwrap(),
+            rawstride_metadata::FolderValues::default()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T710: an image whose sidecar gives no row, here a folder of its name, is not one without a
+/// rating when it is read again; nor is one that is not there. The folder read answers as before.
+#[cfg(windows)]
+#[test]
+fn an_image_read_again_without_a_row_is_an_error() {
+    let dir = temp_dir("read-again-no-row");
+    let held = image_with_sidecar(&dir, "held.ARW", None);
+    std::fs::create_dir(dir.join("held.xmp")).unwrap();
+    let gone_raw = dir.join("gone.ARW");
+    let gone_jpeg = dir.join("gone.jpg");
+    let mut et = exiftool();
+
+    for image in [held, gone_raw, gone_jpeg] {
+        let folder = et.read_folder_values(std::slice::from_ref(&image));
+        assert_eq!(
+            folder.unwrap(),
+            rawstride_metadata::FolderValues::default(),
+            "{image:?}"
+        );
+        let again = read_again(&mut et, &image);
+        assert!(again.is_err(), "{image:?}: {again:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A safe write keeps the sidecar's name as it is on disk (T132): a `<basename>.xmp` in any case
 /// (Photo Mechanic's `.XMP`) is written under that name; only a new sidecar is named `.xmp`. The
 /// safe write uses Windows file operations, so these tests are built on Windows only.

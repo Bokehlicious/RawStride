@@ -414,6 +414,26 @@ impl ExifTool {
     /// [`ExifTool::read_ratings`]. An orientation is kept only when it is 1–8; `1` is kept,
     /// because a sidecar saying 1 overrides an embedded turn.
     pub fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues> {
+        self.read_value_rows(images).map(|(values, _)| values)
+    }
+
+    /// Reads the values of one image as [`ExifTool::read_folder_values`] does, after a write that
+    /// met another program (ADR 0032 Q-E25). There an image without an answer has no rating; here
+    /// that is so only when the image is there and has no sidecar. Anything else is an error, so
+    /// that a file another program still holds is not taken for one without values.
+    pub fn read_values_again(&mut self, image: &Path) -> Result<FolderValues> {
+        let (values, rows) = self.read_value_rows(&[image.to_path_buf()])?;
+        if rows == 0 && (rating_file(image).try_exists()? || !image.try_exists()?) {
+            return Err(Error::ExifTool(format!(
+                "no values were read for {}",
+                image.display()
+            )));
+        }
+        Ok(values)
+    }
+
+    /// The body of [`ExifTool::read_folder_values`]; also gives how many of the files answered.
+    fn read_value_rows(&mut self, images: &[PathBuf]) -> Result<(FolderValues, usize)> {
         let mut by_sidecar: HashMap<String, Vec<&Path>> = HashMap::new();
         let mut args = vec![
             "-T".to_string(),
@@ -441,8 +461,9 @@ impl ExifTool {
             }
         }
         let mut values = FolderValues::default();
+        let mut rows = 0;
         if by_sidecar.is_empty() {
-            return Ok(values);
+            return Ok((values, rows));
         }
         let out = self.execute(&args)?;
         for line in out.lines() {
@@ -453,6 +474,7 @@ impl ExifTool {
             let Some(images) = by_sidecar.get(&file_name.to_lowercase()) else {
                 continue;
             };
+            rows += 1;
             let stars = stars.trim().parse::<i8>().ok().filter(|s| *s != 0);
             let label = Some(label.trim())
                 .filter(|l| !l.is_empty() && *l != "-")
@@ -489,7 +511,7 @@ impl ExifTool {
                 }
             }
         }
-        Ok(values)
+        Ok((values, rows))
     }
 }
 

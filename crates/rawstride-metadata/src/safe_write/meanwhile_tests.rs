@@ -369,6 +369,65 @@ fn values_that_cannot_be_read_are_compared_too() {
     assert_eq!(meanwhile_of(&result), Some(Meanwhile::Removed));
 }
 
+/// The note of a new start, taken as the worker takes it.
+fn taken_note(tool: &mut dyn crate::MetadataBackend) -> bool {
+    tool.take_started_over()
+}
+
+/// A new start is noted, whatever comes of the second attempt; the note is taken once, and one that
+/// nobody took is not the next write's.
+#[test]
+fn a_new_start_is_noted_until_it_is_taken_or_the_next_write() {
+    use crate::edit::EditError;
+    let mut tool = start_fake("normal");
+    let folder = Folder::new("noted");
+    let changed = || {
+        EditError::Write(SafeWriteError {
+            meanwhile: Some(Meanwhile::Changed),
+            ..SafeWriteError::precheck(folder.sidecar.clone(), "changed".to_string())
+        })
+    };
+    let failed = || {
+        EditError::Write(SafeWriteError::precheck(
+            folder.sidecar.clone(),
+            "no".into(),
+        ))
+    };
+    assert!(!taken_note(&mut tool));
+    for succeeds in [true, false] {
+        for taken in [true, false] {
+            std::fs::write(&folder.sidecar, "one").unwrap();
+            let mut attempts = 0;
+            let result = tool.start_over_once(&folder.raw, |_, _| {
+                attempts += 1;
+                match (attempts, succeeds) {
+                    (1, _) => Err(changed()),
+                    (_, true) => Ok(()),
+                    (_, false) => Err(failed()),
+                }
+            });
+            assert_eq!((attempts, result.is_ok()), (2, succeeds));
+            if taken {
+                assert!(taken_note(&mut tool));
+                assert!(!taken_note(&mut tool), "taken once");
+            }
+            let result = tool.start_over_once(&folder.raw, |_, _| Ok(()));
+            assert!(result.is_ok());
+            assert!(!taken_note(&mut tool), "the next write");
+        }
+    }
+    // The sidecar is gone when the write starts over, and a failure that is not one of these.
+    let result = tool.start_over_once(&folder.raw, |_, _| -> Result<(), _> {
+        std::fs::remove_file(&folder.sidecar).unwrap();
+        Err(changed())
+    });
+    assert!(result.is_err());
+    assert!(taken_note(&mut tool));
+    let result = tool.start_over_once(&folder.raw, |_, _| -> Result<(), _> { Err(failed()) });
+    assert!(result.is_err());
+    assert!(!taken_note(&mut tool));
+}
+
 /// Changed at the comparison and gone when the write starts over: no sidecar is made.
 #[test]
 fn a_sidecar_removed_before_the_second_attempt_is_not_made_again() {
@@ -674,6 +733,47 @@ mod writes {
                 folder.assert_clean(&what);
             }
         }
+    }
+
+    /// Each write notes that it started over, whatever came of it then, and an ordinary one that it
+    /// did not (T710).
+    #[test]
+    fn every_write_notes_its_new_start() {
+        let mut tool = exiftool();
+        let folder = folder(&mut tool, "note");
+        for (name, write, _) in WRITES {
+            // The last attempt the other program saves in: none, the first, the second.
+            for (last, started_over, succeeds) in
+                [(0, false, true), (1, true, true), (2, true, false)]
+            {
+                let what = format!("{name}, {last}");
+                put(&folder, Some(&headline("Before")));
+                let other = Other::new(|attempt| {
+                    if attempt <= last {
+                        let text = headline(&format!("Theirs {attempt}"));
+                        std::fs::write(&folder.sidecar, text).unwrap();
+                    }
+                });
+                let result = write(&mut tool, &folder.raw, &other, &folder.journal);
+                assert_eq!(result.is_ok(), succeeds, "{what}");
+                assert_eq!(taken_note(&mut tool), started_over, "{what}");
+            }
+        }
+
+        // Started over and then nothing to change: the other program has set the same stars.
+        put(&folder, Some(&headline("Before")));
+        let other = Other::new(|_| {
+            let stars =
+                sidecar("<xmp:Rating xmlns:xmp='http://ns.adobe.com/xap/1.0/'>4</xmp:Rating>\n");
+            std::fs::write(&folder.sidecar, stars).unwrap();
+        });
+        let change = RatingChange::of_stars(Some(4));
+        let options = EditOptions::default();
+        let report = tool
+            .write_rating_safely(&folder.raw, &change, &options, &other, &folder.journal)
+            .unwrap();
+        assert_eq!(report, WriteReport::Unchanged);
+        assert!(taken_note(&mut tool));
     }
 
     #[test]

@@ -55,6 +55,9 @@
 //!   [`ExifTool::write_capture_time_safely`](crate::ExifTool::write_capture_time_safely) in the
 //!   same queue and pool (ADR 0020 C3-Q13), with the current options, and answers with
 //!   [`Event::CaptureTimeWritten`]; it fails as a rating write does.
+//! - The answers of these writes say whether the write met another program's change of the sidecar
+//!   (`met_other`, ADR 0032 Q-E25). [`MetadataWorker::read_rating_again`] then reads the image's
+//!   values again.
 //! - [`MetadataWorker::set_options`] changes the [`EditOptions`] without an event. The worker
 //!   starts with the setup's options (the default without a setup); every request queued after
 //!   `set_options` uses the new options for rating writes, capture time writes, edits, template
@@ -127,8 +130,8 @@ use crate::write_pool::{
     JobAnswer, Running, Ticket, VersionResult, WritePool, start_backend, write_key,
 };
 use crate::{
-    CameraData, CatalogValues, EditorCrop, FilterValues, FocusPoint, Position, Rating,
-    RatingChange, Result, TimeAndPosition, WriteError,
+    CameraData, CatalogValues, EditorCrop, FilterValues, FocusPoint, FolderValues, Position,
+    Rating, RatingChange, Result, TimeAndPosition, WriteError,
 };
 
 const REQUEST_CAPACITY: usize = 8;
@@ -308,6 +311,11 @@ pub enum Event {
         /// Another program's version of the sidecar, kept beside it by a write that succeeded
         /// ([`WriteReport::WrittenAndKept`]).
         kept: Option<PathBuf>,
+        /// The write met another program's change of the sidecar, so other values than those
+        /// written may be new in it: it started over, whatever came of it then, a version was kept,
+        /// or it was refused because the sidecar was changed or removed. False for a write that
+        /// never reached the backend.
+        met_other: bool,
     },
     /// The answer to [`MetadataWorker::write_orientation`] (ADR 0024 §2.5, T233), with `path` and
     /// `orientation` as they were sent. `Ok` also when the value was already in the file.
@@ -318,6 +326,8 @@ pub enum Event {
         result: std::result::Result<(), WriteError>,
         /// As [`Event::RatingWritten`]'s.
         kept: Option<PathBuf>,
+        /// As [`Event::RatingWritten`]'s.
+        met_other: bool,
     },
     /// The answer to [`MetadataWorker::write_capture_time`] (ADR 0020 C3-Q13, T382), with `path`
     /// and `change` as they were sent. `Ok` also when nothing was written; the report says why.
@@ -326,6 +336,8 @@ pub enum Event {
         path: PathBuf,
         change: CaptureTimeChange,
         result: std::result::Result<CaptureTimeReport, WriteError>,
+        /// As [`Event::RatingWritten`]'s.
+        met_other: bool,
     },
     /// The answer to [`MetadataWorker::read_metadata`] (T98).
     MetadataRead {
@@ -358,6 +370,8 @@ pub enum Event {
         id: RequestId,
         path: PathBuf,
         result: std::result::Result<EditReport, WriteError>,
+        /// As [`Event::RatingWritten`]'s.
+        met_other: bool,
     },
     /// The answer to [`MetadataWorker::move_image`] (T170): the moves in order, or the error as
     /// text (the folder read's error with the image's name, or [`relocate::MoveError`]'s text).
@@ -442,6 +456,7 @@ impl Command {
                 | Request::ReadTimesAndPositions { .. }
                 | Request::ReadCatalogValues { .. }
                 | Request::Read { .. }
+                | Request::ReadAgain { .. }
                 | Request::ReadMetadata { .. }
                 | Request::ReadFocusPoint { .. }
                 | Request::ReadEditorCrop { .. }
@@ -475,6 +490,10 @@ enum Request {
     Read {
         id: RequestId,
         images: Vec<PathBuf>,
+    },
+    ReadAgain {
+        id: RequestId,
+        path: PathBuf,
     },
     Write {
         id: RequestId,
@@ -720,6 +739,19 @@ impl MetadataWorker {
     ) -> std::result::Result<RequestId, SubmitError> {
         let id = self.next_request_id();
         self.submit(Request::Read { id, images })?;
+        Ok(id)
+    }
+
+    /// Queues a read of the values of one image after a write that met another program. It is
+    /// answered with [`Event::RatingsRead`] as [`MetadataWorker::read_ratings`] is, but an image
+    /// whose values cannot be read is a failed read and not one without a rating
+    /// ([`ExifTool::read_values_again`](crate::ExifTool::read_values_again)).
+    pub fn read_rating_again(
+        &mut self,
+        path: PathBuf,
+    ) -> std::result::Result<RequestId, SubmitError> {
+        let id = self.next_request_id();
+        self.submit(Request::ReadAgain { id, path })?;
         Ok(id)
     }
 
@@ -1246,6 +1278,7 @@ impl WriteHeader {
                 change,
                 result: Err(error),
                 kept: None,
+                met_other: false,
             },
             WriteHeader::Orientation {
                 id,
@@ -1257,17 +1290,20 @@ impl WriteHeader {
                 orientation,
                 result: Err(error),
                 kept: None,
+                met_other: false,
             },
             WriteHeader::CaptureTime { id, path, change } => Event::CaptureTimeWritten {
                 id,
                 path,
                 change,
                 result: Err(error),
+                met_other: false,
             },
             WriteHeader::Edits { id, path } => Event::EditsWritten {
                 id,
                 path,
                 result: Err(error),
+                met_other: false,
             },
         }
     }
@@ -1385,6 +1421,7 @@ impl Write {
                     id,
                     path,
                     change,
+                    met_other: met_other(tool, kept.as_deref(), result.as_ref().err()),
                     result,
                     kept,
                 }
@@ -1400,6 +1437,7 @@ impl Write {
                     id,
                     path,
                     orientation,
+                    met_other: met_other(tool, kept.as_deref(), result.as_ref().err()),
                     result,
                     kept,
                 }
@@ -1408,10 +1446,12 @@ impl Write {
                 let result = tool
                     .write_capture_time_safely(&path, &change, options, checks, journal)
                     .map_err(WriteError::from);
+                let kept = result.as_ref().ok().and_then(CaptureTimeReport::kept);
                 Event::CaptureTimeWritten {
                     id,
                     path,
                     change,
+                    met_other: met_other(tool, kept, result.as_ref().err()),
                     result,
                 }
             }
@@ -1425,10 +1465,32 @@ impl Write {
                     }
                 }
                 .map_err(WriteError::from);
-                Event::EditsWritten { id, path, result }
+                let kept = result.as_ref().ok().and_then(|edit| edit.report.kept());
+                Event::EditsWritten {
+                    id,
+                    path,
+                    met_other: met_other(tool, kept, result.as_ref().err()),
+                    result,
+                }
             }
         }
     }
+}
+
+/// Whether the write `tool` has just answered met another program's change of the sidecar; `kept`
+/// and `error` are its answer's.
+fn met_other(
+    tool: &mut dyn MetadataBackend,
+    kept: Option<&Path>,
+    error: Option<&WriteError>,
+) -> bool {
+    // Taken whatever the answer is, so that the next write's does not carry it.
+    let started_over = tool.take_started_over();
+    let refused = matches!(
+        error,
+        Some(WriteError::ChangedMeanwhile | WriteError::RemovedMeanwhile)
+    );
+    started_over || kept.is_some() || refused
 }
 
 /// The answer of a rating's or an orientation's write: whether it succeeded, and the file with
@@ -1565,22 +1627,17 @@ fn handle(
                     .map_err(|e| e.to_string()),
                 None => Err(unavailable()),
             };
-            match read {
-                Ok(values) => Event::RatingsRead {
-                    id,
-                    result: Ok(values.ratings),
-                    orientations: values.orientations,
-                    capture_times: values.capture_times,
-                    preserved_names: values.preserved_names,
-                },
-                Err(error) => Event::RatingsRead {
-                    id,
-                    result: Err(error),
-                    orientations: HashMap::new(),
-                    capture_times: HashMap::new(),
-                    preserved_names: HashMap::new(),
-                },
-            }
+            ratings_read(id, read)
+        }
+        Request::ReadAgain { id, path } => {
+            let read = match running {
+                Some(running) => running
+                    .tool
+                    .read_values_again(&path)
+                    .map_err(|e| e.to_string()),
+                None => Err(unavailable()),
+            };
+            ratings_read(id, read)
         }
         Request::Write { id, path, change } => handle_write(
             running,
@@ -1922,6 +1979,21 @@ fn read_chunks<T>(
     Some(())
 }
 
+/// The answer of a read of the ratings and what is read with them.
+fn ratings_read(id: RequestId, read: std::result::Result<FolderValues, String>) -> Event {
+    let (values, error) = match read {
+        Ok(values) => (values, None),
+        Err(error) => (FolderValues::default(), Some(error)),
+    };
+    Event::RatingsRead {
+        id,
+        result: error.map_or(Ok(values.ratings), Err),
+        orientations: values.orientations,
+        capture_times: values.capture_times,
+        preserved_names: values.preserved_names,
+    }
+}
+
 /// A write with the worker's own process: without a setup [`WriteError::NoJournal`], with a too
 /// old ExifTool [`WriteError::ExifToolTooOld`], without a process [`WriteError::Other`] with
 /// `unavailable`'s text, otherwise the safe write.
@@ -2192,8 +2264,8 @@ impl DeleteListing {
 mod tests {
     use super::*;
     use crate::edit::PositionEdit;
-    use crate::safe_write::NoImageCheck;
-    use crate::test_support::{FakeFactory, fake_args, fake_exiftool};
+    use crate::safe_write::{Meanwhile, NoImageCheck, OriginalState, SafeWriteError, Stage};
+    use crate::test_support::{FakeFactory, FakeWrite, fake_args, fake_exiftool};
     use crate::value::{Metadata, PositionSource};
     use crate::{ImagePosition, ImageTime, ImageZone, PositionOrigin};
     use std::io::Write as _;
@@ -2358,7 +2430,9 @@ mod tests {
                 path: event_path,
                 change: event_change,
                 result,
+                met_other,
             } => {
+                assert!(!met_other, "no other program is there");
                 assert_eq!(event_id, id);
                 assert_eq!(event_path, path);
                 assert_eq!(&event_change, change);
@@ -2438,7 +2512,9 @@ mod tests {
                 id: event_id,
                 path: event_path,
                 result,
+                met_other,
             } => {
+                assert!(!met_other, "no other program is there");
                 assert_eq!(event_id, id);
                 assert_eq!(event_path, path);
                 result
@@ -2462,7 +2538,9 @@ mod tests {
                 id: event_id,
                 path: event_path,
                 result,
+                met_other,
             } => {
+                assert!(!met_other, "no other program is there");
                 assert_eq!(event_id, id);
                 assert_eq!(event_path, path);
                 result
@@ -3596,6 +3674,223 @@ mod tests {
         }
     }
 
+    /// Sends the five writes of `path`, one of each kind, and gives their numbers.
+    fn send_every_write(worker: &mut MetadataWorker, path: &Path) -> [RequestId; 5] {
+        let path = || path.to_path_buf();
+        let time = shift("2026:07:15 12:00:00", 3600);
+        [
+            worker.write_rating(path(), RatingChange::of_stars(Some(3))),
+            worker.write_orientation(path(), 6),
+            worker.write_capture_time(path(), time),
+            worker.write_edits(path(), vec![set_text("photoshop:City", "Lund")]),
+            worker.apply_template(path(), headline_template("Lund")),
+        ]
+        .map(|sent| sent.expect("request should be accepted"))
+    }
+
+    /// The number of a write's answer, whether it met another program and whether it succeeded.
+    fn met(event: &Event) -> (RequestId, bool, bool) {
+        match event {
+            Event::RatingWritten {
+                id,
+                met_other,
+                result,
+                ..
+            }
+            | Event::OrientationWritten {
+                id,
+                met_other,
+                result,
+                ..
+            } => (*id, *met_other, result.is_ok()),
+            Event::CaptureTimeWritten {
+                id,
+                met_other,
+                result,
+                ..
+            } => (*id, *met_other, result.is_ok()),
+            Event::EditsWritten {
+                id,
+                met_other,
+                result,
+                ..
+            } => (*id, *met_other, result.is_ok()),
+            other => panic!("expected a write's answer, got {other:?}"),
+        }
+    }
+
+    /// Every kind of write says whether it met another program's change of the sidecar (ADR 0032
+    /// Q-E25, T710), whatever its answer is, and the next write's answer does not carry it.
+    #[test]
+    fn every_write_says_whether_it_met_another_program() {
+        let raw = PathBuf::from("TN0001.ARW");
+        let target = || crate::sidecar_path(&raw);
+        let error = |meanwhile| SafeWriteError {
+            file: target(),
+            stage: Stage::Replace,
+            original: OriginalState::Intact,
+            reason: "the reason".into(),
+            locked: false,
+            meanwhile,
+            left_over: false,
+        };
+        let written = Ok(WriteReport::Written { target: target() });
+        let kept = Ok(WriteReport::WrittenAndKept {
+            target: target(),
+            kept: "TN0001.pwbak-1.xmp".into(),
+        });
+        let cases = [
+            ("written", false, written.clone(), false),
+            ("unchanged", false, Ok(WriteReport::Unchanged), false),
+            ("failed", false, Err(error(None)), false),
+            ("kept", false, kept.clone(), true),
+            ("changed", false, Err(error(Some(Meanwhile::Changed))), true),
+            ("removed", false, Err(error(Some(Meanwhile::Removed))), true),
+            ("over, written", true, written.clone(), true),
+            ("over, unchanged", true, Ok(WriteReport::Unchanged), true),
+            ("over, failed", true, Err(error(None)), true),
+            ("over, kept", true, kept, true),
+            (
+                "over, changed",
+                true,
+                Err(error(Some(Meanwhile::Changed))),
+                true,
+            ),
+        ];
+        let journal = TempDir::new("met-other-journal");
+        for processes in [1, 2] {
+            for (name, started_over, result, expected) in cases.clone() {
+                let succeeds = result.is_ok();
+                // Each write of the round has the outcome, and each of the next round is ordinary.
+                let writes = [
+                    FakeWrite {
+                        started_over,
+                        result,
+                    },
+                    FakeWrite {
+                        started_over: false,
+                        result: written.clone(),
+                    },
+                ];
+                let writes = writes.into_iter().flat_map(|write| vec![write; 5]);
+                let factory = FakeFactory::new(Ok(crate::MIN_EXIFTOOL_VERSION)).with_writes(writes);
+                let mut setup = test_setup(journal.path());
+                setup.write_processes = processes;
+                let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), Some(setup))
+                    .expect("worker should start");
+                for (expected, succeeds) in [(expected, succeeds), (false, true)] {
+                    for id in send_every_write(&mut worker, &raw) {
+                        assert_eq!(
+                            met(&next_event(&worker)),
+                            (id, expected, succeeds),
+                            "{name}, {processes} processes"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The note of a new start is gone with the answer of the write itself, also when that one and
+    /// an ordinary one take turns.
+    #[test]
+    fn an_ordinary_write_between_two_new_starts_met_nobody() {
+        let raw = PathBuf::from("TN0001.ARW");
+        let writes = [true, false, true, false, true].map(|started_over| FakeWrite {
+            started_over,
+            result: Ok(WriteReport::Unchanged),
+        });
+        let journal = TempDir::new("met-other-turns-journal");
+        let factory = FakeFactory::new(Ok(crate::MIN_EXIFTOOL_VERSION)).with_writes(writes);
+        let mut worker =
+            MetadataWorker::start_with_backend(Arc::new(factory), Some(test_setup(journal.path())))
+                .expect("worker should start");
+        let ids = send_every_write(&mut worker, &raw);
+        let answers = ids.map(|_| met(&next_event(&worker)));
+        let expected = [true, false, true, false, true];
+        assert_eq!(
+            answers.map(|(id, met, _)| (id, met)),
+            std::array::from_fn(|index| (ids[index], expected[index]))
+        );
+    }
+
+    /// A write that never reached a backend met nobody.
+    #[test]
+    fn a_write_without_a_journal_or_a_backend_met_nobody() {
+        let raw = PathBuf::from("TN0001.ARW");
+        let journal = TempDir::new("met-nobody-journal");
+        let started = |setup| {
+            let factory =
+                FakeFactory::new(Ok(crate::MIN_EXIFTOOL_VERSION)).with_start_error("no start");
+            MetadataWorker::start_with_backend(Arc::new(factory), setup).unwrap()
+        };
+        for mut worker in [started(None), started(Some(test_setup(journal.path())))] {
+            for id in send_every_write(&mut worker, &raw) {
+                assert_eq!(met(&next_event(&worker)), (id, false, false));
+            }
+        }
+    }
+
+    /// The read of an image again has its own request, so that its failure is told from an image
+    /// without a rating; the answer is a read's.
+    #[test]
+    fn an_image_read_again_answers_with_its_values_or_the_failure() {
+        let raw = PathBuf::from("TN0001.ARW");
+        let rating = Rating {
+            stars: Some(4),
+            label: Some("Red".into()),
+        };
+        let values = FolderValues {
+            ratings: HashMap::from([(raw.clone(), rating)]),
+            orientations: HashMap::from([(raw.clone(), 6)]),
+            capture_times: HashMap::from([(raw.clone(), "2026:07:15 12:00:00".into())]),
+            preserved_names: HashMap::from([(raw.clone(), "TN0001.ARW".into())]),
+        };
+        for again in [Ok(values), Err("no values".to_string())] {
+            let factory =
+                FakeFactory::new(Ok(crate::MIN_EXIFTOOL_VERSION)).with_read_again(again.clone());
+            let log = factory.log();
+            let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None).unwrap();
+            let sent = worker
+                .read_rating_again(raw.clone())
+                .expect("request should be accepted");
+            let Event::RatingsRead {
+                id,
+                result,
+                orientations,
+                capture_times,
+                preserved_names,
+            } = next_event(&worker)
+            else {
+                panic!("expected a read's answer");
+            };
+            assert_eq!(id, sent);
+            let error = result.as_ref().err().cloned();
+            let read = FolderValues {
+                ratings: result.unwrap_or_default(),
+                orientations,
+                capture_times,
+                preserved_names,
+            };
+            assert_eq!(read, again.clone().unwrap_or_default());
+            assert_eq!(error, again.err().map(|text| format!("ExifTool: {text}")));
+            assert_eq!(
+                log.lock().unwrap().as_slice(),
+                ["read_values_again TN0001.ARW"]
+            );
+        }
+
+        // Without a backend it has failed too.
+        let factory =
+            FakeFactory::new(Ok(crate::MIN_EXIFTOOL_VERSION)).with_start_error("no start");
+        let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), None).unwrap();
+        worker.read_rating_again(raw).unwrap();
+        assert!(matches!(
+            next_event(&worker),
+            Event::RatingsRead { result: Err(_), .. }
+        ));
+    }
+
     /// A worker with a fake ExifTool that answers `-ver` with `answer`, and a journal in `journal`.
     fn start_with_version(answer: &str, journal: &Path) -> MetadataWorker {
         let (program, args) = fake_exiftool(&format!("version={answer}"));
@@ -4595,6 +4890,7 @@ mod tests {
                     },
                     false,
                 ),
+                (Request::ReadAgain { id, path: path() }, false),
                 (Request::ReadMetadata { id, path: path() }, false),
                 (Request::ReadFocusPoint { id, path: path() }, false),
                 (Request::ReadEditorCrop { id, path: path() }, false),
@@ -6455,7 +6751,9 @@ mod tests {
                         path,
                         change,
                         result,
+                        met_other,
                     } => {
+                        assert!(!met_other, "no other program is there");
                         assert_eq!(change, shift(T0, 3600));
                         results.insert(id, (path, result));
                     }

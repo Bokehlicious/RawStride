@@ -7,7 +7,7 @@
 //!
 //! [`FakeFactory`] supplies an in-process backend for tests of metadata callers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,14 +19,14 @@ use crate::iim::{CodedCharset, Fallback};
 use crate::journal::Journal;
 use crate::read::MetadataRead;
 use crate::reconcile::{FileKind, IimDigest, Reconciled};
-use crate::safe_write::{ImageCheck, WriteReport};
+use crate::safe_write::{ImageCheck, SafeWriteError, WriteReport};
 use crate::template_file::TemplateFile;
 use crate::value::{Metadata, PositionChange};
 use crate::write_plan::FileState;
 use crate::{
-    BackendFactory, CameraData, CaptureTimeChange, CaptureTimeReport, Error, ExifTool, FocusPoint,
-    FolderValues, ImagePosition, ImageTime, MetadataBackend, RatingChange, Result, TimeAndPosition,
-    ToolVersion,
+    BackendFactory, CameraData, CaptureTimeChange, CaptureTimeReport, DateCreatedChange, Error,
+    ExifTool, FocusPoint, FolderValues, ImagePosition, ImageTime, MetadataBackend, RatingChange,
+    Result, TimeAndPosition, ToolVersion,
 };
 
 const ENTRY: &str = "test_support::fake_exiftool_entry";
@@ -188,6 +188,16 @@ fn run(mode: &str) {
 type FakeImages = HashMap<PathBuf, std::result::Result<Metadata, String>>;
 type BeforeRead = Arc<dyn Fn(&[PathBuf]) + Send + Sync>;
 
+/// What a write of the fake does: whether it says that it started over, and its answer.
+#[derive(Clone, Debug)]
+pub(crate) struct FakeWrite {
+    pub(crate) started_over: bool,
+    pub(crate) result: std::result::Result<WriteReport, SafeWriteError>,
+}
+
+/// The values of a read of one image again, or its error.
+type FakeAgain = std::result::Result<FolderValues, String>;
+
 pub(crate) struct FakeFactory {
     version: std::result::Result<ToolVersion, String>,
     start_error: Option<String>,
@@ -199,6 +209,8 @@ pub(crate) struct FakeFactory {
     failed_batch: Option<PathBuf>,
     before_read: Option<BeforeRead>,
     kept: Option<PathBuf>,
+    writes: Arc<Mutex<VecDeque<FakeWrite>>>,
+    again: Option<FakeAgain>,
 }
 
 impl FakeFactory {
@@ -214,7 +226,21 @@ impl FakeFactory {
             failed_batch: None,
             before_read: None,
             kept: None,
+            writes: Arc::default(),
+            again: None,
         }
+    }
+
+    /// The next writes, of any kind and by any instance, do these things in turn.
+    pub(crate) fn with_writes(self, writes: impl IntoIterator<Item = FakeWrite>) -> Self {
+        self.writes.lock().unwrap().extend(writes);
+        self
+    }
+
+    /// What a read of one image again gives; without it, what a folder read gives.
+    pub(crate) fn with_read_again(mut self, again: FakeAgain) -> Self {
+        self.again = Some(again);
+        self
     }
 
     /// Every rating and orientation is written, and keeps another program's version as `kept`.
@@ -283,6 +309,9 @@ impl BackendFactory for FakeFactory {
             failed_batch: self.failed_batch.clone(),
             before_read: self.before_read.clone(),
             kept: self.kept.clone(),
+            writes: Arc::clone(&self.writes),
+            started_over: false,
+            again: self.again.clone(),
         }))
     }
 }
@@ -297,6 +326,9 @@ pub(crate) struct FakeBackend {
     failed_batch: Option<PathBuf>,
     before_read: Option<BeforeRead>,
     kept: Option<PathBuf>,
+    writes: Arc<Mutex<VecDeque<FakeWrite>>>,
+    started_over: bool,
+    again: Option<FakeAgain>,
 }
 
 impl FakeBackend {
@@ -314,11 +346,26 @@ impl FakeBackend {
         EditError::Read(Error::ExifTool(format!("fake backend: {method}")))
     }
 
+    /// The next of [`FakeFactory::with_writes`], done.
+    fn next_write(
+        &mut self,
+        method: &str,
+        image: &Path,
+    ) -> Option<std::result::Result<WriteReport, EditError>> {
+        let write = self.writes.lock().unwrap().pop_front()?;
+        self.record(method, Some(image));
+        self.started_over |= write.started_over;
+        Some(write.result.map_err(EditError::Write))
+    }
+
     fn written(
         &mut self,
         method: &str,
         image: &Path,
     ) -> std::result::Result<WriteReport, EditError> {
+        if let Some(result) = self.next_write(method, image) {
+            return result;
+        }
         let error = self.write_error(method, image);
         match self.kept.clone() {
             Some(kept) => Ok(WriteReport::WrittenAndKept {
@@ -342,6 +389,20 @@ impl MetadataBackend for FakeBackend {
     fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues> {
         self.record("read_folder_values", images.first().map(PathBuf::as_path));
         Ok(FolderValues::default())
+    }
+
+    fn read_values_again(&mut self, image: &Path) -> Result<FolderValues> {
+        match self.again.clone() {
+            Some(again) => {
+                self.record("read_values_again", Some(image));
+                again.map_err(Error::ExifTool)
+            }
+            None => self.read_folder_values(&[image.to_path_buf()]),
+        }
+    }
+
+    fn take_started_over(&mut self) -> bool {
+        std::mem::take(&mut self.started_over)
     }
 
     fn read_metadata(&mut self, image: &Path, _fallback: Fallback) -> Result<MetadataRead> {
@@ -475,7 +536,27 @@ impl MetadataBackend for FakeBackend {
         _checks: &dyn ImageCheck,
         _journal: &Journal,
     ) -> std::result::Result<CaptureTimeReport, EditError> {
-        Err(self.write_error("write_capture_time_safely", image))
+        let method = "write_capture_time_safely";
+        let Some(result) = self.next_write(method, image) else {
+            return Err(self.write_error(method, image));
+        };
+        let time = || "2026:07:15 12:00:00".to_string();
+        Ok(match result? {
+            WriteReport::Written { .. } => CaptureTimeReport::Written {
+                old: time(),
+                new: time(),
+                date_created: DateCreatedChange::NotPresent,
+                notices: Vec::new(),
+            },
+            WriteReport::WrittenAndKept { kept, .. } => CaptureTimeReport::WrittenAndKept {
+                old: time(),
+                new: time(),
+                date_created: DateCreatedChange::NotPresent,
+                notices: Vec::new(),
+                kept,
+            },
+            WriteReport::Unchanged => CaptureTimeReport::Unchanged,
+        })
     }
 
     fn write_edits_safely(
@@ -486,6 +567,9 @@ impl MetadataBackend for FakeBackend {
         _checks: &dyn ImageCheck,
         _journal: &Journal,
     ) -> std::result::Result<EditReport, EditError> {
+        if let Some(result) = self.next_write("write_edits_safely", image) {
+            return edit_report(result);
+        }
         self.record("write_edits_safely", Some(image));
         let mut stored = self.images.lock().unwrap();
         let Some(Ok(metadata)) = stored.get_mut(image) else {
@@ -517,8 +601,21 @@ impl MetadataBackend for FakeBackend {
         _checks: &dyn ImageCheck,
         _journal: &Journal,
     ) -> std::result::Result<EditReport, EditError> {
-        Err(self.write_error("apply_template_file_safely", image))
+        let method = "apply_template_file_safely";
+        match self.next_write(method, image) {
+            Some(result) => edit_report(result),
+            None => Err(self.write_error(method, image)),
+        }
     }
+}
+
+fn edit_report(
+    result: std::result::Result<WriteReport, EditError>,
+) -> std::result::Result<EditReport, EditError> {
+    result.map(|report| EditReport {
+        report,
+        notices: Vec::new(),
+    })
 }
 
 #[test]

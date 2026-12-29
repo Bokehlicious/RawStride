@@ -20,7 +20,7 @@ use rawstride_metadata::write_plan::WriteNotice;
 use rawstride_metadata::{
     CaptureTimeChange, CaptureTimeReport, DeleteError, MetadataWorker, Moved, PositionRead,
     PositionsCancel, PreparedDelete, Rating, RatingChange, RequestId, SubmitError,
-    TimeAndPositionRead, WorkerEvent, WriteError, supports_rating,
+    TimeAndPositionRead, WorkerEvent, WriteError, supports_rating, supports_sidecar,
 };
 
 use crate::camera_data::{CameraAnswer, CameraDataCache};
@@ -29,6 +29,10 @@ use crate::inspector::{INSPECTOR_POLL_INTERVAL, INSPECTOR_READ_DELAY};
 
 pub(crate) trait MetadataSubmit: RatingWriter + OrientationWriter {
     fn read_ratings(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError>;
+
+    /// The values of one image again after its write, answered as `read_ratings` is; an image
+    /// whose values cannot be read is a failed read and not one without a rating (T710).
+    fn read_rating_again(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
 
     /// All metadata of one image, for the metadata window (T98, T107).
     fn read_metadata(&mut self, image: PathBuf) -> Result<RequestId, SubmitError>;
@@ -116,6 +120,10 @@ impl MetadataSubmit for MetadataWorker {
 
     fn read_ratings(&mut self, images: Vec<PathBuf>) -> Result<RequestId, SubmitError> {
         MetadataWorker::read_ratings(self, images)
+    }
+
+    fn read_rating_again(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
+        MetadataWorker::read_rating_again(self, image)
     }
 
     fn read_metadata(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
@@ -756,8 +764,12 @@ pub(crate) struct MetadataCache {
     matched_run: Option<MatchedRun>,
     /// The last matched run, until it is taken; no other starts before that.
     matched_run_done: Option<MatchedRunDone>,
-    pending_capture_rereads: VecDeque<PathBuf>,
-    capture_rereads: HashMap<RequestId, PathBuf>,
+    /// The images to read again after a write: one that changed no capture time, met another
+    /// program or left the file in doubt (ADR 0020 C5, ADR 0032 Q-E25).
+    pending_capture_rereads: WaitingRereads,
+    capture_rereads: HashMap<RequestId, (PathBuf, RereadReason)>,
+    /// The program is closing: no image is read again (T710).
+    closing: bool,
     /// A line for each write that kept another program's version of a sidecar, until taken.
     kept_versions: Vec<String>,
     /// Which store's write failed last, so `failure_text` names the right kind (T237).
@@ -789,6 +801,66 @@ pub(crate) struct MetadataCache {
     /// The answers of the delete requests since `main.rs` last took them, in the order they came
     /// (ADR 0018 B3, T188).
     deletes: Vec<DeleteAnswer>,
+}
+
+/// Only a written time changed the file; the other answers of a capture-time write wrote nothing.
+fn capture_time_changed(result: &Result<CaptureTimeReport, WriteError>) -> bool {
+    matches!(
+        result,
+        Ok(CaptureTimeReport::Written { .. } | CaptureTimeReport::WrittenAndKept { .. })
+    )
+}
+
+/// Why an image is read again after a write.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RereadReason {
+    /// A capture-time write without a new time asked: a failed read clears the capture time.
+    clears_time: bool,
+    /// The write did not succeed, so the catalog's index has not been told of it.
+    after_failure: bool,
+}
+
+/// The images waiting to be read again, in order, each once.
+#[derive(Debug, Default)]
+struct WaitingRereads {
+    order: VecDeque<PathBuf>,
+    reasons: HashMap<PathBuf, RereadReason>,
+}
+
+impl WaitingRereads {
+    /// Queues `path` last. One that waits already keeps its place and gets the new reasons too.
+    fn push(&mut self, path: &Path, reason: RereadReason) {
+        if let Some(waiting) = self.reasons.get_mut(path) {
+            waiting.clears_time |= reason.clears_time;
+            waiting.after_failure |= reason.after_failure;
+            return;
+        }
+        self.reasons.insert(path.to_owned(), reason);
+        self.order.push_back(path.to_owned());
+    }
+
+    fn front(&self) -> Option<&PathBuf> {
+        self.order.front()
+    }
+
+    fn pop_front(&mut self) -> Option<(PathBuf, RereadReason)> {
+        let path = self.order.pop_front()?;
+        let reason = self.reasons.remove(&path).unwrap_or_default();
+        Some((path, reason))
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        self.reasons.contains_key(path)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.order.retain(|path| keep(path));
+        self.reasons.retain(|path, _| keep(path));
+    }
 }
 
 /// One answer of the metadata worker's delete requests (ADR 0018 B2, T186, T188), with the fields
@@ -841,12 +913,23 @@ pub(crate) enum WrittenValue {
     /// rating's or a turn's write of the same file. Also a position that a matched run wrote
     /// (L7), never one it left as it was.
     Position,
+    /// Not a write's answer: the values in the file, read again after a write (T710), in their
+    /// place among the writes' answers. The capture time is in the cache.
+    ReadAgain {
+        rating: Rating,
+        /// The turn in the sidecar, `None` inside when it has none; `None` for a file that keeps
+        /// its turn in itself, which the read does not give.
+        turn: Option<Option<u16>>,
+        /// The write before it did not succeed, so the catalog's index is to be told now.
+        after_failure: bool,
+    },
 }
 
 /// One answer of RawStride's metadata write: its file, whether it succeeded (U7c-Q7, T145),
 /// and the value of a successful rating, label or turn write (T539).
 /// A capture-time write succeeded only when it wrote the time (`CaptureTimeReport::Written`); its
 /// other answers wrote nothing and count as not succeeded.
+/// `WrittenValue::ReadAgain` is a read after a write, not a write, and always has succeeded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WriteAnswer {
     pub path: PathBuf,
@@ -1437,6 +1520,12 @@ impl MetadataCache {
         !self.pending_capture_rereads.is_empty() || !self.capture_rereads.is_empty()
     }
 
+    /// Drops the rereads that wait and sends no more (T710), as the program closes.
+    fn stop_rereads(&mut self) {
+        self.closing = true;
+        self.pending_capture_rereads = WaitingRereads::default();
+    }
+
     fn complete_capture_reread(&mut self, path: PathBuf, time: Option<String>) {
         if let Some(time) = time {
             self.capture_times.insert(path.clone(), time);
@@ -1447,17 +1536,94 @@ impl MetadataCache {
     }
 
     fn send_capture_rereads(&mut self, worker: &mut impl MetadataSubmit) {
-        while let Some(path) = self.pending_capture_rereads.pop_front() {
-            match worker.read_ratings(vec![path.clone()]) {
-                Ok(id) => {
-                    self.capture_rereads.insert(id, path);
-                }
-                Err(SubmitError::QueueFull) => {
-                    self.pending_capture_rereads.push_front(path);
-                    break;
-                }
-                Err(_) => self.complete_capture_reread(path, None),
+        while let Some(path) = self.pending_capture_rereads.front().cloned() {
+            let sent = worker.read_rating_again(path);
+            if matches!(sent, Err(SubmitError::QueueFull)) {
+                break;
             }
+            let Some((path, reason)) = self.pending_capture_rereads.pop_front() else {
+                break;
+            };
+            match sent {
+                Ok(id) => {
+                    self.capture_rereads.insert(id, (path, reason));
+                }
+                Err(_) => self.fail_reread(path, reason),
+            }
+        }
+    }
+
+    /// Queues a read of `path` after its write (ADR 0032 Q-E25). One already sent may not have
+    /// seen the write, so only one that waits serves this write too.
+    fn read_again(&mut self, path: &Path, reason: RereadReason) {
+        if !self.closing {
+            self.pending_capture_rereads.push(path, reason);
+        }
+    }
+
+    /// Reads `path` again after a write that met another program's change of the sidecar, or that
+    /// left the file in doubt: the values shown may not be the file's. `succeeded` is the
+    /// `WriteAnswer`'s.
+    fn read_again_after<T>(
+        &mut self,
+        path: &Path,
+        met_other: bool,
+        result: &Result<T, WriteError>,
+        succeeded: bool,
+    ) {
+        let in_doubt = result
+            .as_ref()
+            .is_err_and(|error| FileAfterFailure::from(error) != FileAfterFailure::Unchanged);
+        if met_other || in_doubt {
+            self.read_again(
+                path,
+                RereadReason {
+                    clears_time: false,
+                    after_failure: !succeeded,
+                },
+            );
+        }
+    }
+
+    /// A read after a write failed: the values stay as they are, but the capture time is not known
+    /// when a capture-time write asked.
+    fn fail_reread(&mut self, path: PathBuf, reason: RereadReason) {
+        if reason.clears_time {
+            self.complete_capture_reread(path, None);
+        }
+    }
+
+    /// The values of `path` read after its write, with the changes the read has not seen on top.
+    fn reread_answered(
+        &mut self,
+        id: RequestId,
+        path: PathBuf,
+        reason: RereadReason,
+        mut ratings: HashMap<PathBuf, Rating>,
+        orientations: &HashMap<PathBuf, u16>,
+        time: Option<String>,
+    ) {
+        let file = std::slice::from_ref(&path);
+        if self.ratings.contains(&path) {
+            self.ratings.read(id, &ratings, file);
+        }
+        // A JPEG's, a TIFF's or a DNG's turn is not among the read values.
+        let sidecar = supports_sidecar(&path);
+        if sidecar && self.orientations.contains(&path) {
+            self.orientations.read(id, orientations, file);
+        }
+        self.written.push(WriteAnswer {
+            path: path.clone(),
+            succeeded: true,
+            value: Some(WrittenValue::ReadAgain {
+                rating: ratings.remove(&path).unwrap_or_default(),
+                turn: sidecar.then(|| orientations.get(&path).copied()),
+                after_failure: reason.after_failure,
+            }),
+        });
+        // An unchanged time is nothing new to the sort and the filter.
+        if reason.clears_time || self.capture_times.get(&path) != time.as_ref() {
+            self.complete_capture_reread(path, time);
         }
     }
 
@@ -1613,9 +1779,14 @@ impl MetadataCache {
                     self.stop_capture_batch(&message);
                     self.fail_matched_run(&message);
                     let rereads = std::mem::take(&mut self.capture_rereads);
-                    let waiting = std::mem::take(&mut self.pending_capture_rereads);
-                    for path in rereads.into_values().chain(waiting) {
-                        self.complete_capture_reread(path, None);
+                    let mut waiting = std::mem::take(&mut self.pending_capture_rereads);
+                    let mut rereads: Vec<_> = rereads.into_iter().collect();
+                    rereads.sort_unstable_by_key(|(id, _)| *id);
+                    for (_, (path, reason)) in rereads {
+                        self.fail_reread(path, reason);
+                    }
+                    while let Some((path, reason)) = waiting.pop_front() {
+                        self.fail_reread(path, reason);
                     }
                     let reload = self.editor.reading.take().map(|(_, path)| path);
                     if let Some(path) = reload.or_else(|| self.editor.reload.take()) {
@@ -2459,11 +2630,7 @@ impl MetadataCache {
         else {
             return;
         };
-        // Only a written time changed the file; the other answers wrote nothing.
-        let succeeded = matches!(
-            result,
-            Ok(CaptureTimeReport::Written { .. } | CaptureTimeReport::WrittenAndKept { .. })
-        );
+        let succeeded = capture_time_changed(&result);
         let outcome = match result {
             Ok(CaptureTimeReport::Changed { found }) => {
                 let shifted =
@@ -2504,7 +2671,13 @@ impl MetadataCache {
                 self.capture_times.insert(path.clone(), time.clone());
                 self.push_capture_read(&path);
             } else {
-                self.pending_capture_rereads.push_back(path.clone());
+                self.read_again(
+                    &path,
+                    RereadReason {
+                        clears_time: true,
+                        after_failure: !succeeded,
+                    },
+                );
             }
             self.capture_answers.push(CaptureAnswer { path, new });
         }
@@ -2669,8 +2842,8 @@ impl MetadataCache {
     #[cfg(windows)]
     pub(crate) fn forget_folder_reads(&mut self, old: &Path) {
         let keep = |path: &Path| !rawstride::at_or_under(path, old);
-        self.capture_rereads.retain(|_, path| keep(path));
-        self.pending_capture_rereads.retain(|path| keep(path));
+        self.capture_rereads.retain(|_, (path, _)| keep(path));
+        self.pending_capture_rereads.retain(keep);
         for paths in self
             .export_reads
             .values_mut()
@@ -2784,7 +2957,7 @@ impl MetadataCache {
             paths.retain(|path| !deleted(path));
             !paths.is_empty()
         });
-        self.capture_rereads.retain(|_, path| !deleted(path));
+        self.capture_rereads.retain(|_, (path, _)| !deleted(path));
         self.pending_capture_rereads.retain(|path| !deleted(path));
         if let Some(pending) = self.pending_read.as_mut() {
             pending.retain(|path| !deleted(path));
@@ -2796,11 +2969,13 @@ impl MetadataCache {
     }
 
     /// Whether a rating, rotation, capture-time or matched-position write for `path` (absolute) is
-    /// queued or unanswered, or a turn waits for its embedded value. Moves and deletes wait for it.
+    /// queued or unanswered, a turn waits for its embedded value, or a read of it after a write
+    /// waits to be sent. Moves and deletes wait for it.
     pub(crate) fn is_pending(&self, path: &Path) -> bool {
         self.ratings.is_pending(path)
             || self.orientations.is_pending(path)
             || self.orientations.is_waiting(path)
+            || self.pending_capture_rereads.contains(path)
             || self
                 .capture_batch
                 .as_ref()
@@ -2989,8 +3164,13 @@ impl MetadataCache {
                 }
             }
             WorkerEvent::RatingWritten {
-                id, path, result, ..
+                id,
+                path,
+                result,
+                met_other,
+                ..
             } => {
+                self.read_again_after(&path, met_other, &result, result.is_ok());
                 self.window_written(&path);
                 self.inspector_written(&path);
                 self.camera_data.written(&path);
@@ -3013,8 +3193,13 @@ impl MetadataCache {
             }
             // A turn's write (T237), as a rating write.
             WorkerEvent::OrientationWritten {
-                id, path, result, ..
+                id,
+                path,
+                result,
+                met_other,
+                ..
             } => {
+                self.read_again_after(&path, met_other, &result, result.is_ok());
                 self.window_written(&path);
                 self.inspector_written(&path);
                 self.camera_data.written(&path);
@@ -3040,18 +3225,27 @@ impl MetadataCache {
                 path,
                 change,
                 result,
+                met_other,
             } => {
+                let succeeded = capture_time_changed(&result);
+                self.read_again_after(&path, met_other, &result, succeeded);
                 self.capture_written(id, path, &change, result);
             }
             WorkerEvent::RatingsRead {
                 id,
                 result,
+                orientations,
                 mut capture_times,
                 ..
             } if self.capture_rereads.contains_key(&id) => {
-                if let Some(path) = self.capture_rereads.remove(&id) {
-                    let time = result.ok().and_then(|_| capture_times.remove(&path));
-                    self.complete_capture_reread(path, time);
+                if let Some((path, reason)) = self.capture_rereads.remove(&id) {
+                    match result {
+                        Ok(ratings) => {
+                            let time = capture_times.remove(&path);
+                            self.reread_answered(id, path, reason, ratings, &orientations, time);
+                        }
+                        Err(_) => self.fail_reread(path, reason),
+                    }
                 }
             }
             WorkerEvent::RatingsRead {
@@ -3166,7 +3360,13 @@ impl MetadataCache {
             WorkerEvent::CameraDataRead { id, result, .. } => self.camera_data.answered(id, result),
             // The editor's write (T105): the window reads the image again after it, and after one
             // that succeeded the editor's form is filled from a new read.
-            WorkerEvent::EditsWritten { id, path, result } => {
+            WorkerEvent::EditsWritten {
+                id,
+                path,
+                result,
+                met_other,
+            } => {
+                self.read_again_after(&path, met_other, &result, result.is_ok());
                 self.window_written(&path);
                 self.inspector_written(&path);
                 self.camera_data.written(&path);
@@ -3352,7 +3552,8 @@ impl UnsavedRatings {
 /// tested without real time. The turns that wait for their embedded value are not waited for
 /// (the reader's answers come through `main.rs`) but are listed as pending. The read of the Match
 /// GPX Track window is stopped first, since the writes can lie behind it in the worker's queue.
-/// So is a matched run (ADR 0028 L7-Q12): only its writes already sent are waited for.
+/// So is a matched run (ADR 0028 L7-Q12): only its writes already sent are waited for. No image is
+/// read again after its write (T710): the time is the writes'.
 pub(crate) fn finish_pending_writes(
     cache: &mut MetadataCache,
     worker: &mut impl MetadataSubmit,
@@ -3361,6 +3562,7 @@ pub(crate) fn finish_pending_writes(
 ) -> UnsavedRatings {
     cache.stop_times_read();
     cache.stop_matched_run();
+    cache.stop_rereads();
     let mut unsaved = UnsavedRatings::default();
     let waiting = |cache: &MetadataCache| {
         cache.pending_writes() > 0 || cache.editor_saving() || cache.batch_running()
@@ -4271,6 +4473,7 @@ pub(crate) mod tests {
                 change: RatingChange::of_both(Rating::default()),
                 result: Ok(()),
                 kept: None,
+                met_other: false,
             },
             WorkerEvent::OrientationWritten {
                 id: 2,
@@ -4278,6 +4481,7 @@ pub(crate) mod tests {
                 orientation: 8,
                 result: Ok(()),
                 kept: None,
+                met_other: false,
             },
             edits_written(3, image, Err(WriteError::Locked)),
         ]
@@ -4444,6 +4648,7 @@ pub(crate) mod tests {
                     change,
                     result: result.map_err(WriteError::Other),
                     kept: self.write_kept.clone(),
+                    met_other: self.write_kept.is_some(),
                 });
             }
             Ok(id)
@@ -4471,6 +4676,7 @@ pub(crate) mod tests {
                     orientation,
                     result: result.map_err(WriteError::Other),
                     kept: self.write_kept.clone(),
+                    met_other: self.write_kept.is_some(),
                 });
             }
             Ok(id)
@@ -4494,6 +4700,11 @@ pub(crate) mod tests {
             self.read_responses
                 .pop_front()
                 .unwrap_or(Err(SubmitError::QueueFull))
+        }
+
+        /// Counts among the `read_ratings` calls.
+        fn read_rating_again(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
+            self.read_ratings(vec![image])
         }
 
         fn read_metadata(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
@@ -5147,6 +5358,7 @@ pub(crate) mod tests {
                 orientation: 8,
                 result: Ok(()),
                 kept: None,
+                met_other: false,
             },
             &mut failures,
         );
@@ -5254,6 +5466,7 @@ pub(crate) mod tests {
                 orientation: 3,
                 result: Ok(()),
                 kept: None,
+                met_other: false,
             },
             &mut failures,
         );
@@ -5644,6 +5857,7 @@ pub(crate) mod tests {
             change: RatingChange::of_stars(Some(2)),
             result: Err(WriteError::Locked),
             kept: None,
+            met_other: false,
         });
 
         let failures = cache.poll(&mut worker);
@@ -5686,6 +5900,7 @@ pub(crate) mod tests {
             change: RatingChange::of_stars(Some(2)),
             result: Err(WriteError::ReadOnly),
             kept: None,
+            met_other: false,
         });
 
         let failures = cache.poll(&mut worker);
@@ -6346,6 +6561,9 @@ pub(crate) mod tests {
         WorkerEvent::EditsWritten {
             id,
             path: path.to_path_buf(),
+            met_other: result
+                .as_ref()
+                .is_ok_and(|edit| edit.report.kept().is_some()),
             result,
         }
     }
@@ -7786,6 +8004,7 @@ pub(crate) mod tests {
             change: RatingChange::of_stars(Some(2)),
             result: Ok(()),
             kept: None,
+            met_other: false,
         });
         worker
             .events
@@ -8265,6 +8484,7 @@ pub(crate) mod tests {
                 change: change.clone(),
                 result: Ok(()),
                 kept: None,
+                met_other: false,
             });
             assert!(cache.poll(&mut worker).is_empty());
             assert_eq!(
@@ -9137,6 +9357,7 @@ pub(crate) mod tests {
             id,
             path,
             change,
+            met_other: result.as_ref().is_ok_and(|report| report.kept().is_some()),
             result,
         });
     }
@@ -9535,7 +9756,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_capture_reread_updates_only_the_xmp_time_and_a_stopped_read_clears_it() {
+    fn a_capture_reread_gives_every_value_and_a_stopped_read_clears_the_time() {
         let (a, b, _) = batch_images();
         let mut worker = FakeSubmit::new([Ok(7)]);
         let mut cache = loaded_cache(&[a.clone(), b.clone()], &mut worker);
@@ -9669,13 +9890,15 @@ pub(crate) mod tests {
             ],
             &mut worker,
         ));
-        cache.pending_capture_rereads.push_back(other_case.clone());
-        cache.pending_capture_rereads.push_back(file.clone());
+        for path in [&other_case, &file] {
+            cache.read_again(path, RereadReason::default());
+        }
         cache.forget_deleted(std::slice::from_ref(&file));
-        assert!(cache.pending_capture_rereads.iter().eq([&other_case]));
-        assert!(!cache.is_pending(&other_case));
+        assert!(cache.pending_capture_rereads.order.iter().eq([&other_case]));
+        assert!(cache.is_pending(&other_case), "its reread waits (T710)");
         assert!(cache.is_pending(&file));
-        cache.pending_capture_rereads.clear();
+        cache.forget_deleted(std::slice::from_ref(&other_case));
+        assert!(!cache.is_pending(&other_case));
         queue_capture_answer(&mut worker, 0, Ok(CaptureTimeReport::Unchanged));
         assert!(cache.poll(&mut worker).is_empty());
         assert!(
@@ -10927,8 +11150,10 @@ pub(crate) mod tests {
     fn sent_capture_rereads_count_against_a_matched_runs_limit() {
         let mut worker = FakeSubmit::new([Ok(7), Ok(8)]);
         let mut cache = MetadataCache::default();
-        let reread = image_path("rawstride-matched-reread.jpg");
-        cache.pending_capture_rereads = [reread.clone(), reread.clone(), reread.clone()].into();
+        for number in 0..3 {
+            let reread = image_path(&format!("rawstride-matched-reread-{number}.jpg"));
+            cache.read_again(&reread, RereadReason::default());
+        }
         assert!(cache.poll(&mut worker).is_empty());
         assert_eq!(cache.capture_rereads.len(), 2, "the third was refused");
         assert!(cache.start_matched_run(matched_images(12), &mut worker));
@@ -11745,5 +11970,737 @@ pub(crate) mod tests {
         });
         assert!(unsaved.is_empty());
         assert_eq!(unsaved.lines(), [""; 0]);
+    }
+
+    /// The values of an image are read again after a write that met another program, or that left
+    /// the file in doubt (ADR 0032 Q-E25, Q-E38, Q-E39, T710).
+    mod read_again {
+        use super::*;
+        use rawstride_metadata::safe_write::Stage;
+
+        const FIRST_READ: RequestId = 7;
+        const REREAD: RequestId = 110;
+        const THEIR_TIME: &str = "2026:11:29 12:30:00";
+
+        fn rating(stars: i8, label: &str) -> Rating {
+            Rating {
+                stars: Some(stars),
+                label: Some(label.into()),
+            }
+        }
+
+        /// The answer of the read `id` of one image: stars, label, turn and capture time.
+        fn values(id: RequestId, path: &Path, stars: i8, turn: u16, time: &str) -> WorkerEvent {
+            WorkerEvent::RatingsRead {
+                id,
+                result: Ok(HashMap::from([(path.to_owned(), rating(stars, "Red"))])),
+                orientations: HashMap::from([(path.to_owned(), turn)]),
+                capture_times: HashMap::from([(path.to_owned(), time.to_owned())]),
+                preserved_names: HashMap::new(),
+            }
+        }
+
+        fn their_values(id: RequestId, path: &Path) -> WorkerEvent {
+            values(id, path, 2, 8, THEIR_TIME)
+        }
+
+        /// The answer of a read of an image whose sidecar is gone.
+        fn no_values(id: RequestId) -> WorkerEvent {
+            WorkerEvent::RatingsRead {
+                id,
+                result: Ok(HashMap::new()),
+                orientations: HashMap::new(),
+                capture_times: HashMap::new(),
+                preserved_names: HashMap::new(),
+            }
+        }
+
+        fn failed_read(id: RequestId) -> WorkerEvent {
+            WorkerEvent::RatingsRead {
+                id,
+                result: Err("no values were read".into()),
+                orientations: HashMap::new(),
+                capture_times: HashMap::new(),
+                preserved_names: HashMap::new(),
+            }
+        }
+
+        fn stars_written(
+            id: RequestId,
+            path: &Path,
+            result: Result<(), WriteError>,
+            met_other: bool,
+        ) -> WorkerEvent {
+            WorkerEvent::RatingWritten {
+                id,
+                path: path.to_owned(),
+                change: RatingChange::of_stars(Some(5)),
+                result,
+                kept: None,
+                met_other,
+            }
+        }
+
+        fn in_doubt(original: OriginalState) -> WriteError {
+            WriteError::NotSafe {
+                stage: Stage::Replace,
+                original,
+                reason: "the reason".into(),
+            }
+        }
+
+        /// `files` read with four stars, Blue, the turn 6 and `CAPTURE_TIME`.
+        fn loaded(files: &[PathBuf]) -> (MetadataCache, FakeSubmit) {
+            let mut worker = FakeSubmit::new([Ok(FIRST_READ)]);
+            let mut cache = loaded_cache(files, &mut worker);
+            let of = |path: &PathBuf| path.clone();
+            worker.events.push_back(WorkerEvent::RatingsRead {
+                id: FIRST_READ,
+                result: Ok(files
+                    .iter()
+                    .map(|path| (of(path), rating(4, "Blue")))
+                    .collect()),
+                orientations: files.iter().map(|path| (of(path), 6)).collect(),
+                capture_times: files
+                    .iter()
+                    .map(|path| (of(path), CAPTURE_TIME.into()))
+                    .collect(),
+                preserved_names: HashMap::new(),
+            });
+            assert!(cache.poll(&mut worker).is_empty());
+            cache.take_capture_reads();
+            cache.take_orientation_changes();
+            worker.read_attempts.clear();
+            (cache, worker)
+        }
+
+        type Shown = (Option<Rating>, Option<u16>, Option<String>);
+
+        fn shown(cache: &MetadataCache, path: &Path) -> Shown {
+            (
+                cache.shown_rating(path).cloned(),
+                cache.orientation(path),
+                cache.xmp_capture_time(path).map(str::to_owned),
+            )
+        }
+
+        fn first_values() -> Shown {
+            (Some(rating(4, "Blue")), Some(6), Some(CAPTURE_TIME.into()))
+        }
+
+        fn new_values() -> Shown {
+            (Some(rating(2, "Red")), Some(8), Some(THEIR_TIME.into()))
+        }
+
+        fn read_again(
+            rating: Rating,
+            turn: Option<Option<u16>>,
+            after_failure: bool,
+        ) -> WrittenValue {
+            WrittenValue::ReadAgain {
+                rating,
+                turn,
+                after_failure,
+            }
+        }
+
+        /// Points 1 to 3: for every kind of write and every answer, one read or none, sent after
+        /// the answer; then the values in the file are shown and told.
+        #[test]
+        fn a_write_that_met_another_program_or_left_doubt_is_followed_by_one_read() {
+            let raw = image_path("rawstride-again-each.ARW");
+            let backup = || OriginalState::AtBackup("backup.xmp".into());
+            // The error, whether the write met another program, and whether the image is read.
+            let cases = [
+                (None, false, false),
+                (None, true, true),
+                (Some(WriteError::Locked), false, false),
+                (Some(WriteError::Locked), true, true),
+                (Some(WriteError::ChangedMeanwhile), true, true),
+                (Some(WriteError::RemovedMeanwhile), true, true),
+                (Some(in_doubt(OriginalState::Intact)), false, false),
+                (Some(in_doubt(OriginalState::Replaced)), false, true),
+                (Some(in_doubt(backup())), false, true),
+                (Some(WriteError::Lost("lost".into())), false, true),
+            ];
+            for kind in ["rating", "turn", "edits", "time"] {
+                for (error, met_other, read) in cases.clone() {
+                    let what = format!("{kind}, {error:?}, {met_other}");
+                    let fails = error.is_some();
+                    let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+                    let id = 100;
+                    let path = raw.clone();
+                    let result = error.map_or(Ok(()), Err);
+                    let event = match kind {
+                        "rating" => stars_written(id, &path, result, met_other),
+                        "turn" => WorkerEvent::OrientationWritten {
+                            id,
+                            path,
+                            orientation: 3,
+                            result,
+                            kept: None,
+                            met_other,
+                        },
+                        "edits" => WorkerEvent::EditsWritten {
+                            id,
+                            path,
+                            result: result.map(|()| report(Vec::new())),
+                            met_other,
+                        },
+                        _ => {
+                            let rows = vec![(path.clone(), capture_change())];
+                            assert!(cache.start_capture_batch(rows, &mut worker));
+                            WorkerEvent::CaptureTimeWritten {
+                                id: worker.capture_writes[0].0,
+                                path,
+                                change: capture_change(),
+                                result: result.map(|()| CaptureTimeReport::Unchanged),
+                                met_other,
+                            }
+                        }
+                    };
+                    // A failed capture-time write is followed by a read already (ADR 0020 C5).
+                    let read = read || (kind == "time" && fails);
+                    worker.events.push_back(event);
+                    worker.read_responses.push_back(Ok(REREAD));
+                    cache.poll(&mut worker);
+                    assert_eq!(shown(&cache, &raw), first_values(), "{what}");
+                    assert_eq!(cache.take_written().len(), 1, "{what}");
+                    let expected = if read {
+                        vec![vec![raw.clone()]]
+                    } else {
+                        vec![]
+                    };
+                    assert_eq!(worker.read_attempts, expected, "{what}");
+                    assert_eq!(cache.capture_rereads_pending(), read, "{what}");
+                    if !read {
+                        continue;
+                    }
+
+                    worker.events.push_back(their_values(REREAD, &raw));
+                    assert!(cache.poll(&mut worker).is_empty());
+                    assert_eq!(shown(&cache, &raw), new_values(), "{what}");
+                    assert_eq!(
+                        cache.take_written(),
+                        [WriteAnswer {
+                            path: raw.clone(),
+                            succeeded: true,
+                            // "Unchanged" of a capture time has not written it.
+                            value: Some(read_again(
+                                rating(2, "Red"),
+                                Some(Some(8)),
+                                fails || kind == "time"
+                            )),
+                        }],
+                        "{what}"
+                    );
+                    assert_eq!(
+                        cache.take_orientation_changes(),
+                        [(raw.clone(), Some(8))],
+                        "{what}"
+                    );
+                    assert_eq!(
+                        cache.take_capture_reads(),
+                        [(raw.clone(), Some(THEIR_TIME.into()))],
+                        "{what}"
+                    );
+                    // Nothing goes on: the read is the last thing.
+                    cache.poll(&mut worker);
+                    assert_eq!(worker.read_attempts.len(), 1, "{what}");
+                    assert!(!cache.capture_rereads_pending(), "{what}");
+                }
+            }
+        }
+
+        /// A key pressed before the read's answer stays on top, whenever it was pressed: before the
+        /// write's answer, while the read waits, and after it was sent; also one the queue has not
+        /// taken. The other half and the turn are the file's.
+        #[test]
+        fn a_key_pressed_before_the_answer_of_the_read_stays_on_top() {
+            for moment in ["before the answer", "read waits", "read sent", "not sent"] {
+                let raw = image_path("rawstride-again-key.ARW");
+                let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+                let turn_file = std::slice::from_ref(&raw);
+                let press = |cache: &mut MetadataCache| {
+                    cache.set_rating(&raw, RatingKey::Stars(5)).unwrap();
+                    assert_eq!(cache.turn(turn_file, true), Ok(Vec::new()));
+                };
+                // The write that meets the other program: the label.
+                cache.set_rating(&raw, RatingKey::Label("Green")).unwrap();
+                cache.poll(&mut worker);
+                assert_eq!(worker.write_attempts.len(), 1);
+                worker.next_write_id = REREAD + 1;
+                let answer = |met_other| WorkerEvent::RatingWritten {
+                    id: 100,
+                    path: raw.clone(),
+                    change: RatingChange::default(),
+                    result: Err(WriteError::ChangedMeanwhile),
+                    kept: None,
+                    met_other,
+                };
+                let sent_in_time = moment != "not sent";
+                if moment == "before the answer" {
+                    press(&mut cache);
+                }
+                worker.events.push_back(answer(true));
+                if moment != "read waits" {
+                    worker.read_responses.push_back(Ok(REREAD));
+                }
+                cache.poll(&mut worker);
+                if moment != "before the answer" {
+                    if !sent_in_time {
+                        worker.shared_capacity = Some(0);
+                    }
+                    press(&mut cache);
+                    if moment == "read waits" {
+                        assert!(cache.is_pending(&raw));
+                        worker.read_responses.push_back(Ok(REREAD));
+                    }
+                    cache.poll(&mut worker);
+                }
+                let sent = if sent_in_time { 2 } else { 1 };
+                assert_eq!(worker.write_attempts.len(), sent, "{moment}");
+
+                worker.events.push_back(their_values(REREAD, &raw));
+                assert!(cache.poll(&mut worker).is_empty(), "{moment}");
+                assert_eq!(
+                    cache.shown_rating(&raw),
+                    Some(&rating(5, "Red")),
+                    "{moment}"
+                );
+                assert_eq!(cache.confirmed_rating(&raw), Some(&rating(2, "Red")));
+                assert_eq!(cache.orientation(&raw), Some(3), "{moment}: 6 turned once");
+                assert_eq!(cache.pending_writes(), 2, "{moment}: neither is lost");
+
+                worker.shared_capacity = None;
+                cache.poll(&mut worker);
+                assert_eq!(worker.orientation_writes, [(raw.clone(), 3)], "{moment}");
+                worker
+                    .events
+                    .push_back(stars_written(REREAD + 1, &raw, Ok(()), false));
+                assert!(cache.poll(&mut worker).is_empty());
+                assert_eq!(cache.confirmed_rating(&raw), Some(&rating(5, "Red")));
+                assert_eq!(
+                    cache.shown_rating(&raw),
+                    Some(&rating(5, "Red")),
+                    "{moment}"
+                );
+            }
+        }
+
+        /// The turn's own store: a turn made while the read is under way is not turned back.
+        #[test]
+        fn a_turn_made_before_the_answer_of_the_read_stays_on_top() {
+            let raw = image_path("rawstride-again-turn.ARW");
+            let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+            worker.next_write_id = REREAD + 1;
+            worker
+                .events
+                .push_back(stars_written(100, &raw, Ok(()), true));
+            worker.read_responses.push_back(Ok(REREAD));
+            cache.poll(&mut worker);
+            assert_eq!(cache.turn(std::slice::from_ref(&raw), true), Ok(Vec::new()));
+            cache.poll(&mut worker);
+            cache.take_orientation_changes();
+            worker
+                .events
+                .push_back(values(REREAD, &raw, 2, 1, THEIR_TIME));
+            cache.poll(&mut worker);
+            assert_eq!(cache.orientation(&raw), Some(3), "6 turned to the right");
+            assert!(cache.take_orientation_changes().is_empty());
+        }
+
+        /// The read and the answer of a key sent after it, in one poll: told in the order they
+        /// came, so that what follows them does not cover the key.
+        #[test]
+        fn the_read_and_a_later_keys_answer_in_one_poll_are_told_in_their_order() {
+            let raw = image_path("rawstride-again-order.ARW");
+            let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+            worker.next_write_id = REREAD + 1;
+            worker
+                .events
+                .push_back(stars_written(100, &raw, Ok(()), true));
+            worker.read_responses.push_back(Ok(REREAD));
+            cache.poll(&mut worker);
+            cache.set_rating(&raw, RatingKey::Stars(5)).unwrap();
+            cache.poll(&mut worker);
+            cache.take_written();
+
+            // The answer of another write before the read, which is not the cache's.
+            worker
+                .events
+                .push_back(stars_written(REREAD - 1, &raw, Ok(()), false));
+            worker.events.push_back(their_values(REREAD, &raw));
+            worker
+                .events
+                .push_back(stars_written(REREAD + 1, &raw, Ok(()), false));
+            assert!(cache.poll(&mut worker).is_empty());
+            assert_eq!(cache.shown_rating(&raw), Some(&rating(5, "Red")));
+            let values: Vec<_> = cache
+                .take_written()
+                .into_iter()
+                .map(|answer| answer.value)
+                .collect();
+            let key = WrittenValue::Rating(RatingChange::of_stars(Some(5)));
+            assert_eq!(
+                values,
+                [
+                    None,
+                    Some(read_again(rating(2, "Red"), Some(Some(8)), false)),
+                    Some(key)
+                ]
+            );
+        }
+
+        /// Two collisions after each other: a read that waits serves both, one that is sent does
+        /// not have the second in it, so another follows.
+        #[test]
+        fn a_second_collision_is_followed_by_a_read_that_has_seen_it() {
+            let raw = image_path("rawstride-again-twice.ARW");
+            let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+            // The queue is full: both writes are answered before the read is sent.
+            for (id, result) in [(100, Ok(())), (101, Err(WriteError::ChangedMeanwhile))] {
+                worker
+                    .events
+                    .push_back(stars_written(id, &raw, result, true));
+                cache.poll(&mut worker);
+                assert!(cache.is_pending(&raw));
+            }
+            worker.read_attempts.clear();
+            worker.read_responses.push_back(Ok(REREAD));
+            cache.poll(&mut worker);
+            assert_eq!(worker.read_attempts, [vec![raw.clone()]]);
+            assert!(!cache.is_pending(&raw), "sent");
+
+            // The third is answered while the read is under way.
+            worker
+                .events
+                .push_back(stars_written(102, &raw, Ok(()), true));
+            worker.read_responses.push_back(Ok(REREAD + 2));
+            cache.poll(&mut worker);
+            assert_eq!(worker.read_attempts.len(), 2);
+            cache.take_written();
+            worker.events.push_back(their_values(REREAD, &raw));
+            cache.poll(&mut worker);
+            assert_eq!(shown(&cache, &raw), new_values());
+            assert_eq!(
+                cache.take_written()[0].value,
+                Some(read_again(rating(2, "Red"), Some(Some(8)), true)),
+                "one of the two was refused"
+            );
+            assert!(cache.capture_rereads_pending(), "the second read");
+            worker
+                .events
+                .push_back(values(REREAD + 2, &raw, 1, 3, CAPTURE_TIME));
+            cache.poll(&mut worker);
+            assert_eq!(
+                shown(&cache, &raw),
+                (Some(rating(1, "Red")), Some(3), Some(CAPTURE_TIME.into()))
+            );
+            assert!(!cache.capture_rereads_pending());
+            assert_eq!(worker.read_attempts.len(), 2);
+        }
+
+        /// A read that failed changes nothing, however it failed; only a capture-time write's own
+        /// read clears the capture time, also when it shares its place with a star key's.
+        #[test]
+        fn a_failed_read_changes_nothing_but_the_time_a_capture_write_asked_for() {
+            let raw = image_path("rawstride-again-failed.ARW");
+            for (keys, times) in [(true, false), (false, true), (true, true)] {
+                for failure in ["answer", "refused", "disconnected", "never sent"] {
+                    let what = format!("{keys}, {times}, {failure}");
+                    let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+                    if keys {
+                        let refused = Err(WriteError::ChangedMeanwhile);
+                        worker
+                            .events
+                            .push_back(stars_written(100, &raw, refused, true));
+                    }
+                    if times {
+                        let rows = vec![(raw.clone(), capture_change())];
+                        assert!(cache.start_capture_batch(rows, &mut worker));
+                        queue_capture_answer(&mut worker, 0, Err(WriteError::Locked));
+                    }
+                    if failure == "refused" {
+                        worker.read_responses.push_back(Err(SubmitError::Stopped));
+                    } else if failure != "never sent" {
+                        worker.read_responses.push_back(Ok(REREAD));
+                    }
+                    cache.poll(&mut worker);
+                    assert_eq!(worker.read_attempts.len(), 1, "{what}");
+                    let writes = cache.take_written().len();
+                    assert_eq!(writes, usize::from(keys) + usize::from(times));
+                    let mut failures = Vec::new();
+                    if failure == "answer" {
+                        worker.events.push_back(failed_read(REREAD));
+                        failures = cache.poll(&mut worker);
+                    } else if failure != "refused" {
+                        cache.drain(|| Err(TryRecvError::Disconnected), &mut failures);
+                    }
+                    assert!(failures.is_empty(), "nothing is said: {failures:?}");
+                    let (stars, turn, time) = first_values();
+                    let time = time.filter(|_| !times);
+                    assert_eq!(shown(&cache, &raw), (stars, turn, time), "{what}");
+                    let cleared = if times {
+                        vec![(raw.clone(), None)]
+                    } else {
+                        vec![]
+                    };
+                    assert_eq!(cache.take_capture_reads(), cleared, "{what}");
+                    assert!(cache.take_written().is_empty(), "{what}");
+                    assert!(!cache.capture_rereads_pending(), "{what}");
+                    assert!(!cache.is_pending(&raw), "{what}");
+                }
+            }
+        }
+
+        /// The sidecar was removed: the image has no stars, and a RAW's own turn holds.
+        #[test]
+        fn an_image_without_a_sidecar_when_read_again_has_no_values() {
+            let raw = image_path("rawstride-again-gone.ARW");
+            let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+            let removed = Err(WriteError::RemovedMeanwhile);
+            worker
+                .events
+                .push_back(stars_written(100, &raw, removed, true));
+            worker.read_responses.push_back(Ok(REREAD));
+            cache.poll(&mut worker);
+            cache.take_written();
+            worker.events.push_back(no_values(REREAD));
+            cache.poll(&mut worker);
+            assert_eq!(shown(&cache, &raw), (None, None, None));
+            assert_eq!(cache.take_orientation_changes(), [(raw.clone(), None)]);
+            assert_eq!(cache.take_capture_reads(), [(raw.clone(), None)]);
+            assert_eq!(
+                cache.take_written()[0].value,
+                Some(read_again(Rating::default(), Some(None), true))
+            );
+        }
+
+        /// Point 7: the turn of a file that keeps it in itself is not in the answer, so it stays.
+        #[test]
+        fn the_turn_of_a_jpeg_a_tiff_and_a_dng_stays() {
+            for name in ["again.jpg", "again.tif", "again.dng"] {
+                let file = image_path(&format!("rawstride-{name}"));
+                let (mut cache, mut worker) = loaded(std::slice::from_ref(&file));
+                let doubt = Err(in_doubt(OriginalState::Replaced));
+                worker
+                    .events
+                    .push_back(stars_written(100, &file, doubt, false));
+                worker.read_responses.push_back(Ok(REREAD));
+                cache.poll(&mut worker);
+                cache.take_written();
+                let mut answer = their_values(REREAD, &file);
+                if let WorkerEvent::RatingsRead { orientations, .. } = &mut answer {
+                    orientations.clear();
+                }
+                worker.events.push_back(answer);
+                cache.poll(&mut worker);
+                assert_eq!(
+                    shown(&cache, &file),
+                    (Some(rating(2, "Red")), Some(6), Some(THEIR_TIME.into())),
+                    "{name}"
+                );
+                assert!(cache.take_orientation_changes().is_empty(), "{name}");
+                assert_eq!(
+                    cache.take_written()[0].value,
+                    Some(read_again(rating(2, "Red"), None, true)),
+                    "{name}"
+                );
+            }
+        }
+
+        /// An image that has left gets no rating and no turn, and one that was deleted is not read
+        /// at all.
+        #[test]
+        fn an_image_that_has_left_is_not_taken_up_again() {
+            let raw = image_path("rawstride-again-left.ARW");
+            let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+            worker
+                .events
+                .push_back(stars_written(100, &raw, Ok(()), true));
+            worker.read_responses.push_back(Ok(REREAD));
+            cache.poll(&mut worker);
+            cache.prune(|_| false);
+            cache.take_orientation_changes();
+            worker.events.push_back(their_values(REREAD, &raw));
+            assert!(cache.poll(&mut worker).is_empty());
+            assert!(!cache.keeps_rating(&raw));
+            assert!(!cache.orientations.contains(&raw));
+            assert!(cache.take_orientation_changes().is_empty());
+            assert_eq!(cache.xmp_capture_time(&raw), Some(THEIR_TIME), "as today");
+
+            for sent in [false, true] {
+                let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+                worker
+                    .events
+                    .push_back(stars_written(100, &raw, Ok(()), true));
+                worker.read_responses.extend(sent.then_some(Ok(REREAD)));
+                cache.poll(&mut worker);
+                assert_eq!(cache.is_pending(&raw), !sent);
+                cache.forget_deleted(std::slice::from_ref(&raw));
+                assert!(!cache.is_pending(&raw));
+                assert!(!cache.capture_rereads_pending());
+                cache.take_written();
+                worker.read_attempts.clear();
+                worker.events.push_back(their_values(REREAD, &raw));
+                cache.poll(&mut worker);
+                assert!(worker.read_attempts.is_empty());
+                assert_eq!(shown(&cache, &raw), (None, None, None));
+                assert!(cache.take_written().is_empty());
+            }
+        }
+
+        /// A folder read under way with the same image is older than the reread, whose values stay.
+        #[test]
+        fn a_folder_read_under_way_does_not_bring_the_old_values_back() {
+            let raw = image_path("rawstride-again-folder.ARW");
+            let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+            worker.read_responses.push_back(Ok(90));
+            cache.begin_reload(vec![raw.clone()], &mut worker).unwrap();
+            worker
+                .events
+                .push_back(values(90, &raw, 4, 6, CAPTURE_TIME));
+            worker
+                .events
+                .push_back(stars_written(100, &raw, Ok(()), true));
+            worker.read_responses.push_back(Ok(REREAD));
+            cache.poll(&mut worker);
+            worker.events.push_back(their_values(REREAD, &raw));
+            cache.poll(&mut worker);
+            assert_eq!(shown(&cache, &raw), new_values());
+            assert!(cache.ratings_ready());
+        }
+
+        /// Each image of a batch that met another program is read once, in the order of the
+        /// answers, however few the queue takes at a time.
+        #[test]
+        fn many_images_with_a_collision_are_each_read_once() {
+            let files: Vec<_> = (0..40)
+                .map(|number| image_path(&format!("rawstride-again-many-{number}.ARW")))
+                .collect();
+            let (mut cache, mut worker) = loaded(&files);
+            for (id, path) in (100..).zip(&files) {
+                worker
+                    .events
+                    .push_back(stars_written(id, path, Ok(()), true));
+            }
+            let mut read = Vec::new();
+            for id in (200..).step_by(10).take(files.len()) {
+                // Three places, then a full queue.
+                worker.read_responses.clear();
+                worker.read_responses.extend((id..id + 3).map(Ok));
+                worker.read_attempts.clear();
+                cache.poll(&mut worker);
+                let sent: Vec<_> = worker.read_attempts.iter().take(3).cloned().collect();
+                for (id, images) in (id..).zip(&sent) {
+                    assert!(!cache.is_pending(&images[0]));
+                    worker.events.push_back(their_values(id, &images[0]));
+                }
+                read.extend(sent.into_iter().flatten());
+                let waits = files.get(read.len());
+                assert_eq!(
+                    waits.is_some(),
+                    cache.pending_capture_rereads.front().is_some()
+                );
+                assert!(waits.is_none_or(|path| cache.is_pending(path)));
+            }
+            assert_eq!(read, files);
+            assert!(!cache.capture_rereads_pending());
+            for path in &files {
+                assert_eq!(shown(&cache, path), new_values());
+            }
+        }
+
+        /// A capture time that is as it was is not given to the sort and the filter again; the read
+        /// a capture-time write asked for is always completed.
+        #[test]
+        fn an_unchanged_capture_time_is_told_only_to_a_capture_time_write() {
+            let raw = image_path("rawstride-again-same-time.ARW");
+            for times in [false, true] {
+                let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+                if times {
+                    let rows = vec![(raw.clone(), capture_change())];
+                    assert!(cache.start_capture_batch(rows, &mut worker));
+                    queue_capture_answer(&mut worker, 0, Err(WriteError::Locked));
+                } else {
+                    let written = stars_written(100, &raw, Ok(()), true);
+                    worker.events.push_back(written);
+                }
+                worker.read_responses.push_back(Ok(REREAD));
+                cache.poll(&mut worker);
+                worker
+                    .events
+                    .push_back(values(REREAD, &raw, 2, 8, CAPTURE_TIME));
+                cache.poll(&mut worker);
+                let told = cache.take_capture_reads();
+                let expected = times.then(|| (raw.clone(), Some(CAPTURE_TIME.to_owned())));
+                assert_eq!(told, Vec::from_iter(expected));
+                assert_eq!(cache.shown_rating(&raw), Some(&rating(2, "Red")));
+            }
+        }
+
+        /// Point 4: a reread after an X finds the X itself, which is not what the undo gives back.
+        /// One sent before the X was written finds what the X replaces.
+        #[test]
+        fn a_reread_gives_the_stars_an_x_replaces_but_never_the_x() {
+            let raw = image_path("rawstride-again-x.ARW");
+            for (reread, expected) in [(REREAD, vec![]), (99, vec![(raw.clone(), Some(2))])] {
+                let (mut cache, mut worker) = loaded(std::slice::from_ref(&raw));
+                let rows = vec![(raw.clone(), capture_change())];
+                assert!(cache.start_capture_batch(rows, &mut worker));
+                let x_first = reread == REREAD;
+                let press = |cache: &mut MetadataCache| {
+                    cache.set_rating(&raw, RatingKey::Reject).unwrap();
+                    cache.follow_stars(raw.clone());
+                };
+                if x_first {
+                    press(&mut cache);
+                    cache.poll(&mut worker);
+                    assert_eq!(worker.write_attempts.len(), 1);
+                }
+                queue_capture_answer(&mut worker, 0, Err(WriteError::Locked));
+                worker.read_responses.push_back(Ok(reread));
+                if !x_first {
+                    press(&mut cache);
+                }
+                cache.poll(&mut worker);
+                let stars = if x_first { -1 } else { 2 };
+                worker
+                    .events
+                    .push_back(values(reread, &raw, stars, 8, CAPTURE_TIME));
+                cache.poll(&mut worker);
+                assert_eq!(cache.current_rating(&raw).stars, Some(-1));
+                assert_eq!(cache.take_stars_found(), expected);
+            }
+        }
+
+        /// Point 8: at exit the reads that wait are dropped, and a write that meets another program
+        /// during the wait is not followed by one; the writes are still sent and waited for.
+        #[test]
+        fn at_exit_no_image_is_read_again() {
+            let raw = image_path("rawstride-again-exit.ARW");
+            let other = image_path("rawstride-again-exit-other.ARW");
+            let (mut cache, mut worker) = loaded(&[raw.clone(), other.clone()]);
+            worker
+                .events
+                .push_back(stars_written(100, &raw, Ok(()), true));
+            cache.poll(&mut worker);
+            assert!(cache.is_pending(&raw), "its reread waits");
+            cache.set_rating(&other, RatingKey::Stars(5)).unwrap();
+            worker.read_attempts.clear();
+            worker.read_responses.extend([Ok(REREAD), Ok(REREAD + 1)]);
+            worker.write_result = Some(Ok(()));
+            worker.write_kept = Some("kept.xmp".into());
+
+            let now = Instant::now();
+            let unsaved = finish_pending_writes(&mut cache, &mut worker, || now, |_| ());
+
+            assert!(unsaved.pending.is_empty(), "{:?}", unsaved.pending);
+            assert!(unsaved.failed.is_empty(), "{:?}", unsaved.failed);
+            assert_eq!(worker.write_attempts, [other]);
+            assert!(worker.read_attempts.is_empty());
+            assert!(!cache.capture_rereads_pending());
+        }
     }
 }

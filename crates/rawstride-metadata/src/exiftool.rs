@@ -126,6 +126,8 @@ pub struct ExifTool {
     stderr: Arc<Mutex<String>>,
     seq: u64,
     broken: bool,
+    /// The last write started over because another program changed the sidecar, until taken.
+    started_over: bool,
     /// The program and leading arguments it was started with, for [`ExifTool::restart`].
     program: String,
     pre_args: Vec<String>,
@@ -236,6 +238,7 @@ impl ExifTool {
             stderr: Arc::new(Mutex::new(String::new())),
             seq: 0,
             broken: false,
+            started_over: false,
             program: program.to_string(),
             pre_args: pre_args.iter().map(|arg| arg.to_string()).collect(),
             low_priority,
@@ -293,6 +296,16 @@ impl ExifTool {
     /// True after an I/O failure or unexpected exit; the instance then rejects all commands.
     pub fn is_broken(&self) -> bool {
         self.broken
+    }
+
+    /// Notes whether the write under way has started over (ADR 0032 Q-E25).
+    pub(crate) fn note_started_over(&mut self, started_over: bool) {
+        self.started_over = started_over;
+    }
+
+    /// Takes the note of [`ExifTool::note_started_over`]: whether the last write started over.
+    pub(crate) fn take_started_over(&mut self) -> bool {
+        std::mem::take(&mut self.started_over)
     }
 
     /// Runs one ExifTool command (one argument per element) and returns its standard output.
