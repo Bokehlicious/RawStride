@@ -116,6 +116,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   and the message names it, also at the next start if RawStride was cut off in the middle.
 - When another program has changed an XMP file during RawStride's write, the stars, the label, the turn and
   the capture time shown are read again from the file.
+- Changing a list in the metadata window, such as the keywords, keeps what another program has added to it
+  while the window was open, and does not bring back what that program removed.
 
 #### TIFF files
 
