@@ -35,6 +35,16 @@ dropped is removed; git history and `done/` keep it.
   `build_struct` (`read.rs`) leaves out fields that are not in the property table, and the whole structure is
   written back. Read in the code, not tried or seen in use. ADR 0032 H2 keeps them in sidecars; images with
   embedded metadata follow with H6 and H7 (Q-E31, owner, 2026-12-23; the chain review of H2).
+- **A sidecar read while another program is saving it.** *You notice:* another program saves an image's
+  `.xmp` in the same moment as RawStride does, and the image then shows no stars, label or turn although the file
+  has them. *Details:* after such a collision RawStride reads the values again (T710); ExifTool answers a
+  half-written or damaged file with empty values and no error, as at a folder read. The file is not harmed, and
+  the values are right when the folder is read again. A task if seen in use.
+- **An image can leave a filtered list after a collision.** *You notice:* another program changes an image's
+  capture time in the same moment as RawStride writes the image, and with a filter on camera data on, the image
+  leaves the list at once when it no longer matches. *Details:* the reread itself does not apply the filter
+  (ADR 0032 Q-E38), but a new capture time does, as it does at any other time, and the star and label filter is
+  then applied too (T710).
 - **RawStride's own read at the replace** (T450, 2026-12-05): T450 waits about a second for a
   lock at the precheck only. A read of the file by RawStride's view between the precheck and the
   replace can still make `ReplaceFileW` fail; the original stays intact and the write is reported
