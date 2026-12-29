@@ -15,7 +15,7 @@ use crate::safe_write::{ImageCheck, WriteReport};
 use crate::template_file::TemplateFile;
 use crate::{
     CameraData, CaptureTimeChange, CaptureTimeReport, CatalogValues, Error, ExifTool, FocusPoint,
-    FolderValues, Rating, Result, TimeAndPosition, ToolVersion, exiftool_program,
+    FolderValues, RatingChange, Result, TimeAndPosition, ToolVersion, exiftool_program,
 };
 
 /// The metadata operations used by the worker, the write pool and the import.
@@ -57,7 +57,7 @@ pub trait MetadataBackend: Send {
     fn write_rating_safely(
         &mut self,
         image: &Path,
-        rating: &Rating,
+        change: &RatingChange,
         options: &EditOptions,
         checks: &dyn ImageCheck,
         journal: &Journal,
@@ -221,12 +221,12 @@ impl MetadataBackend for ExifTool {
     fn write_rating_safely(
         &mut self,
         image: &Path,
-        rating: &Rating,
+        change: &RatingChange,
         options: &EditOptions,
         checks: &dyn ImageCheck,
         journal: &Journal,
     ) -> std::result::Result<WriteReport, EditError> {
-        ExifTool::write_rating_safely(self, image, rating, options, checks, journal)
+        ExifTool::write_rating_safely(self, image, change, options, checks, journal)
     }
 
     fn write_orientation_safely(

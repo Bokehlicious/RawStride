@@ -2939,12 +2939,28 @@ struct Moves {
     running: Option<MoveRun>,
     /// The steps that can be undone (U9-Q8).
     undo: UndoMoves,
+    /// The images of the X batches whose stars were as read when X was pressed, or not read yet:
+    /// `Some` with the stars that a read found before the X was written. The undo gives those back
+    /// instead of the ones shown at the key (ADR 0032 Q-E34).
+    stars_read: HashMap<PathBuf, Option<Option<i8>>>,
 }
 
 impl Moves {
     /// Whether a batch or an undo runs or waits.
     fn busy(&self) -> bool {
         self.running.is_some() || !self.waiting.is_empty()
+    }
+
+    /// Whether a waiting or the running batch holds `image` (absolute).
+    fn holds(&self, image: &Path) -> bool {
+        let running = match &self.running {
+            Some(MoveRun::Batch { batch, .. }) => Some(batch),
+            _ => None,
+        };
+        running
+            .into_iter()
+            .chain(&self.waiting)
+            .any(|batch| batch.contains(image))
     }
 }
 
@@ -8772,7 +8788,12 @@ impl Loupe {
                 search.details.insert(
                     path.clone(),
                     CatalogDetails {
-                        rating: self.metadata.current_rating(path),
+                        // Each answer adds the half it wrote (`note_catalog_write`).
+                        rating: self
+                            .metadata
+                            .confirmed_rating(path)
+                            .cloned()
+                            .unwrap_or_default(),
                         turn: self.metadata.orientation(path),
                         xmp_capture_time: self.metadata.xmp_capture_time(path).map(str::to_owned),
                     },
@@ -17769,8 +17790,9 @@ impl Loupe {
         if paths.is_empty() {
             return (None, Vec::new());
         }
-        // The targets as the metadata cache keys them, with their ratings before the key.
-        let before: Vec<(PathBuf, Rating)> =
+        // The targets as the metadata cache keys them, with their ratings before the key and
+        // whether an earlier key's stars were still to be written.
+        let before: Vec<(PathBuf, Rating, bool)> =
             if action == RatingKey::Reject && self.settings.shell.move_to_subfolders {
                 resolve_paths(&paths)
                     .map(|resolved| {
@@ -17778,7 +17800,8 @@ impl Loupe {
                             .into_iter()
                             .map(|path| {
                                 let rating = self.metadata.current_rating(&path);
-                                (path, rating)
+                                let pending = self.metadata.stars_pending(&path);
+                                (path, rating, pending)
                             })
                             .collect()
                     })
@@ -17789,14 +17812,24 @@ impl Loupe {
         match self.metadata.set_ratings(&paths, action) {
             Ok(_) => {
                 self.keep_catalog_written(&paths);
-                let moves = before
-                    .into_iter()
-                    .filter(|(path, _)| self.metadata.current_rating(path).stars == Some(-1))
-                    .filter_map(|(path, rating)| {
-                        target_folder(&path, MoveKind::Reject)
-                            .map(|target| (path, target, Some(rating)))
-                    })
-                    .collect();
+                let mut moves = MoveImages::new();
+                for (path, rating, pending) in before {
+                    if self.metadata.current_rating(&path).stars != Some(-1) {
+                        continue;
+                    }
+                    let Some(target) = target_folder(&path, MoveKind::Reject) else {
+                        continue;
+                    };
+                    // An image a batch holds already keeps what is known from its first X.
+                    if !self.moves.holds(&path) {
+                        if pending {
+                            self.moves.stars_read.remove(&path);
+                        } else {
+                            self.moves.stars_read.insert(path.clone(), None);
+                        }
+                    }
+                    moves.push((path, target, Some(rating)));
+                }
                 return (self.after_rating(), moves);
             }
             Err(RatingRefused::Unsupported) => {
@@ -19586,18 +19619,9 @@ impl Loupe {
     /// point 7), and nothing is queued for no images. A running undo is not checked: its images
     /// are in `_rejected` or `_picked`, where `target_folder` gives no target.
     fn queue_moves(&mut self, kind: MoveKind, images: MoveImages) {
-        let running = match &self.moves.running {
-            Some(MoveRun::Batch { batch, .. }) => Some(batch),
-            _ => None,
-        };
         let images: MoveImages = images
             .into_iter()
-            .filter(|(image, _, _)| {
-                !running
-                    .into_iter()
-                    .chain(&self.moves.waiting)
-                    .any(|batch| batch.contains(image))
-            })
+            .filter(|(image, _, _)| !self.moves.holds(image))
             .collect();
         if !images.is_empty() {
             self.moves.waiting.push_back(Batch::new(kind, images));
@@ -19988,7 +20012,17 @@ impl Loupe {
     /// batch), the text of Ctrl+Z pressed while the moves ran is cleared; while one waits, it
     /// stays, since Ctrl+Z still does nothing.
     fn batch_done(&mut self, ctx: &egui::Context, batch: Batch) {
-        let result = batch.finish();
+        let mut result = batch.finish();
+        for image in &mut result.moved {
+            if let Some(rating) = &mut image.restore
+                && let Some(Some(stars)) = self.moves.stars_read.remove(&image.image)
+            {
+                rating.stars = stars;
+            }
+        }
+        if !self.moves.busy() {
+            self.moves.stars_read.clear();
+        }
         let moved_from: Vec<PathBuf> = result
             .moved
             .iter()
@@ -20050,7 +20084,7 @@ impl Loupe {
         }
     }
 
-    /// An undo has all its answers (T174 point 6): the ratings before an X are restored, every
+    /// An undo has all its answers (T174 point 6): the stars before an X are restored, every
     /// tab of the images' folders lists its folder again with the first restored image current
     /// (`relist_folder_tabs`: the files brought back are placed in the sort and nothing else
     /// moves, ADR 0026 §2 point 4, T242), and the active tab's view cores and thumbnails follow (its
@@ -20072,7 +20106,7 @@ impl Loupe {
         let mut errors = Vec::new();
         for image in &restored {
             if let Some(rating) = &image.restore
-                && let Err(error) = self.metadata.restore_rating(&image.image, rating.clone())
+                && let Err(error) = self.metadata.restore_rating(&image.image, rating.stars)
             {
                 errors.push(TabListingError::Message(error.to_string()));
             }
@@ -24168,9 +24202,11 @@ impl Loupe {
         }
     }
 
-    /// A rating or turn answer updates that value in every catalog tab listing the online file,
-    /// under each tab's own spelling of the path (T539). Other successful answers use the rating
-    /// and turn shown in the active tab when it lists the file (T481 point 4).
+    /// A rating or turn answer updates what was written in every catalog tab listing the online
+    /// file, under each tab's own spelling of the path (T539): of a rating only the stars or the
+    /// label when the write changed only that. Other successful answers use the turn shown in the
+    /// active tab when it lists the file (T481 point 4) and its rating without the changes that
+    /// have no answer yet.
     fn note_catalog_write(&mut self, cwd: Option<&Path>, written: &WriteAnswer) {
         #[cfg(test)]
         let _timed = part_timing::Timed::start(part_timing::Part::Lookup);
@@ -24186,10 +24222,13 @@ impl Loupe {
             }) else {
                 return;
             };
-            let Some(rating) = shown_rating(&self.metadata, cwd, &active_file) else {
+            if shown_rating(&self.metadata, cwd, &active_file).is_none() {
                 return;
-            };
-            Some((rating, read_orientation(&self.metadata, cwd, &active_file)))
+            }
+            Some((
+                confirmed_rating(&self.metadata, cwd, &active_file),
+                read_orientation(&self.metadata, cwd, &active_file),
+            ))
         } else {
             None
         };
@@ -24197,13 +24236,20 @@ impl Loupe {
             for file in files.paths() {
                 if !files.is_offline(&file) && matches(&file) {
                     match &written.value {
-                        Some(WrittenValue::Rating(rating)) => {
-                            catalog.note_rating(&file, rating.clone())
+                        Some(WrittenValue::Rating(change)) => {
+                            if let Some(details) = catalog.details.get(&file) {
+                                let mut rating = details.rating.clone();
+                                change.apply_to(&mut rating);
+                                catalog.note_rating(&file, rating);
+                            }
                         }
                         Some(WrittenValue::Turn(turn)) => catalog.note_turn(&file, *turn),
                         None | Some(WrittenValue::Position) => {
-                            if let Some((rating, turn)) = shown {
-                                catalog.note_written(&file, rating.clone(), turn);
+                            if let Some((rating, turn)) = shown
+                                && let Some(details) = catalog.details.get(&file)
+                            {
+                                let rating = rating.unwrap_or(&details.rating).clone();
+                                catalog.note_written(&file, rating, turn);
                             }
                         }
                     }
@@ -24226,6 +24272,11 @@ impl Loupe {
     /// and for the run that writes matched positions (ADR 0028 L7-Q41).
     fn follow_metadata(&mut self, ctx: &egui::Context) {
         let failures = self.metadata.poll(&mut self.metadata_worker);
+        for (path, stars) in self.metadata.take_stars_found() {
+            if let Some(found) = self.moves.stars_read.get_mut(&path) {
+                *found = Some(stars);
+            }
+        }
         // The embedded orientations read for turns that waited for them (T237).
         self.follow_embedded_reads(ctx);
         // The XMP orientations read with the ratings, and the turns, go to the view and the
@@ -27914,6 +27965,19 @@ fn shown_rating<'a>(
     match cwd {
         Some(cwd) if !path.is_absolute() => metadata.shown_rating(&resolve_path(cwd, path)),
         _ => metadata.shown_rating(path),
+    }
+}
+
+/// The rating of a tab file without the changes that have no answer yet, looked up as
+/// `shown_rating` does.
+fn confirmed_rating<'a>(
+    metadata: &'a MetadataCache,
+    cwd: Option<&Path>,
+    path: &Path,
+) -> Option<&'a Rating> {
+    match cwd {
+        Some(cwd) if !path.is_absolute() => metadata.confirmed_rating(&resolve_path(cwd, path)),
+        _ => metadata.confirmed_rating(path),
     }
 }
 
@@ -37132,6 +37196,269 @@ mod tests {
             }
         }
 
+        /// A rating key writes its own half (ADR 0032 Q-E34, T709): the undo of an X, and what a
+        /// catalog tab keeps from the answers.
+        mod rating_halves {
+            use super::*;
+            use crate::metadata::tests::FakeSubmit;
+            use crate::{Batch, CatalogDetails, MoveKind, UndoImage, UndoStep};
+            use rawstride::RatingKey;
+            use rawstride_metadata::{Moved, Rating, RatingChange, WorkerEvent};
+
+            fn rating(stars: Option<i8>, label: Option<&str>) -> Rating {
+                Rating {
+                    stars,
+                    label: label.map(str::to_owned),
+                }
+            }
+
+            fn read_answer(image: &Path, result: Result<Rating, String>) -> WorkerEvent {
+                WorkerEvent::RatingsRead {
+                    id: 7,
+                    result: result.map(|rating| HashMap::from([(image.to_owned(), rating)])),
+                    orientations: HashMap::new(),
+                    capture_times: HashMap::new(),
+                    preserved_names: HashMap::new(),
+                }
+            }
+
+            /// The change of the only answer that waits; it stays.
+            fn only_change(worker: &FakeSubmit) -> RatingChange {
+                assert_eq!(worker.events.len(), 1);
+                match worker.events.front() {
+                    Some(WorkerEvent::RatingWritten { change, .. }) => change.clone(),
+                    event => panic!("expected a rating's answer, got {event:?}"),
+                }
+            }
+
+            /// `keys` pressed on an image, X the last, with the read of its folder answered before
+            /// the first or after all of them, but always before their write. Then the image is
+            /// moved, the label Green is set, and the move is undone. Gives the stars the undo
+            /// writes.
+            fn undone_stars(
+                name: &str,
+                keys: &[RatingKey],
+                read: Result<Rating, String>,
+                read_first: bool,
+            ) -> Option<Option<i8>> {
+                let dir = TestFolder(folder(name, &[]));
+                let ctx = egui::Context::default();
+                let (mut loupe, _) = contact_sheet(&ctx, &dir.0);
+                loupe.settings.shell.move_to_subfolders = true;
+                // No tab is open on the image's folder, so nothing is listed again.
+                let image = dir.0.join("shots").join("IMG_1.ARW");
+                let mut worker = FakeSubmit::new([Ok(7)]);
+                worker.write_result = Some(Ok(()));
+                loupe
+                    .metadata
+                    .begin_load(vec![image.clone()], &mut worker)
+                    .unwrap();
+                let mut answer = Some(read_answer(&image, read));
+                if read_first {
+                    worker.events.extend(answer.take());
+                    loupe.metadata.poll(&mut worker);
+                    loupe.follow_metadata(&ctx);
+                }
+                for &key in keys {
+                    let (_, moves) = loupe.rate_paths(key, vec![image.clone()]);
+                    loupe.queue_moves(MoveKind::Reject, moves);
+                }
+                assert_eq!(loupe.moves.waiting.len(), 1);
+                // The move is answered below, not by the metadata worker.
+                let mut batch: Batch = loupe.moves.waiting.pop_front().unwrap();
+                // The writes are sent; the read's answer comes before theirs.
+                loupe.metadata.poll(&mut worker);
+                if let Some(answer) = answer {
+                    worker.events.push_front(answer);
+                }
+                loupe.metadata.poll(&mut worker);
+                loupe.follow_metadata(&ctx);
+                assert!(!loupe.metadata.is_pending(&image));
+                assert_eq!(loupe.metadata.current_rating(&image).stars, Some(-1));
+
+                let moved = Moved {
+                    from: image.clone(),
+                    to: dir.0.join("shots").join("_rejected").join("IMG_1.ARW"),
+                };
+                batch.sent(&image);
+                batch.answered(&image, Ok(vec![moved]));
+                loupe.batch_done(&ctx, batch);
+                assert!(loupe.moves.stars_read.is_empty());
+
+                loupe
+                    .metadata
+                    .set_rating(&image, RatingKey::Label("Green"))
+                    .unwrap();
+                loupe.metadata.poll(&mut worker);
+                loupe.metadata.poll(&mut worker);
+                let Some(UndoStep::Images(step)) = loupe.moves.undo.pop() else {
+                    panic!("expected the move as an undo step");
+                };
+                let images = step
+                    .into_iter()
+                    .map(|moved| UndoImage {
+                        moved,
+                        id: None,
+                        answer: Some(Ok(())),
+                    })
+                    .collect();
+                loupe.undo_done(&ctx, images);
+                let shown = loupe.metadata.current_rating(&image);
+                assert_eq!(shown.label.as_deref(), Some("Green"));
+                loupe.metadata.poll(&mut worker);
+                let change = only_change(&worker);
+                assert_eq!(change.label, None, "the undo leaves the label");
+                assert_eq!(change.stars, Some(shown.stars));
+                change.stars
+            }
+
+            #[test]
+            fn the_undo_of_an_x_gives_back_the_stars_and_leaves_a_newer_label() {
+                let read = |stars| Ok(rating(stars, Some("Red")));
+                for (name, stars) in [("undo-x-stars", Some(4)), ("undo-x-no-stars", None)] {
+                    assert_eq!(
+                        undone_stars(name, &[RatingKey::Reject], read(stars), true),
+                        Some(stars)
+                    );
+                }
+            }
+
+            #[test]
+            fn the_undo_of_an_x_pressed_before_the_read_gives_back_the_stars_it_found() {
+                let read = || Ok(rating(Some(4), Some("Red")));
+                let x = RatingKey::Reject;
+                assert_eq!(
+                    undone_stars("undo-early-x", &[x], read(), false),
+                    Some(Some(4))
+                );
+                // X three times: rejected, cleared and rejected, one move.
+                assert_eq!(
+                    undone_stars("undo-early-x-again", &[x, x, x], read(), false),
+                    Some(Some(4))
+                );
+                // Stars from a key before the X are what the undo gives back, not the file's.
+                assert_eq!(
+                    undone_stars("undo-stars-x", &[RatingKey::Stars(5), x], read(), false),
+                    Some(Some(5))
+                );
+                // Only a label before the X.
+                assert_eq!(
+                    undone_stars(
+                        "undo-label-x",
+                        &[RatingKey::Label("Blue"), x],
+                        read(),
+                        false
+                    ),
+                    Some(Some(4))
+                );
+            }
+
+            #[test]
+            fn the_undo_of_an_x_whose_read_failed_gives_back_what_was_shown() {
+                for (name, read_first) in [("undo-failed-read", true), ("undo-read-fails", false)] {
+                    assert_eq!(
+                        undone_stars(name, &[RatingKey::Reject], Err("no".into()), read_first),
+                        Some(None)
+                    );
+                }
+            }
+
+            /// Point 5 of T709: the tab's stored values follow the answers half by half and never
+            /// hold a key that has no answer.
+            #[test]
+            fn a_catalog_tab_keeps_only_the_halves_that_were_written() {
+                let dir = TestFolder(folder("catalog-halves", &[]));
+                let ctx = egui::Context::default();
+                let (mut loupe, [kept, other]) = contact_sheet(&ctx, &dir.0);
+                let place = dir.0.to_str().unwrap();
+                let rows = [&kept, &other]
+                    .map(|path| (path.clone(), "disk", place, true, Default::default()));
+                let hits = rawstride::CatalogFiles {
+                    files: rawstride::catalog_files_at_for_test(rows),
+                    ..Default::default()
+                };
+                loupe
+                    .tabs
+                    .open_catalog(
+                        crate::CatalogKind::AllPhotos,
+                        crate::Filter::default(),
+                        crate::MetaFilter::default(),
+                        SortOrder::default(),
+                        hits,
+                        (0, 0),
+                    )
+                    .unwrap();
+                let in_file = rating(Some(2), Some("Red"));
+                loupe.metadata.add_catalog_details(
+                    [&kept, &other].map(|path| (path.clone(), in_file.clone(), Some(6), None)),
+                );
+                // The tab has the values of the first hit; those of the second have left it.
+                let details = |loupe: &Loupe, path: &Path| {
+                    let search = loupe.tabs.active().unwrap().catalog.as_ref().unwrap();
+                    search.details[path].clone()
+                };
+                let with = |rating: &Rating| CatalogDetails {
+                    rating: rating.clone(),
+                    turn: Some(6),
+                    xmp_capture_time: None,
+                };
+                let search = loupe.tabs.active_mut().unwrap().catalog.as_mut().unwrap();
+                search.details.insert(kept.clone(), with(&in_file));
+
+                for path in [&kept, &other] {
+                    let mut worker = FakeSubmit::new([]);
+                    worker.write_result = Some(Ok(()));
+                    let mut answers = Vec::new();
+                    for key in [
+                        RatingKey::Stars(4),
+                        RatingKey::Label("Blue"),
+                        RatingKey::Stars(5),
+                    ] {
+                        loupe.rate_paths(key, vec![path.clone()]);
+                        loupe.metadata.poll(&mut worker);
+                        answers.push(worker.events.pop_front().unwrap());
+                    }
+                    assert_eq!(
+                        loupe.metadata.current_rating(path),
+                        rating(Some(5), Some("Blue"))
+                    );
+                    assert_eq!(details(&loupe, path), with(&in_file), "no answer yet");
+
+                    let mut answers = answers.into_iter();
+                    let mut answer = |loupe: &mut Loupe, succeeds: bool| {
+                        let mut event = answers.next().unwrap();
+                        if let WorkerEvent::RatingWritten { result, .. } = &mut event
+                            && !succeeds
+                        {
+                            *result = Err(rawstride_metadata::WriteError::Locked);
+                        }
+                        worker.events.push_back(event);
+                        loupe.metadata.poll(&mut worker);
+                        loupe.follow_metadata(&ctx);
+                    };
+                    answer(&mut loupe, true);
+                    let stars = rating(Some(4), Some("Red"));
+                    assert_eq!(details(&loupe, path), with(&stars));
+                    // The answer of another write than a rating's brings no unanswered key.
+                    for value in [None, Some(crate::metadata::WrittenValue::Position)] {
+                        let written = crate::WriteAnswer {
+                            path: path.clone(),
+                            succeeded: true,
+                            value,
+                        };
+                        loupe.note_catalog_write(None, &written);
+                        assert_eq!(details(&loupe, path), with(&stars));
+                    }
+                    answer(&mut loupe, true);
+                    let both = rating(Some(4), Some("Blue"));
+                    assert_eq!(details(&loupe, path), with(&both));
+                    answer(&mut loupe, false);
+                    assert_eq!(details(&loupe, path), with(&both), "a failed write");
+                    assert_eq!(loupe.metadata.current_rating(path), both);
+                }
+            }
+        }
+
         /// A folder tab whose originals' cells show their confirmed exports (ADR 0030 §5.9, T572).
         mod export_thumbnails {
             use super::*;
@@ -43662,10 +43989,9 @@ mod tests {
                 let rating = WriteAnswer {
                     path: files[1].clone(),
                     succeeded: true,
-                    value: Some(WrittenValue::Rating(rawstride_metadata::Rating {
-                        stars: Some(2),
-                        label: None,
-                    })),
+                    value: Some(WrittenValue::Rating(
+                        rawstride_metadata::RatingChange::of_stars(Some(2)),
+                    )),
                 };
                 window.loupe.pin_after_written(cwd.as_deref(), &rating);
                 // The first image's own answer.

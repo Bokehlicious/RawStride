@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
-use rawstride_metadata::{ExifTool, Rating};
+use rawstride_metadata::{ExifTool, Rating, RatingChange};
 use rawstride_metadata::{sidecar_path, supports_sidecar};
 
 /// Starts ExifTool and checks that it answers. Panics (fails the test) if it is unavailable.
@@ -100,7 +100,7 @@ fn cr3_rating_and_label_are_written_only_to_the_sidecar() {
     };
     et.write_rating_safely(
         &image,
-        &rating,
+        &RatingChange::of_both(rating.clone()),
         &EditOptions::default(),
         &NoImageCheck,
         &Journal::open(&root.join("journal")).unwrap(),

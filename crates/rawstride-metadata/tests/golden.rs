@@ -15,8 +15,8 @@ use rawstride_metadata::safe_write::{NoImageCheck, WriteReport};
 use rawstride_metadata::template_file::TemplateFile;
 use rawstride_metadata::value::{LangAlt, Value};
 use rawstride_metadata::{
-    BackendFactory, ExifTool, ExifToolFactory, FolderValues, MetadataBackend, Rating, WriteError,
-    reads_focus_point, supports_sidecar,
+    BackendFactory, ExifTool, ExifToolFactory, FolderValues, MetadataBackend, Rating, RatingChange,
+    WriteError, reads_focus_point, supports_sidecar,
 };
 use serde_json::Value as Json;
 
@@ -308,7 +308,7 @@ fn write_rating() {
         let mut report = backend
             .write_rating_safely(
                 &image,
-                &new_rating(),
+                &RatingChange::of_both(new_rating()),
                 &EditOptions::default(),
                 &NoImageCheck,
                 &journal,
@@ -508,7 +508,7 @@ fn read_only_write() {
         fs::set_permissions(&target, readonly).unwrap();
         let result = backend.write_rating_safely(
             &image,
-            &new_rating(),
+            &RatingChange::of_both(new_rating()),
             &EditOptions::default(),
             &NoImageCheck,
             &journal,

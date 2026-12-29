@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rawstride_metadata::iim::Fallback;
 use rawstride_metadata::{
     CatalogValues, Error, ExifTool, ExifToolFactory, LanguageTexts, MetadataWorker, Rating,
-    WorkerEvent, WriteError, exiftool_program,
+    RatingChange, WorkerEvent, WriteError, exiftool_program,
 };
 
 const JPEG: &[u8] = include_bytes!("golden/empty.jpg");
@@ -473,13 +473,7 @@ fn low_priority_worker_reads_catalog_values_and_refuses_writes() {
     assert_eq!(values.unwrap(), vec![(jpeg.clone(), Ok(expected))]);
 
     let sent = worker
-        .write_rating(
-            jpeg.clone(),
-            Rating {
-                stars: Some(5),
-                label: None,
-            },
-        )
+        .write_rating(jpeg.clone(), RatingChange::of_stars(Some(5)))
         .unwrap();
     let WorkerEvent::RatingWritten {
         id, path, result, ..

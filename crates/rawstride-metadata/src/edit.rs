@@ -1,8 +1,8 @@
 //! Edits of one image written through the write plan and the safe write (ADR 0007 §8, §9, §10,
 //! §15; I9a, T87; I9b, T88).
 //!
-//! [`ExifTool::write_rating_safely`] writes a star rating and a colour label the way §15 asks for
-//! embedded writes: no longer with `-overwrite_original_in_place`, but as a
+//! [`ExifTool::write_rating_safely`] writes a star rating, a colour label or both the way §15 asks
+//! for embedded writes: no longer with `-overwrite_original_in_place`, but as a
 //! [`WritePlan`](crate::write_plan::WritePlan) applied by [`ExifTool::write_safely`]
 //! (§9: a verified temporary copy replaces the original):
 //!
@@ -11,13 +11,15 @@
 //!    the texts of the removed in-place write); nothing is read or written.
 //! 2. The file is read with [`ExifTool::read_metadata`], which also gives the [`FileState`] the plan
 //!    needs (IIM, checksum, Exif fields).
-//! 3. **Rating** (`xmp:Rating`, §8): a number is set, `None` clears it. It is written only when it
+//! 3. Only the halves the [`RatingChange`] changes are looked at: the other one gives no argument,
+//!    whatever the file holds (ADR 0032 Q-E34).
+//! 4. **Rating** (`xmp:Rating`, §8): a number is set, `None` clears it. It is written only when it
 //!    changes: the same number as read is no change, and `None` is no change while the file has no
 //!    Rating or a Rating of 0 (§8: a missing value counts as 0, so a `0` written by another program
 //!    is not removed).
-//! 4. **Label** (`xmp:Label`): a text is set, `None` clears it; the same text as read, or `None`
+//! 5. **Label** (`xmp:Label`): a text is set, `None` clears it; the same text as read, or `None`
 //!    while the file has no Label, is no change.
-//! 5. [`write_plan::plan`] makes the plan with the options' [`WriteSettings`]; then
+//! 6. [`write_plan::plan`] makes the plan with the options' [`WriteSettings`]; then
 //!    [`ExifTool::write_safely`] writes it. An empty plan is [`WriteReport::Unchanged`] there, so a
 //!    rating that is already in the file writes nothing, and a manufacturer RAW without a sidecar
 //!    gets none for an empty rating. The RAW file itself is never written (§4.2); its sidecar is.
@@ -157,7 +159,7 @@ use crate::value::{
 };
 use crate::variables::{self, VariableError, VariableValues};
 use crate::write_plan::{self, PlanError, WriteNotice, WriteSettings, XMP_ORIENTATION, XmpWrite};
-use crate::{Error, ExifTool, Rating, supports_rating, supports_sidecar};
+use crate::{Error, ExifTool, RatingChange, supports_rating, supports_sidecar};
 
 /// The Rating property (§8).
 const RATING: &str = "xmp:Rating";
@@ -743,13 +745,13 @@ pub(crate) fn has_open_conflict(metadata: &Metadata, property: &str) -> bool {
 }
 
 impl ExifTool {
-    /// Writes `rating` (stars and label) to `image` through the write plan and the safe write (see
-    /// the module comment). `checks` are the caller's image checks; `journal` is the app's write
-    /// journal.
+    /// Writes what `change` changes of the stars and the label to `image` through the write plan
+    /// and the safe write (see the module comment). `checks` are the caller's image checks;
+    /// `journal` is the app's write journal.
     pub fn write_rating_safely(
         &mut self,
         image: &Path,
-        rating: &Rating,
+        change: &RatingChange,
         options: &EditOptions,
         checks: &dyn ImageCheck,
         journal: &Journal,
@@ -760,7 +762,7 @@ impl ExifTool {
                 image.display()
             )));
         }
-        if let Some(stars) = rating.stars
+        if let Some(Some(stars)) = change.stars
             && !(-1..=5).contains(&stars)
         {
             return Err(EditError::Unsupported(format!(
@@ -772,18 +774,7 @@ impl ExifTool {
             .map_err(EditError::Read)?;
         let mut metadata = read.reconciled.metadata;
 
-        let current_rating = metadata.get(RATING).map(|stored| stored.value.clone());
-        let new_rating = rating.stars.map(|stars| Value::Number(stars.to_string()));
-        if rating_changes(current_rating.as_ref(), new_rating.as_ref()) {
-            apply(&mut metadata, RATING, new_rating)?;
-        }
-
-        let current_label = metadata.get(LABEL).map(|stored| stored.value.clone());
-        let new_label = rating.label.clone().map(Value::Text);
-        if label_changes(current_label.as_ref(), new_label.as_ref()) {
-            apply(&mut metadata, LABEL, new_label)?;
-        }
-
+        change_rating(&mut metadata, change)?;
         let plan =
             write_plan::plan(&metadata, &read.state, options.settings).map_err(EditError::Plan)?;
         self.write_safely(image, &plan, checks, journal)
@@ -1246,6 +1237,26 @@ fn restore_qualified(metadata: &mut Metadata, original: &Metadata) -> Vec<String
     marked
 }
 
+/// Makes the change of the stars and the label in `metadata`, each half only when it is changed and
+/// the file does not have the new value already.
+fn change_rating(metadata: &mut Metadata, change: &RatingChange) -> Result<(), EditError> {
+    if let Some(stars) = change.stars {
+        let current = metadata.get(RATING).map(|stored| &stored.value);
+        let new = stars.map(|stars| Value::Number(stars.to_string()));
+        if rating_changes(current, new.as_ref()) {
+            apply(metadata, RATING, new)?;
+        }
+    }
+    if let Some(label) = &change.label {
+        let current = metadata.get(LABEL).map(|stored| &stored.value);
+        let new = label.clone().map(Value::Text);
+        if label_changes(current, new.as_ref()) {
+            apply(metadata, LABEL, new)?;
+        }
+    }
+    Ok(())
+}
+
 /// Sets `value` on `property`, or clears it for `None`.
 fn apply(metadata: &mut Metadata, property: &str, value: Option<Value>) -> Result<(), EditError> {
     match value {
@@ -1289,6 +1300,8 @@ fn is_zero(value: &Value) -> bool {
 pub(crate) mod tests {
     use super::*;
     use crate::ImageZone;
+    use crate::iim::CodedCharset;
+    use crate::reconcile::{FileKind, IimDigest};
     use crate::sidecar_build::NewValue;
     use crate::sidecar_changes::{SidecarChange, SidecarChanges};
 
@@ -1386,6 +1399,115 @@ pub(crate) mod tests {
         assert!(label_changes(None, Some(&text("Red"))));
         assert!(label_changes(Some(&text("Red")), None));
         assert!(!label_changes(None, None));
+    }
+
+    /// The plan of `change` for a file of `kind` with these stars and this label, and an
+    /// `xmp:RatingPercent`.
+    fn rating_plan(
+        kind: FileKind,
+        stars: Option<&str>,
+        label: Option<&str>,
+        change: &RatingChange,
+    ) -> write_plan::WritePlan {
+        let values: Vec<_> = stars
+            .map(|stars| (RATING, number(stars)))
+            .into_iter()
+            .chain(label.map(|label| (LABEL, text(label))))
+            .collect();
+        let mut metadata = read(&values);
+        change_rating(&mut metadata, change).unwrap();
+        let state = write_plan::FileState {
+            kind,
+            iim_present: false,
+            iim_charset: CodedCharset::Absent,
+            iim_values: Vec::new(),
+            digest: IimDigest::Missing,
+            exif_present: write_plan::ExifPresent::default(),
+            xmp_present: write_plan::XmpPresent {
+                rating_percent: true,
+                ..write_plan::XmpPresent::default()
+            },
+        };
+        write_plan::plan(&metadata, &state, WriteSettings::default()).unwrap()
+    }
+
+    #[test]
+    fn a_half_that_is_not_changed_gives_no_argument_and_no_change_in_the_sidecar() {
+        let given = |property, value: Option<&str>| SidecarChange {
+            property,
+            value: value.map(|value| NewValue::Text(value.to_string())),
+        };
+        let stars = |stars| RatingChange::of_stars(stars);
+        let label = |label: Option<&str>| RatingChange::of_label(label.map(str::to_string));
+        // What the file holds, the unknown label of another program too.
+        for (file_stars, file_label) in [
+            (None, None),
+            (Some("0"), None),
+            (Some("2"), None),
+            (None, Some("Red")),
+            (Some("-1"), Some("Zu prüfen")),
+        ] {
+            let cases = [
+                (
+                    stars(Some(4)),
+                    vec!["-XMP-xmp:Rating=4", "-XMP-xmp:RatingPercent=75"],
+                    vec![
+                        given("xmp:Rating", Some("4")),
+                        given("xmp:RatingPercent", Some("75")),
+                    ],
+                ),
+                (
+                    stars(None),
+                    vec!["-XMP-xmp:Rating=", "-XMP-xmp:RatingPercent="],
+                    vec![given("xmp:Rating", None), given("xmp:RatingPercent", None)],
+                ),
+                (
+                    label(Some("Blue")),
+                    vec!["-XMP-xmp:Label=Blue"],
+                    vec![given("xmp:Label", Some("Blue"))],
+                ),
+                (
+                    label(None),
+                    vec!["-XMP-xmp:Label="],
+                    vec![given("xmp:Label", None)],
+                ),
+                (RatingChange::default(), vec![], vec![]),
+            ];
+            for (change, args, changes) in cases {
+                // Removing what the file does not have is no change.
+                let nothing = (change.stars == Some(None)
+                    && matches!(file_stars, None | Some("0")))
+                    || (change.label == Some(None) && file_label.is_none());
+                let (args, changes) = if nothing {
+                    (Vec::new(), Vec::new())
+                } else {
+                    (args, changes)
+                };
+                let case = format!("{file_stars:?} {file_label:?} {change:?}");
+                let raw = rating_plan(FileKind::Raw, file_stars, file_label, &change);
+                assert_eq!(raw.args, args, "{case}");
+                assert_eq!(raw.sidecar, SidecarChanges::Given(changes), "{case}");
+                let jpeg = rating_plan(FileKind::Jpeg, file_stars, file_label, &change);
+                assert_eq!(jpeg.args, args, "{case}");
+                assert_eq!(jpeg.sidecar, SidecarChanges::NotForSidecar, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_of_both_halves_gives_both() {
+        let mut change = RatingChange::of_label(Some("Blue".to_string()));
+        change.add(RatingChange::of_stars(Some(1)));
+        change.add(RatingChange::of_stars(None));
+        let plan = rating_plan(FileKind::Raw, Some("3"), Some("Red"), &change);
+        assert_eq!(
+            plan.args,
+            [
+                "-XMP-xmp:Label=Blue",
+                "-XMP-xmp:Rating=",
+                "-XMP-xmp:RatingPercent="
+            ]
+        );
     }
 
     const CONTACT: &str = "Iptc4xmpCore:CreatorContactInfo";

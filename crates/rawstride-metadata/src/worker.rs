@@ -127,8 +127,8 @@ use crate::write_pool::{
     JobAnswer, Running, Ticket, VersionResult, WritePool, start_backend, write_key,
 };
 use crate::{
-    CameraData, CatalogValues, EditorCrop, FilterValues, FocusPoint, Position, Rating, Result,
-    TimeAndPosition, WriteError,
+    CameraData, CatalogValues, EditorCrop, FilterValues, FocusPoint, Position, Rating,
+    RatingChange, Result, TimeAndPosition, WriteError,
 };
 
 const REQUEST_CAPACITY: usize = 8;
@@ -298,10 +298,11 @@ pub enum Event {
         /// empty when the read failed.
         preserved_names: HashMap<PathBuf, String>,
     },
+    /// The answer to [`MetadataWorker::write_rating`], with `path` and `change` as they were sent.
     RatingWritten {
         id: RequestId,
         path: PathBuf,
-        rating: Rating,
+        change: RatingChange,
         /// The kind of failure is kept, so the program can show its own text (T49).
         result: std::result::Result<(), WriteError>,
     },
@@ -473,7 +474,7 @@ enum Request {
     Write {
         id: RequestId,
         path: PathBuf,
-        rating: Rating,
+        change: RatingChange,
     },
     WriteOrientation {
         id: RequestId,
@@ -717,15 +718,15 @@ impl MetadataWorker {
         Ok(id)
     }
 
-    /// Queues a rating update without blocking. Writes of one image run in request order (with
-    /// one write process, all writes do).
+    /// Queues a change of the stars, the label or both without blocking. Writes of one image run in
+    /// request order (with one write process, all writes do).
     pub fn write_rating(
         &mut self,
         path: PathBuf,
-        rating: Rating,
+        change: RatingChange,
     ) -> std::result::Result<RequestId, SubmitError> {
         let id = self.next_request_id();
-        self.submit(Request::Write { id, path, rating })?;
+        self.submit(Request::Write { id, path, change })?;
         Ok(id)
     }
 
@@ -1205,7 +1206,7 @@ enum WriteHeader {
     Rating {
         id: RequestId,
         path: PathBuf,
-        rating: Rating,
+        change: RatingChange,
     },
     Orientation {
         id: RequestId,
@@ -1234,10 +1235,10 @@ impl WriteHeader {
     /// The write's event with `error`.
     fn failed(self, error: WriteError) -> Event {
         match self {
-            WriteHeader::Rating { id, path, rating } => Event::RatingWritten {
+            WriteHeader::Rating { id, path, change } => Event::RatingWritten {
                 id,
                 path,
-                rating,
+                change,
                 result: Err(error),
             },
             WriteHeader::Orientation {
@@ -1302,8 +1303,8 @@ impl Write {
     /// The write in `request`, or the request back when it is not a write.
     fn from_request(request: Request) -> std::result::Result<Write, Request> {
         match request {
-            Request::Write { id, path, rating } => Ok(Write {
-                header: WriteHeader::Rating { id, path, rating },
+            Request::Write { id, path, change } => Ok(Write {
+                header: WriteHeader::Rating { id, path, change },
                 changes: Changes::Edits(Vec::new()),
             }),
             Request::WriteOrientation {
@@ -1337,7 +1338,7 @@ impl Write {
     /// The request this write came from.
     fn into_request(self) -> Request {
         match self.header {
-            WriteHeader::Rating { id, path, rating } => Request::Write { id, path, rating },
+            WriteHeader::Rating { id, path, change } => Request::Write { id, path, change },
             WriteHeader::Orientation {
                 id,
                 path,
@@ -1370,15 +1371,15 @@ impl Write {
         options: &EditOptions,
     ) -> Event {
         match self.header {
-            WriteHeader::Rating { id, path, rating } => {
+            WriteHeader::Rating { id, path, change } => {
                 let result = tool
-                    .write_rating_safely(&path, &rating, options, checks, journal)
+                    .write_rating_safely(&path, &change, options, checks, journal)
                     .map(|_report| ())
                     .map_err(WriteError::from);
                 Event::RatingWritten {
                     id,
                     path,
-                    rating,
+                    change,
                     result,
                 }
             }
@@ -1565,13 +1566,13 @@ fn handle(
                 },
             }
         }
-        Request::Write { id, path, rating } => handle_write(
+        Request::Write { id, path, change } => handle_write(
             running,
             unavailable,
             setup,
             options,
             Write {
-                header: WriteHeader::Rating { id, path, rating },
+                header: WriteHeader::Rating { id, path, change },
                 changes: Changes::Edits(Vec::new()),
             },
         ),
@@ -2274,10 +2275,7 @@ mod tests {
         worker: &mut MetadataWorker,
         path: &std::path::Path,
     ) -> std::result::Result<(), WriteError> {
-        let rating = Rating {
-            stars: Some(3),
-            label: None,
-        };
+        let rating = RatingChange::of_stars(Some(3));
         let id = worker
             .write_rating(path.to_path_buf(), rating)
             .expect("request should be accepted");
@@ -3900,13 +3898,7 @@ mod tests {
         let mut worker = start_without_exiftool("move-order", Some(test_setup(journal.path())));
 
         let write = worker
-            .write_rating(
-                raw.clone(),
-                Rating {
-                    stars: Some(1),
-                    label: None,
-                },
-            )
+            .write_rating(raw.clone(), RatingChange::of_stars(Some(1)))
             .expect("request should be accepted");
         let moving = worker
             .move_image(raw, target, strings(&["arw"]), Vec::new())
@@ -4561,10 +4553,7 @@ mod tests {
                     Request::Write {
                         id,
                         path: path(),
-                        rating: Rating {
-                            stars: None,
-                            label: None,
-                        },
+                        change: RatingChange::of_stars(None),
                     },
                     true,
                 ),
@@ -4981,13 +4970,7 @@ mod tests {
 
             let held = hold_open(&xmp);
             let write = worker
-                .write_rating(
-                    raw.clone(),
-                    Rating {
-                        stars: Some(1),
-                        label: None,
-                    },
-                )
+                .write_rating(raw.clone(), RatingChange::of_stars(Some(1)))
                 .expect("request should be accepted");
             let deleting = worker
                 .delete_image(raw.clone(), strings(&["arw", "jpg"]), strings(&["dop"]))
@@ -5070,10 +5053,7 @@ mod tests {
             WriteHeader::Rating {
                 id: 1,
                 path: path.clone(),
-                rating: Rating {
-                    stars: Some(1),
-                    label: None,
-                },
+                change: RatingChange::of_stars(Some(1)),
             },
             WriteHeader::Orientation {
                 id: 1,
@@ -5157,13 +5137,7 @@ mod tests {
 
         fn rate(worker: &mut MetadataWorker, path: &Path) -> RequestId {
             worker
-                .write_rating(
-                    path.to_path_buf(),
-                    Rating {
-                        stars: Some(2),
-                        label: None,
-                    },
-                )
+                .write_rating(path.to_path_buf(), RatingChange::of_stars(Some(2)))
                 .expect("request should be accepted")
         }
 
@@ -5564,13 +5538,7 @@ mod tests {
         fn accepted_until_full(worker: &mut MetadataWorker, folder: &Path) -> usize {
             for number in 0..40 {
                 let file = image(folder, &format!("f{number}.jpg"), true);
-                match worker.write_rating(
-                    file,
-                    Rating {
-                        stars: Some(1),
-                        label: None,
-                    },
-                ) {
+                match worker.write_rating(file, RatingChange::of_stars(Some(1))) {
                     Ok(_) => {}
                     Err(SubmitError::QueueFull) => return number,
                     Err(SubmitError::Stopped) => panic!("the worker stopped"),
@@ -5769,10 +5737,7 @@ mod tests {
             let sidecar = folder.path().join("TN0001.xmp");
             let mut worker = start(Arc::new(NoImageCheck), journal.path());
 
-            let rating = Rating {
-                stars: Some(3),
-                label: None,
-            };
+            let rating = RatingChange::of_stars(Some(3));
             let rating_id = worker
                 .write_rating(raw.clone(), rating)
                 .expect("request should be accepted");
@@ -6113,10 +6078,7 @@ mod tests {
             let mut ids = Vec::new();
             for (number, image) in images.iter().enumerate() {
                 let stars = i8::try_from(number % 5 + 1).expect("a small number");
-                let rating = Rating {
-                    stars: Some(stars),
-                    label: None,
-                };
+                let rating = RatingChange::of_stars(Some(stars));
                 let deadline = Instant::now() + Duration::from_secs(60);
                 loop {
                     match worker.write_rating(image.clone(), rating.clone()) {
@@ -6173,10 +6135,7 @@ mod tests {
                 })
                 .collect();
             let mut worker = start_pooled(journal.path(), 4);
-            let rating = Rating {
-                stars: Some(4),
-                label: None,
-            };
+            let rating = RatingChange::of_stars(Some(4));
             for image in &images {
                 let deadline = Instant::now() + Duration::from_secs(60);
                 loop {
@@ -6376,10 +6335,7 @@ mod tests {
             let (raw, sidecar) = raw_with_capture_time(folder.path());
             let mut worker = start_pooled(journal.path(), 2);
 
-            let rating = Rating {
-                stars: Some(3),
-                label: None,
-            };
+            let rating = RatingChange::of_stars(Some(3));
             let change = shift(T0, 3600);
             let rating_id = worker
                 .write_rating(raw.clone(), rating)

@@ -25,7 +25,7 @@ use crate::value::{Metadata, PositionChange};
 use crate::write_plan::FileState;
 use crate::{
     BackendFactory, CameraData, CaptureTimeChange, CaptureTimeReport, Error, ExifTool, FocusPoint,
-    FolderValues, ImagePosition, ImageTime, MetadataBackend, Rating, Result, TimeAndPosition,
+    FolderValues, ImagePosition, ImageTime, MetadataBackend, RatingChange, Result, TimeAndPosition,
     ToolVersion,
 };
 
@@ -424,7 +424,7 @@ impl MetadataBackend for FakeBackend {
     fn write_rating_safely(
         &mut self,
         image: &Path,
-        _rating: &Rating,
+        _change: &RatingChange,
         _options: &EditOptions,
         _checks: &dyn ImageCheck,
         _journal: &Journal,

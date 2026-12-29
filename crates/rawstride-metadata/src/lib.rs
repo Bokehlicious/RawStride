@@ -238,6 +238,62 @@ pub struct Rating {
     pub label: Option<String>,
 }
 
+/// What a rating write changes: the stars, the label, or both. A half that is `None` is not changed,
+/// so the file keeps what it has there; `Some(None)` removes the value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RatingChange {
+    /// The new stars as [`Rating::stars`], when the stars are changed.
+    pub stars: Option<Option<i8>>,
+    /// The new label as [`Rating::label`], when the label is changed.
+    pub label: Option<Option<String>>,
+}
+
+impl RatingChange {
+    /// Changes the stars only.
+    pub fn of_stars(stars: Option<i8>) -> Self {
+        Self {
+            stars: Some(stars),
+            label: None,
+        }
+    }
+
+    /// Changes the label only.
+    pub fn of_label(label: Option<String>) -> Self {
+        Self {
+            stars: None,
+            label: Some(label),
+        }
+    }
+
+    /// Changes both halves to those of `rating`.
+    pub fn of_both(rating: Rating) -> Self {
+        Self {
+            stars: Some(rating.stars),
+            label: Some(rating.label),
+        }
+    }
+
+    /// Adds a later change: it holds for the halves it changes.
+    pub fn add(&mut self, later: RatingChange) {
+        if later.stars.is_some() {
+            self.stars = later.stars;
+        }
+        if later.label.is_some() {
+            self.label = later.label;
+        }
+    }
+
+    /// Makes the change in `rating`, whose other half stays.
+    pub fn apply_to(&self, rating: &mut Rating) {
+        if let Some(stars) = self.stars {
+            rating.stars = stars;
+        }
+        if let Some(label) = &self.label {
+            rating.label.clone_from(label);
+        }
+    }
+}
+
 /// The values one batch read of a folder gives: ratings, XMP orientation (ADR 0024 §2.4) and
 /// XMP capture time (ADR 0020 C2), read in the same ExifTool call.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

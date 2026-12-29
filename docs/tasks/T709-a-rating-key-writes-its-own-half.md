@@ -1,4 +1,4 @@
-# T709. H2: a rating key writes only the half it changes — Open
+# T709. H2: a rating key writes only the half it changes — Ready for review
 
 - **Why:** ADR 0032 Q-E34 (owner, 2026-12-29). A star key also writes the label RawStride shows, and a label key the stars (`ratings.rs`, `apply` and `set_many`; `edit.rs`, `write_rating_safely`). What
   another program has saved since the folder was read is then overwritten, and so is a value already in the file when the key is pressed before the folder has been read. T708 does not help: nothing needs to happen at the same time.
@@ -36,3 +36,4 @@
 |---|---|---|
 | 2026-12-29 | Blocked | Written by the reviewer from T708's cold read and the code. Waits for its cold read |
 | 2026-12-29 | Open | Cold read: nothing needs the owner. The reviewer read the findings in the code and wrote them into 4, 5, 6, the edge cases, what is accepted and the tests that change; among them an X pressed before the read, whose undo removed the file's stars |
+| 2026-12-29 | Ready for review | Points 1 to 6 built: `RatingChange` goes from the key to the write plan; the store shows the confirmed rating with the unseen changes on top, half by half; the undo of an X gives back stars only, from the read that came before the X's write when X was pressed first. Run on Linux: `cargo fmt --all --check` and clippy for the Windows target clean; `cargo test -p rawstride-metadata` and the shell crate's library and binary tests in a copy adapted to Linux, with no other failures than before the task. `check.ps1` is not run. The Windows-only tests `tests/edit.rs` and `tests/edits.rs` ran only in a Linux copy with the file calls emulated: all pass but the one that needs Windows file locking; the other Windows-only tests are only type-checked |

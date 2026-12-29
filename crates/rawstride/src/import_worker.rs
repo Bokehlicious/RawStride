@@ -1194,7 +1194,7 @@ pub(crate) mod tests {
     use rawstride_metadata::read::MetadataRead;
     use rawstride_metadata::safe_write::{NoImageCheck, WriteReport};
     use rawstride_metadata::{
-        CameraData, CaptureTimeChange, CaptureTimeReport, FocusPoint, FolderValues, Rating,
+        CameraData, CaptureTimeChange, CaptureTimeReport, FocusPoint, FolderValues, RatingChange,
         ToolVersion,
     };
     use std::fs;
@@ -3327,7 +3327,7 @@ pub(crate) mod tests {
         fn write_rating_safely(
             &mut self,
             _image: &Path,
-            _rating: &Rating,
+            _change: &RatingChange,
             _options: &EditOptions,
             _checks: &dyn ImageCheck,
             _journal: &Journal,

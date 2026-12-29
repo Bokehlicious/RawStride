@@ -19,8 +19,8 @@ use rawstride_metadata::template_file::TemplateFile;
 use rawstride_metadata::write_plan::WriteNotice;
 use rawstride_metadata::{
     CaptureTimeChange, CaptureTimeReport, DeleteError, MetadataWorker, Moved, PositionRead,
-    PositionsCancel, PreparedDelete, Rating, RequestId, SubmitError, TimeAndPositionRead,
-    WorkerEvent, WriteError, supports_rating,
+    PositionsCancel, PreparedDelete, Rating, RatingChange, RequestId, SubmitError,
+    TimeAndPositionRead, WorkerEvent, WriteError, supports_rating,
 };
 
 use crate::camera_data::{CameraAnswer, CameraDataCache};
@@ -812,7 +812,8 @@ pub(crate) enum MoveAnswer {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WrittenValue {
-    Rating(Rating),
+    /// What the write changed, with the values that were written.
+    Rating(RatingChange),
     Turn(u16),
     /// A successful write of the position batch's own edits (ADR 0028 L5-Q9, T593), not a
     /// rating's or a turn's write of the same file. Also a position that a matched run wrote
@@ -2796,14 +2797,30 @@ impl MetadataCache {
         self.ratings.current_rating(path)
     }
 
-    /// Shows and queues exactly `rating` for `path`, for the undo of a move (ADR 0017 U9-Q8,
-    /// T172, T173).
+    /// The rating of `path` (absolute) without the changes that have no answer yet.
+    pub(crate) fn confirmed_rating(&self, path: &Path) -> Option<&Rating> {
+        self.ratings.confirmed(path)
+    }
+
+    /// Whether a change of the stars of `path` (absolute) waits to be written.
+    pub(crate) fn stars_pending(&self, path: &Path) -> bool {
+        self.ratings.stars_pending(path)
+    }
+
+    /// The stars that reads found in images whose own change of the stars was still to be written
+    /// (`RatingStore::take_stars_found`).
+    pub(crate) fn take_stars_found(&mut self) -> Vec<(PathBuf, Option<i8>)> {
+        self.ratings.take_stars_found()
+    }
+
+    /// Shows and queues exactly `stars` for `path`, for the undo of a move (ADR 0017 U9-Q8, T172,
+    /// T173). The label is not changed.
     pub(crate) fn restore_rating(
         &mut self,
         path: &Path,
-        rating: Rating,
+        stars: Option<i8>,
     ) -> Result<(), RatingRefused> {
-        self.ratings.restore(path, rating)
+        self.ratings.restore(path, stars)
     }
 
     /// Whether `path` (absolute) is in the list of loaded images. A moved image stays in it until
@@ -2931,7 +2948,7 @@ impl MetadataCache {
                     value: result
                         .as_ref()
                         .ok()
-                        .and_then(|()| self.ratings.sent_rating(id, &path))
+                        .and_then(|()| self.ratings.sent_change(id, &path))
                         .map(WrittenValue::Rating),
                 });
                 if let Some(message) =
@@ -3003,7 +3020,12 @@ impl MetadataCache {
                     }
                 }
             }
-            WorkerEvent::RatingsRead { .. } => {}
+            // A read that no tab waits for any more.
+            WorkerEvent::RatingsRead { id, result, .. } => {
+                if let Ok(ratings) = result {
+                    self.ratings.read_dropped(id, &ratings);
+                }
+            }
             WorkerEvent::CatalogValuesRead { .. } => {}
             WorkerEvent::TimesAndPositionsRead { id, results, .. } => {
                 if let Some(read) = self.times_read_of(id) {
@@ -3437,11 +3459,11 @@ pub(crate) fn submit_error(error: SubmitError) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use rawstride_metadata::Rating;
     use rawstride_metadata::WriteSetup;
     use rawstride_metadata::edit::EditOptions;
     use rawstride_metadata::journal::Journal;
     use rawstride_metadata::safe_write::{NoImageCheck, Stage};
+    use rawstride_metadata::{Rating, RatingChange};
     use std::collections::{HashMap, VecDeque};
 
     /// The folder of one test's temporary journal (T91), removed when the test ends. It is
@@ -4143,7 +4165,7 @@ pub(crate) mod tests {
             WorkerEvent::RatingWritten {
                 id: 1,
                 path: image.into(),
-                rating: Rating::default(),
+                change: RatingChange::of_both(Rating::default()),
                 result: Ok(()),
             },
             WorkerEvent::OrientationWritten {
@@ -4300,7 +4322,7 @@ pub(crate) mod tests {
         fn write_rating(
             &mut self,
             path: PathBuf,
-            rating: Rating,
+            change: RatingChange,
         ) -> Result<RequestId, SubmitError> {
             if self.shared_full() {
                 return Err(SubmitError::QueueFull);
@@ -4313,7 +4335,7 @@ pub(crate) mod tests {
                 self.events.push_back(WorkerEvent::RatingWritten {
                     id,
                     path,
-                    rating,
+                    change,
                     result: result.map_err(WriteError::Other),
                 });
             }
@@ -5509,10 +5531,7 @@ pub(crate) mod tests {
         worker.events.push_back(WorkerEvent::RatingWritten {
             id,
             path: std::env::temp_dir().join("rawstride-locked.JPG"),
-            rating: Rating {
-                stars: Some(2),
-                label: None,
-            },
+            change: RatingChange::of_stars(Some(2)),
             result: Err(WriteError::Locked),
         });
 
@@ -5553,10 +5572,7 @@ pub(crate) mod tests {
         worker.events.push_back(WorkerEvent::RatingWritten {
             id,
             path: std::env::temp_dir().join("rawstride-read-only.ARW"),
-            rating: Rating {
-                stars: Some(2),
-                label: None,
-            },
+            change: RatingChange::of_stars(Some(2)),
             result: Err(WriteError::ReadOnly),
         });
 
@@ -7653,10 +7669,7 @@ pub(crate) mod tests {
         worker.events.push_back(WorkerEvent::RatingWritten {
             id: 77,
             path: a.clone(),
-            rating: Rating {
-                stars: Some(2),
-                label: None,
-            },
+            change: RatingChange::of_stars(Some(2)),
             result: Ok(()),
         });
         worker
@@ -8101,10 +8114,7 @@ pub(crate) mod tests {
         assert_eq!(
             cache.take_written(),
             [WriteAnswer {
-                value: Some(WrittenValue::Rating(Rating {
-                    stars: Some(3),
-                    label: None,
-                })),
+                value: Some(WrittenValue::Rating(RatingChange::of_stars(Some(3)))),
                 ..answer(&rated, true)
             }]
         );
@@ -8133,21 +8143,18 @@ pub(crate) mod tests {
         assert_eq!(cache.current_rating(&path).stars, Some(5));
 
         for (id, stars) in [(first, 2), (second, 5)] {
-            let rating = Rating {
-                stars: Some(stars),
-                label: None,
-            };
+            let change = RatingChange::of_stars(Some(stars));
             worker.events.push_back(WorkerEvent::RatingWritten {
                 id,
                 path: path.clone(),
-                rating: rating.clone(),
+                change: change.clone(),
                 result: Ok(()),
             });
             assert!(cache.poll(&mut worker).is_empty());
             assert_eq!(
                 cache.take_written(),
                 [WriteAnswer {
-                    value: Some(WrittenValue::Rating(rating)),
+                    value: Some(WrittenValue::Rating(change)),
                     ..answer(&path, true)
                 }]
             );
@@ -8385,21 +8392,26 @@ pub(crate) mod tests {
         let mut worker = FakeSubmit::new([]);
         let mut cache = MetadataCache::default();
         let image = image_path("rawstride-move-restored.ARW");
-        let rating = Rating {
-            stars: Some(3),
-            label: Some("Green".to_owned()),
-        };
+        // A label set after the X stays: only the stars are given back.
+        assert!(cache.set_rating(&image, RatingKey::Reject).is_ok());
+        assert!(cache.set_rating(&image, RatingKey::Label("Green")).is_ok());
 
-        assert_eq!(cache.restore_rating(&image, rating.clone()), Ok(()));
+        assert_eq!(cache.restore_rating(&image, Some(3)), Ok(()));
 
         assert!(cache.is_pending(&image));
-        assert_eq!(cache.current_rating(&image), rating);
+        assert_eq!(
+            cache.current_rating(&image),
+            Rating {
+                stars: Some(3),
+                label: Some("Green".to_owned()),
+            }
+        );
         assert!(cache.poll(&mut worker).is_empty());
         assert!(cache.is_pending(&image));
         assert_eq!(worker.write_attempts, [image]);
         // an unsupported file is refused, as by a rating key
         assert_eq!(
-            cache.restore_rating(&image_path("rawstride-move-notes.txt"), rating),
+            cache.restore_rating(&image_path("rawstride-move-notes.txt"), Some(3)),
             Err(RatingRefused::Unsupported)
         );
     }
@@ -9441,7 +9453,7 @@ pub(crate) mod tests {
         );
         assert_eq!(cache.take_written(), [answer(&a, false), answer(&b, false)]);
 
-        cache.restore_rating(&a, three_stars()).unwrap();
+        cache.restore_rating(&a, Some(3)).unwrap();
         worker.events.push_back(WorkerEvent::RatingsRead {
             id: 8,
             result: Ok(HashMap::from([(a.clone(), Rating::default())])),

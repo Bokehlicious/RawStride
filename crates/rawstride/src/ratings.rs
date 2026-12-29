@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use rawstride_metadata::{MetadataWorker, Rating, RequestId, SubmitError, supports_rating};
+use rawstride_metadata::{
+    MetadataWorker, Rating, RatingChange, RequestId, SubmitError, supports_rating,
+};
 
 use crate::rating_text::{
     UNSUPPORTED_TEXT, failure_message, failures_text, path_resolution_text, worker_stopped_text,
@@ -69,40 +71,52 @@ pub fn rating_key_action(key: egui::Key, ctrl: bool, shift: bool, alt: bool) -> 
     }
 }
 
+/// What a rating shortcut changes, for an image with the rating `current`: 0–5 and X the stars, the
+/// label keys the label. X and a label again take it away.
+pub fn key_change(current: &Rating, key: RatingKey) -> RatingChange {
+    let has_it = match key {
+        RatingKey::Label(label) => current.label.as_deref() == Some(label),
+        RatingKey::Reject => current.stars == Some(-1),
+        RatingKey::Stars(_) | RatingKey::ClearLabel => false,
+    };
+    change_of(key, has_it)
+}
+
+/// What `key` changes; `clear` when a label or X takes away the value it otherwise sets.
+fn change_of(key: RatingKey, clear: bool) -> RatingChange {
+    match key {
+        RatingKey::Stars(0) => RatingChange::of_stars(None),
+        RatingKey::Stars(stars @ 1..=5) => RatingChange::of_stars(Some(stars as i8)),
+        RatingKey::Stars(_) => RatingChange::default(),
+        RatingKey::Label(label) => RatingChange::of_label((!clear).then(|| label.to_owned())),
+        RatingKey::ClearLabel => RatingChange::of_label(None),
+        RatingKey::Reject => RatingChange::of_stars((!clear).then_some(-1)),
+    }
+}
+
 /// Applies a rating shortcut while preserving the other half of the rating.
 pub fn apply(current: &Rating, key: RatingKey) -> Rating {
     let mut next = current.clone();
-    match key {
-        RatingKey::Stars(0) => next.stars = None,
-        RatingKey::Stars(stars @ 1..=5) => next.stars = Some(stars as i8),
-        RatingKey::Stars(_) => {}
-        RatingKey::Label(label) => {
-            if current.label.as_deref() == Some(label) {
-                next.label = None;
-            } else {
-                next.label = Some(label.to_owned());
-            }
-        }
-        RatingKey::ClearLabel => next.label = None,
-        RatingKey::Reject => {
-            next.stars = if current.stars == Some(-1) {
-                None
-            } else {
-                Some(-1)
-            };
-        }
-    }
+    key_change(current, key).apply_to(&mut next);
     next
 }
 
 /// A metadata request writer, separated from ExifTool so the rating queue can be tested directly.
 pub trait RatingWriter {
-    fn write_rating(&mut self, path: PathBuf, rating: Rating) -> Result<RequestId, SubmitError>;
+    fn write_rating(
+        &mut self,
+        path: PathBuf,
+        change: RatingChange,
+    ) -> Result<RequestId, SubmitError>;
 }
 
 impl RatingWriter for MetadataWorker {
-    fn write_rating(&mut self, path: PathBuf, rating: Rating) -> Result<RequestId, SubmitError> {
-        MetadataWorker::write_rating(self, path, rating)
+    fn write_rating(
+        &mut self,
+        path: PathBuf,
+        change: RatingChange,
+    ) -> Result<RequestId, SubmitError> {
+        MetadataWorker::write_rating(self, path, change)
     }
 }
 
@@ -138,11 +152,7 @@ impl<V> WriteQueue<V> {
     /// Queues `value` for `path` last, or in the place of the path's queued write. Returns whether
     /// a write was added.
     pub(crate) fn put(&mut self, path: PathBuf, value: V) -> bool {
-        let place = self
-            .numbers
-            .get(&path)
-            .and_then(|number| number.checked_sub(self.first));
-        if let Some((_, queued)) = place.and_then(|place| self.writes.get_mut(place)) {
+        if let Some(queued) = self.get_mut(&path) {
             *queued = value;
             return false;
         }
@@ -150,6 +160,20 @@ impl<V> WriteQueue<V> {
             .insert(path.clone(), self.first + self.writes.len());
         self.writes.push_back((path, value));
         true
+    }
+
+    fn place(&self, path: &Path) -> Option<usize> {
+        self.numbers.get(path)?.checked_sub(self.first)
+    }
+
+    /// The queued write of `path`.
+    pub(crate) fn get(&self, path: &Path) -> Option<&V> {
+        self.writes.get(self.place(path)?).map(|(_, value)| value)
+    }
+
+    fn get_mut(&mut self, path: &Path) -> Option<&mut V> {
+        let place = self.place(path)?;
+        self.writes.get_mut(place).map(|(_, value)| value)
     }
 
     pub(crate) fn front(&self) -> Option<&(PathBuf, V)> {
@@ -171,21 +195,30 @@ impl<V> WriteQueue<V> {
         self.writes.len()
     }
 
+    /// The queued writes, in order.
+    fn iter(&self) -> impl Iterator<Item = (&PathBuf, &V)> {
+        self.writes.iter().map(|(path, value)| (path, value))
+    }
+
     /// The queued paths, in order.
     pub(crate) fn paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.writes.iter().map(|(path, _)| path)
+        self.iter().map(|(path, _)| path)
     }
 }
 
 #[derive(Clone, Debug)]
 struct SentWrite {
     path: PathBuf,
-    rating: Rating,
+    change: RatingChange,
+    /// The last read of the image was sent after this write, so it has seen it.
+    seen: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 struct RatingEntry {
+    /// The last read value with the changes written since.
     confirmed: Option<Rating>,
+    /// `confirmed` with the changes that have no answer on top, except those the read has seen.
     shown: Option<Rating>,
 }
 
@@ -200,33 +233,35 @@ struct WriteFailure {
 #[derive(Clone, Debug, Default)]
 pub struct RatingStore {
     entries: HashMap<PathBuf, RatingEntry>,
-    queued: WriteQueue<Rating>,
+    queued: WriteQueue<RatingChange>,
     sent: BTreeMap<RequestId, SentWrite>,
     // Queued and sent writes can coexist for the same path.
     pending_counts: HashMap<PathBuf, usize>,
     /// Write failures since the last accepted `set` or `set_many` (ADR 0014 Q6).
     failure_count: usize,
     last_failure: Option<WriteFailure>,
+    /// The stars that reads found in images whose own change of the stars was not written yet.
+    stars_found: Vec<(PathBuf, Option<i8>)>,
 }
 
 impl RatingStore {
-    /// Applies a rating key immediately and queues its value for the metadata worker.
+    /// Applies a rating key immediately and queues what it changes for the metadata worker.
     pub fn set(&mut self, path: &Path, key: RatingKey) -> Result<(), RatingRefused> {
         if !supports_rating(path) {
             return Err(RatingRefused::Unsupported);
         }
         let path = absolute_path(path)?;
-        let rating = apply(&self.current(&path), key);
+        let change = key_change(&self.current(&path), key);
         self.reset_failures();
-        self.put(path, rating);
+        self.put(path, change);
         Ok(())
     }
 
     /// Applies one rating key to several images with one decision for the whole batch
     /// (ADR 0014 §2.7). Files that cannot carry ratings are skipped. A label or a reject is
     /// cleared only when every image already has it, otherwise it is set on every image; stars
-    /// and clearing the label work as `apply`. The other half of each rating is kept. Returns the
-    /// number of images set; nothing changes when the batch is refused.
+    /// and clearing the label work as `set`. The other half of each rating is not changed. Returns
+    /// the number of images set; nothing changes when the batch is refused.
     pub fn set_many(&mut self, paths: &[PathBuf], key: RatingKey) -> Result<usize, RatingRefused> {
         let supported: Vec<&PathBuf> = paths.iter().filter(|path| supports_rating(path)).collect();
         if supported.is_empty() {
@@ -236,40 +271,21 @@ impl RatingStore {
             .into_iter()
             .map(|path| absolute_path(path))
             .collect::<Result<Vec<_>, _>>()?;
-        let currents: Vec<Rating> = targets.iter().map(|path| self.current(path)).collect();
-
-        let ratings: Vec<Rating> = match key {
-            RatingKey::Label(label) => {
-                let clear = currents
-                    .iter()
-                    .all(|rating| rating.label.as_deref() == Some(label));
-                currents
-                    .into_iter()
-                    .map(|mut rating| {
-                        rating.label = if clear { None } else { Some(label.to_owned()) };
-                        rating
-                    })
-                    .collect()
-            }
-            RatingKey::Reject => {
-                let clear = currents.iter().all(|rating| rating.stars == Some(-1));
-                currents
-                    .into_iter()
-                    .map(|mut rating| {
-                        rating.stars = if clear { None } else { Some(-1) };
-                        rating
-                    })
-                    .collect()
-            }
-            RatingKey::Stars(_) | RatingKey::ClearLabel => {
-                currents.iter().map(|rating| apply(rating, key)).collect()
-            }
+        let clear = match key {
+            RatingKey::Label(label) => targets
+                .iter()
+                .all(|path| self.current(path).label.as_deref() == Some(label)),
+            RatingKey::Reject => targets
+                .iter()
+                .all(|path| self.current(path).stars == Some(-1)),
+            RatingKey::Stars(_) | RatingKey::ClearLabel => false,
         };
+        let change = change_of(key, clear);
 
         self.reset_failures();
         let count = targets.len();
-        for (path, rating) in targets.into_iter().zip(ratings) {
-            self.put(path, rating);
+        for path in targets {
+            self.put(path, change.clone());
         }
         Ok(count)
     }
@@ -305,16 +321,51 @@ impl RatingStore {
         self.current(path)
     }
 
-    /// Shows and queues exactly `rating` for `path`, as `set` does after its key is applied, with
-    /// the same checks of the path: used by the undo of an X (ADR 0017 U9-Q8, T172).
-    pub fn restore(&mut self, path: &Path, rating: Rating) -> Result<(), RatingRefused> {
+    /// The rating of `path` (absolute) without the changes that have no answer yet: what the last
+    /// read found and what has been written since. `None` when nothing is known or the image has
+    /// no rating.
+    pub fn confirmed(&self, path: &Path) -> Option<&Rating> {
+        self.entries.get(path)?.confirmed.as_ref()
+    }
+
+    /// Shows and queues exactly `stars` for `path`, as `set` does after its key is applied, with
+    /// the same checks of the path; the label is not changed. Used by the undo of an X (ADR 0017
+    /// U9-Q8, T172).
+    pub fn restore(&mut self, path: &Path, stars: Option<i8>) -> Result<(), RatingRefused> {
         if !supports_rating(path) {
             return Err(RatingRefused::Unsupported);
         }
         let path = absolute_path(path)?;
         self.reset_failures();
-        self.put(path, rating);
+        self.put(path, RatingChange::of_stars(stars));
         Ok(())
+    }
+
+    /// Whether a change of the stars of `path` (absolute) waits to be written.
+    pub fn stars_pending(&self, path: &Path) -> bool {
+        self.unseen(path).any(|change| change.stars.is_some())
+    }
+
+    /// Notes the stars in `ratings`, the answer of the read `read_id` that no tab waits for any
+    /// more, as `read` does. An image without a rating is not in it.
+    pub fn read_dropped(&mut self, read_id: RequestId, ratings: &HashMap<PathBuf, Rating>) {
+        let unseen = self
+            .sent
+            .range(read_id.saturating_add(1)..)
+            .map(|(_, write)| (&write.path, &write.change))
+            .chain(self.queued.iter())
+            .filter(|(_, change)| change.stars.is_some());
+        for (path, _) in unseen {
+            if let Some(rating) = ratings.get(path) {
+                self.stars_found.push((path.clone(), rating.stars));
+            }
+        }
+    }
+
+    /// The stars that reads found since the last call in images with a change of the stars that the
+    /// read had not seen: what that change replaces in the file. The undo of an X gives them back.
+    pub fn take_stars_found(&mut self) -> Vec<(PathBuf, Option<i8>)> {
+        std::mem::take(&mut self.stars_found)
     }
 
     /// The value a key starts from: the shown value, otherwise the confirmed one.
@@ -326,13 +377,40 @@ impl RatingStore {
             .unwrap_or_default()
     }
 
-    /// Shows `rating` at once and queues it, replacing an unsent queued write for the path.
-    fn put(&mut self, path: PathBuf, rating: Rating) {
+    /// Shows `change` at once and queues it. An unsent write of the path gets it as well, so the two
+    /// become one write; for the same half the last change holds.
+    fn put(&mut self, path: PathBuf, change: RatingChange) {
         let entry = self.entries.entry(path.clone()).or_default();
-        entry.shown = Some(rating.clone());
+        change.apply_to(entry.shown.get_or_insert_default());
 
-        if self.queued.put(path.clone(), rating) {
+        if let Some(queued) = self.queued.get_mut(&path) {
+            queued.add(change);
+        } else if self.queued.put(path.clone(), change) {
             *self.pending_counts.entry(path).or_default() += 1;
+        }
+    }
+
+    /// The changes of `path` that its last read has not seen, in order: those sent, then the queued
+    /// one.
+    fn unseen(&self, path: &Path) -> impl Iterator<Item = &RatingChange> {
+        self.sent
+            .values()
+            .filter(move |write| !write.seen && write.path == path)
+            .map(|write| &write.change)
+            .chain(self.queued.get(path))
+    }
+
+    /// Shows the confirmed rating of `path` with the changes not seen on top, half by half.
+    fn show_again(&mut self, path: &Path) {
+        let Some(entry) = self.entries.get(path) else {
+            return;
+        };
+        let mut shown = entry.confirmed.clone();
+        for change in self.unseen(path) {
+            change.apply_to(shown.get_or_insert_default());
+        }
+        if let Some(entry) = self.entries.get_mut(path) {
+            entry.shown = shown;
         }
     }
 
@@ -344,20 +422,31 @@ impl RatingStore {
     /// Sends writes in key order. Back-pressure keeps the remaining writes queued.
     pub fn pump(&mut self, writer: &mut impl RatingWriter) -> Vec<String> {
         let mut failures = Vec::new();
-        while let Some((path, rating)) = self.queued.front().cloned() {
-            match writer.write_rating(path.clone(), rating.clone()) {
+        while let Some((path, change)) = self.queued.front().cloned() {
+            match writer.write_rating(path.clone(), change.clone()) {
                 Ok(id) => {
                     self.queued.pop_front();
-                    if let Some(replaced) = self.sent.insert(id, SentWrite { path, rating }) {
+                    let write = SentWrite {
+                        path: path.clone(),
+                        change,
+                        seen: false,
+                    };
+                    let replaced = self.sent.insert(id, write);
+                    // Changes count in the order of the writes' numbers. The highest is the last, as
+                    // the queued one was.
+                    if self.sent.range(id..).nth(1).is_some() {
+                        self.show_again(&path);
+                    }
+                    if let Some(replaced) = replaced {
                         self.complete_pending(&replaced.path);
+                        self.show_again(&replaced.path);
                     }
                 }
                 Err(SubmitError::QueueFull) => break,
                 Err(SubmitError::Stopped) => {
                     self.queued.pop_front();
                     self.complete_pending(&path);
-                    if let Some(message) =
-                        self.fail_write(&path, None, worker_stopped_text().to_owned())
+                    if let Some(message) = self.fail_write(&path, worker_stopped_text().to_owned())
                     {
                         failures.push(message);
                     }
@@ -367,15 +456,16 @@ impl RatingStore {
         failures
     }
 
-    /// Returns the rating sent for this request and path.
-    pub fn sent_rating(&self, id: RequestId, path: &Path) -> Option<Rating> {
+    /// Returns the change sent for this request and path.
+    pub fn sent_change(&self, id: RequestId, path: &Path) -> Option<RatingChange> {
         self.sent
             .get(&id)
             .filter(|write| write.path == path)
-            .map(|write| write.rating.clone())
+            .map(|write| write.change.clone())
     }
 
-    /// Completes a sent write and returns a user-facing message when it failed.
+    /// Completes a sent write and returns a user-facing message when it failed. Only the halves it
+    /// changed are confirmed or taken back, and a newer change of the same half stays shown.
     pub fn written(
         &mut self,
         id: RequestId,
@@ -390,20 +480,20 @@ impl RatingStore {
         self.complete_pending(path);
         match result {
             Ok(()) => {
-                let has_newer = self.has_newer_pending(path, id);
                 if let Some(entry) = self.entries.get_mut(path) {
-                    entry.confirmed = Some(write.rating);
-                    if !has_newer {
-                        entry.shown = entry.confirmed.clone();
-                    }
+                    write
+                        .change
+                        .apply_to(entry.confirmed.get_or_insert_default());
                 }
+                self.show_again(path);
                 None
             }
-            Err(error) => self.fail_write(path, Some(id), error),
+            Err(error) => self.fail_write(path, error),
         }
     }
 
-    /// Applies a folder read without replacing a newer optimistic value.
+    /// Applies a folder read. The changes it has not seen stay shown on top, each in its own half:
+    /// the queued ones and those sent after the read.
     pub fn read(
         &mut self,
         read_id: RequestId,
@@ -411,15 +501,18 @@ impl RatingStore {
         paths: &[PathBuf],
     ) {
         for path in paths {
-            let entry = self.entries.entry(path.clone()).or_default();
-            entry.confirmed = ratings.get(path).cloned();
-            let queued = self.queued.contains(path);
-            let newer_sent = self
-                .sent
-                .iter()
-                .any(|(id, write)| *id > read_id && write.path == *path);
-            if !queued && !newer_sent {
-                entry.shown = entry.confirmed.clone();
+            let rating = ratings.get(path);
+            self.entries.entry(path.clone()).or_default().confirmed = rating.cloned();
+            for (id, write) in &mut self.sent {
+                if write.path == *path {
+                    write.seen = *id <= read_id;
+                }
+            }
+            self.show_again(path);
+            // The catalog's values have the number 0: they are not read from the file.
+            if read_id != 0 && self.stars_pending(path) {
+                self.stars_found
+                    .push((path.clone(), rating.and_then(|rating| rating.stars)));
             }
         }
     }
@@ -459,7 +552,7 @@ impl RatingStore {
             .filter_map(|id| {
                 let write = self.sent.remove(&id)?;
                 self.complete_pending(&write.path);
-                self.fail_write(&write.path, Some(id), worker_stopped_text().to_owned())
+                self.fail_write(&write.path, worker_stopped_text().to_owned())
             })
             .collect()
     }
@@ -473,26 +566,9 @@ impl RatingStore {
         }
     }
 
-    fn has_newer_pending(&self, path: &Path, id: RequestId) -> bool {
-        self.queued.contains(path)
-            || self
-                .sent
-                .iter()
-                .any(|(sent_id, write)| *sent_id > id && write.path == path)
-    }
-
-    fn fail_write(
-        &mut self,
-        path: &Path,
-        newer_than: Option<RequestId>,
-        error: String,
-    ) -> Option<String> {
-        let has_newer = newer_than.is_some_and(|id| self.has_newer_pending(path, id));
-        if let Some(entry) = self.entries.get_mut(path)
-            && !has_newer
-        {
-            entry.shown = entry.confirmed.clone();
-        }
+    /// Notes a failed write that no longer waits, and shows the rating without its change.
+    fn fail_write(&mut self, path: &Path, error: String) -> Option<String> {
+        self.show_again(path);
         let name = path
             .file_name()
             .unwrap_or(path.as_os_str())
@@ -520,7 +596,7 @@ mod tests {
     use super::{RatingKey, RatingRefused, RatingStore, RatingWriter, apply, rating_key_action};
     use crate::rating_text::{failure_message, failures_text, worker_stopped_text};
     use egui::Key as K;
-    use rawstride_metadata::{Rating, RequestId, SubmitError};
+    use rawstride_metadata::{Rating, RatingChange, RequestId, SubmitError};
     use std::collections::{BTreeMap, HashMap, VecDeque};
     use std::path::{Path, PathBuf};
 
@@ -749,7 +825,7 @@ mod tests {
     struct FakeWriter {
         responses: VecDeque<WriteResponse>,
         next_id: RequestId,
-        requests: Vec<(RequestId, PathBuf, Rating)>,
+        requests: Vec<(RequestId, PathBuf, RatingChange)>,
     }
 
     impl Default for FakeWriter {
@@ -776,13 +852,13 @@ mod tests {
         fn write_rating(
             &mut self,
             path: PathBuf,
-            rating: Rating,
+            change: RatingChange,
         ) -> Result<RequestId, SubmitError> {
             match self.responses.pop_front().unwrap_or(WriteResponse::Accept) {
                 WriteResponse::Accept => {
                     let id = self.next_id;
                     self.next_id += 1;
-                    self.requests.push((id, path, rating));
+                    self.requests.push((id, path, change));
                     Ok(id)
                 }
                 WriteResponse::QueueFull => Err(SubmitError::QueueFull),
@@ -842,7 +918,7 @@ mod tests {
         assert_eq!(store.pending(), 1);
         store.pump(&mut writer);
         assert_eq!(writer.requests.len(), 1);
-        assert_eq!(writer.requests[0].2, loaded_rating(5));
+        assert_eq!(writer.requests[0].2, RatingChange::of_stars(Some(5)));
         assert_eq!(store.shown(&path), Some(&loaded_rating(5)));
     }
 
@@ -1033,12 +1109,17 @@ mod tests {
 
     /// Loads the given ratings as a folder read, so they are both confirmed and shown.
     fn read_ratings(store: &mut RatingStore, values: &[(&Path, Rating)]) {
+        read_ratings_as(store, 1, values);
+    }
+
+    /// `read_ratings` with the number `id`.
+    fn read_ratings_as(store: &mut RatingStore, id: RequestId, values: &[(&Path, Rating)]) {
         let ratings = values
             .iter()
             .map(|(path, rating)| (path.to_path_buf(), rating.clone()))
             .collect();
         let paths: Vec<PathBuf> = values.iter().map(|(path, _)| path.to_path_buf()).collect();
-        store.read(1, &ratings, &paths);
+        store.read(id, &ratings, &paths);
     }
 
     fn shown(store: &RatingStore, path: &Path) -> Rating {
@@ -1247,17 +1328,17 @@ mod tests {
         assert_eq!(store.pending(), 3);
         store.pump(&mut writer);
 
-        let requests: Vec<(PathBuf, Rating)> = writer
+        let requests: Vec<(PathBuf, RatingChange)> = writer
             .requests
             .iter()
-            .map(|(_, path, rating)| (path.clone(), rating.clone()))
+            .map(|(_, path, change)| (path.clone(), change.clone()))
             .collect();
         assert_eq!(
             requests,
             [
-                (a, rating(Some(2), None)),
-                (b, rating(Some(2), Some("Red"))),
-                (c, rating(None, Some("Red"))),
+                (a, RatingChange::of_stars(Some(2))),
+                (b, RatingChange::of_both(rating(Some(2), Some("Red")))),
+                (c, RatingChange::of_label(Some("Red".to_owned()))),
             ]
         );
     }
@@ -1480,26 +1561,33 @@ mod tests {
     }
 
     #[test]
-    fn restore_shows_and_queues_the_exact_rating() {
+    fn restore_shows_and_queues_the_exact_stars_and_keeps_a_new_label() {
         let path = image("rawstride-rating-restore.ARW");
         let mut store = RatingStore::default();
         let mut writer = FakeWriter::default();
         read_rating(&mut store, &path, 1, 4);
         assert_eq!(store.set(&path, RatingKey::Reject), Ok(()));
         store.pump(&mut writer);
+        assert_eq!(store.set(&path, RatingKey::Label("Green")), Ok(()));
+        store.pump(&mut writer);
 
-        let before = rating(Some(4), Some("Green"));
-        assert_eq!(store.restore(&path, before.clone()), Ok(()));
-        assert_eq!(store.shown(&path), Some(&before));
+        assert_eq!(store.restore(&path, Some(4)), Ok(()));
+        assert_eq!(store.shown(&path), Some(&rating(Some(4), Some("Green"))));
         assert!(store.is_queued(&path));
         store.pump(&mut writer);
-        assert_eq!(writer.requests.len(), 2);
-        assert_eq!(writer.requests[1].1, path);
-        assert_eq!(writer.requests[1].2, before);
+        assert_eq!(writer.requests.len(), 3);
+        assert_eq!(writer.requests[2].1, path);
+        assert_eq!(writer.requests[2].2, RatingChange::of_stars(Some(4)));
+
+        // No stars before the X: they are removed.
+        assert_eq!(store.restore(&path, None), Ok(()));
+        assert_eq!(store.shown(&path), Some(&rating(None, Some("Green"))));
+        store.pump(&mut writer);
+        assert_eq!(writer.requests[3].2, RatingChange::of_stars(None));
 
         // The same checks of the path as `set`.
         assert_eq!(
-            store.restore(Path::new("notes.txt"), Rating::default()),
+            store.restore(Path::new("notes.txt"), None),
             Err(RatingRefused::Unsupported)
         );
     }
@@ -1526,7 +1614,7 @@ mod tests {
         assert_eq!(writer.requests.len(), 4);
         for ((id, path, written), expected) in writer.requests.clone().into_iter().zip(&ratable) {
             assert_eq!(&&path, expected);
-            assert_eq!(written, rating(None, Some("Yellow")));
+            assert_eq!(written, RatingChange::of_label(Some("Yellow".to_owned())));
             assert_eq!(store.written(id, &path, Ok(())), None);
         }
 
@@ -1535,7 +1623,7 @@ mod tests {
         assert_eq!(writer.requests.len(), 8);
         for ((_, path, written), expected) in writer.requests[4..].iter().zip(&ratable) {
             assert_eq!(&path, expected);
-            assert_eq!(written, &rating(None, None));
+            assert_eq!(written, &RatingChange::of_label(None));
         }
     }
 
@@ -1636,58 +1724,549 @@ mod tests {
         let written: Vec<_> = writer
             .requests
             .into_iter()
-            .map(|(_, path, rating)| (path, rating.stars))
+            .map(|(_, path, change)| (path, change.stars))
             .collect();
         assert_eq!(
             written,
             [
-                (a.clone(), Some(1)),
-                (b, Some(2)),
-                (c, Some(2)),
-                (d, Some(2)),
-                (a, Some(2))
+                (a.clone(), Some(Some(1))),
+                (b, Some(Some(2))),
+                (c, Some(Some(2))),
+                (d, Some(Some(2))),
+                (a, Some(Some(2)))
             ]
         );
     }
 
-    /// The store as it was before T703: every lookup searches the writes.
+    fn stars(stars: Option<i8>) -> RatingChange {
+        RatingChange {
+            stars: Some(stars),
+            label: None,
+        }
+    }
+
+    fn label(label: Option<&str>) -> RatingChange {
+        RatingChange {
+            stars: None,
+            label: Some(label.map(str::to_owned)),
+        }
+    }
+
+    fn both(new_stars: Option<i8>, new_label: Option<&str>) -> RatingChange {
+        RatingChange {
+            stars: Some(new_stars),
+            label: Some(new_label.map(str::to_owned)),
+        }
+    }
+
+    /// A store where `path` is read with `value`, by the read 0 that is before every write.
+    fn store_with(path: &Path, value: Rating) -> RatingStore {
+        let mut store = RatingStore::default();
+        store.read(
+            0,
+            &[(path.to_path_buf(), value)].into(),
+            &[path.to_path_buf()],
+        );
+        store
+    }
+
+    /// Sets `keys` on `path`, each sent before the next.
+    fn send_each(
+        store: &mut RatingStore,
+        writer: &mut FakeWriter,
+        path: &Path,
+        keys: &[RatingKey],
+    ) {
+        for key in keys {
+            assert_eq!(store.set(path, *key), Ok(()));
+            assert!(store.pump(writer).is_empty());
+        }
+    }
+
+    /// ADR 0032 Q-E34: what the writer gets for each key, for one image and for several.
+    #[test]
+    fn each_key_gives_the_writer_only_its_own_half() {
+        let paths = ["a", "b"].map(|name| image(&format!("rawstride-own-half-{name}.ARW")));
+        // Both images have this rating; also a label RawStride does not know.
+        let cases = [
+            (
+                RatingKey::Stars(0),
+                rating(Some(3), Some("Red")),
+                stars(None),
+            ),
+            (RatingKey::Stars(1), rating(None, None), stars(Some(1))),
+            (
+                RatingKey::Stars(2),
+                rating(None, Some("Red")),
+                stars(Some(2)),
+            ),
+            (
+                RatingKey::Stars(3),
+                rating(Some(-1), Some("Red")),
+                stars(Some(3)),
+            ),
+            (
+                RatingKey::Stars(4),
+                rating(Some(4), Some("Zu prüfen")),
+                stars(Some(4)),
+            ),
+            (
+                RatingKey::Stars(5),
+                rating(Some(1), Some("Zu prüfen")),
+                stars(Some(5)),
+            ),
+            (
+                RatingKey::Reject,
+                rating(Some(3), Some("Red")),
+                stars(Some(-1)),
+            ),
+            (
+                RatingKey::Reject,
+                rating(Some(-1), Some("Red")),
+                stars(None),
+            ),
+            (
+                RatingKey::Label("Blue"),
+                rating(Some(3), Some("Red")),
+                label(Some("Blue")),
+            ),
+            (
+                RatingKey::Label("Blue"),
+                rating(Some(-1), None),
+                label(Some("Blue")),
+            ),
+            (
+                RatingKey::Label("Red"),
+                rating(Some(3), Some("Red")),
+                label(None),
+            ),
+            (
+                RatingKey::ClearLabel,
+                rating(Some(3), Some("Red")),
+                label(None),
+            ),
+            (
+                RatingKey::ClearLabel,
+                rating(Some(3), Some("Zu prüfen")),
+                label(None),
+            ),
+            (RatingKey::ClearLabel, rating(Some(-1), None), label(None)),
+        ];
+        for (key, before, expected) in cases {
+            let case = format!("{key:?} on {before:?}");
+            let mut store = store_with(&paths[0], before.clone());
+            let mut writer = FakeWriter::default();
+            assert_eq!(store.set(&paths[0], key), Ok(()));
+            assert!(store.pump(&mut writer).is_empty());
+            assert_eq!(
+                writer.requests,
+                [(1, paths[0].clone(), expected.clone())],
+                "{case}"
+            );
+
+            let mut store = RatingStore::default();
+            read_ratings(
+                &mut store,
+                &[(&paths[0], before.clone()), (&paths[1], before.clone())],
+            );
+            let mut writer = FakeWriter::default();
+            assert_eq!(store.set_many(&paths, key), Ok(2));
+            assert!(store.pump(&mut writer).is_empty());
+            assert_eq!(
+                writer.requests,
+                [
+                    (1, paths[0].clone(), expected.clone()),
+                    (2, paths[1].clone(), expected.clone()),
+                ],
+                "{case}, two images"
+            );
+            let mut after = before;
+            expected.apply_to(&mut after);
+            assert_eq!(shown(&store, &paths[1]), after, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_batch_label_or_reject_on_a_mix_gives_every_image_the_same_change() {
+        let paths = ["a", "b"].map(|name| image(&format!("rawstride-own-mix-{name}.ARW")));
+        for (key, expected) in [
+            (RatingKey::Label("Red"), label(Some("Red"))),
+            (RatingKey::Reject, stars(Some(-1))),
+        ] {
+            let mut store = RatingStore::default();
+            read_ratings(
+                &mut store,
+                &[
+                    (&paths[0], rating(Some(-1), Some("Red"))),
+                    (&paths[1], rating(Some(2), Some("Zu prüfen"))),
+                ],
+            );
+            let mut writer = FakeWriter::default();
+            assert_eq!(store.set_many(&paths, key), Ok(2));
+            assert!(store.pump(&mut writer).is_empty());
+            let changes: Vec<_> = writer.requests.into_iter().map(|write| write.2).collect();
+            assert_eq!(changes, [expected.clone(), expected]);
+        }
+    }
+
+    #[test]
+    fn two_keys_before_sending_become_one_write_with_both_changes() {
+        let path = image("rawstride-two-keys.ARW");
+        let other = image("rawstride-two-keys-other.ARW");
+        use RatingKey::{ClearLabel, Label, Reject, Stars};
+        // The image has two stars and Red.
+        let cases: [(&[RatingKey], RatingChange); 8] = [
+            (&[Stars(4), Label("Blue")], both(Some(4), Some("Blue"))),
+            (&[Label("Blue"), Stars(4)], both(Some(4), Some("Blue"))),
+            (&[Stars(0), ClearLabel], both(None, None)),
+            (&[ClearLabel, Reject], both(Some(-1), None)),
+            // For the same half the last one holds, also when it removes the value.
+            (&[Stars(4), Stars(0)], stars(None)),
+            (&[Reject, Reject], stars(None)),
+            (
+                &[Label("Blue"), Stars(1), Label("Blue")],
+                both(Some(1), None),
+            ),
+            (
+                &[Label("Blue"), Stars(1), Stars(5)],
+                both(Some(5), Some("Blue")),
+            ),
+        ];
+        for (keys, expected) in cases {
+            let mut store = store_with(&path, rating(Some(2), Some("Red")));
+            let mut writer = FakeWriter::default();
+            let (first, rest) = keys.split_first().unwrap();
+            assert_eq!(store.set(&path, *first), Ok(()));
+            assert_eq!(store.set(&other, Stars(1)), Ok(()));
+            for key in rest {
+                assert_eq!(store.set(&path, *key), Ok(()));
+            }
+            assert_eq!(store.pending(), 2, "{keys:?}");
+            assert!(store.pump(&mut writer).is_empty());
+            assert_eq!(
+                writer.requests,
+                [
+                    (1, path.clone(), expected.clone()),
+                    (2, other.clone(), stars(Some(1))),
+                ],
+                "{keys:?}"
+            );
+            let mut after = rating(Some(2), Some("Red"));
+            expected.apply_to(&mut after);
+            assert_eq!(store.shown(&path), Some(&after), "{keys:?}");
+            assert_eq!(store.written(1, &path, Ok(())), None);
+            assert_eq!(store.shown(&path), Some(&after), "{keys:?}");
+            assert_eq!(store.confirmed(&path), Some(&after), "{keys:?}");
+            assert!(!store.is_pending(&path));
+        }
+    }
+
+    #[test]
+    fn a_read_after_a_key_gives_the_other_half_from_the_file() {
+        let path = image("rawstride-read-after-key.ARW");
+        let in_file = rating(Some(2), Some("Zu prüfen"));
+        for (key, expected) in [
+            (RatingKey::Stars(5), rating(Some(5), Some("Zu prüfen"))),
+            (RatingKey::Reject, rating(Some(-1), Some("Zu prüfen"))),
+            (RatingKey::Label("Blue"), rating(Some(2), Some("Blue"))),
+            (RatingKey::ClearLabel, rating(Some(2), None)),
+        ] {
+            for sent in [false, true] {
+                let case = format!("{key:?}, sent: {sent}");
+                // Nothing is read when the key is pressed; the read was sent as number 4.
+                let mut store = RatingStore::default();
+                let mut writer = FakeWriter {
+                    next_id: 5,
+                    ..FakeWriter::default()
+                };
+                assert_eq!(store.set(&path, key), Ok(()));
+                if sent {
+                    store.pump(&mut writer);
+                }
+                read_ratings_as(&mut store, 4, &[(&path, in_file.clone())]);
+                assert_eq!(store.shown(&path), Some(&expected), "{case}");
+                assert_eq!(store.confirmed(&path), Some(&in_file), "{case}");
+
+                store.pump(&mut writer);
+                assert_eq!(store.written(5, &path, Ok(())), None);
+                assert_eq!(store.shown(&path), Some(&expected), "{case}");
+                assert_eq!(store.confirmed(&path), Some(&expected), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_sees_the_writes_sent_before_it_and_not_those_after_it() {
+        let path = image("rawstride-read-between.ARW");
+        let mut store = store_with(&path, rating(Some(1), Some("Red")));
+        let mut writer = FakeWriter::default();
+        send_each(&mut store, &mut writer, &path, &[RatingKey::Stars(3)]);
+        // The read is number 2.
+        writer.next_id = 3;
+        send_each(&mut store, &mut writer, &path, &[RatingKey::Label("Blue")]);
+        assert_eq!(store.set(&path, RatingKey::Label("Green")), Ok(()));
+
+        read_ratings_as(&mut store, 2, &[(&path, rating(Some(4), Some("Yellow")))]);
+        assert_eq!(store.shown(&path), Some(&rating(Some(4), Some("Green"))));
+
+        // The queued label fails: the sent one is shown, then what the read found.
+        let mut stopped = FakeWriter::with_responses([WriteResponse::Stopped]);
+        assert_eq!(store.pump(&mut stopped).len(), 1);
+        assert_eq!(store.shown(&path), Some(&rating(Some(4), Some("Blue"))));
+        assert!(store.written(3, &path, Err("fel".into())).is_some());
+        assert_eq!(store.shown(&path), Some(&rating(Some(4), Some("Yellow"))));
+        // The failed write that the read has seen takes nothing back.
+        assert!(store.written(1, &path, Err("fel".into())).is_some());
+        assert_eq!(store.shown(&path), Some(&rating(Some(4), Some("Yellow"))));
+    }
+
+    #[test]
+    fn a_write_confirms_or_takes_back_only_its_own_half() {
+        let path = image("rawstride-own-half-answer.ARW");
+        let before = rating(Some(2), Some("Red"));
+        let keys = [RatingKey::Stars(4), RatingKey::Label("Blue")];
+        for (first_ok, second_ok) in [(true, true), (true, false), (false, true), (false, false)] {
+            let answer = |ok: bool| if ok { Ok(()) } else { Err("fel".to_owned()) };
+            // The stars first, then the label first.
+            for keys in [keys, [keys[1], keys[0]]] {
+                let case = format!("{keys:?} {first_ok} {second_ok}");
+                let mut store = store_with(&path, before.clone());
+                let mut writer = FakeWriter::default();
+                send_each(&mut store, &mut writer, &path, &keys);
+                assert_eq!(
+                    store.shown(&path),
+                    Some(&rating(Some(4), Some("Blue"))),
+                    "{case}"
+                );
+
+                let changes: Vec<_> = writer.requests.iter().map(|write| &write.2).collect();
+                let mut confirmed = before.clone();
+                if first_ok {
+                    changes[0].apply_to(&mut confirmed);
+                }
+                let mut with_second = confirmed.clone();
+                changes[1].apply_to(&mut with_second);
+                assert_eq!(
+                    store.written(1, &path, answer(first_ok)).is_none(),
+                    first_ok
+                );
+                assert_eq!(store.confirmed(&path), Some(&confirmed), "{case}");
+                assert_eq!(store.shown(&path), Some(&with_second), "{case}");
+
+                if second_ok {
+                    confirmed = with_second;
+                }
+                assert_eq!(
+                    store.written(2, &path, answer(second_ok)).is_none(),
+                    second_ok
+                );
+                assert_eq!(store.confirmed(&path), Some(&confirmed), "{case}");
+                assert_eq!(store.shown(&path), Some(&confirmed), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_write_does_not_take_back_a_newer_change_of_its_half() {
+        let path = image("rawstride-newer-half.ARW");
+        let mut store = store_with(&path, rating(Some(1), Some("Red")));
+        let mut writer = FakeWriter::default();
+        // The first write has both halves; the second one, not sent, new stars.
+        assert_eq!(store.set(&path, RatingKey::Stars(3)), Ok(()));
+        assert_eq!(store.set(&path, RatingKey::Label("Blue")), Ok(()));
+        store.pump(&mut writer);
+        assert_eq!(store.set(&path, RatingKey::Stars(5)), Ok(()));
+        assert_eq!(store.shown(&path), Some(&rating(Some(5), Some("Blue"))));
+
+        assert!(store.written(1, &path, Err("fel".into())).is_some());
+        assert_eq!(store.shown(&path), Some(&rating(Some(5), Some("Red"))));
+        store.pump(&mut writer);
+        assert_eq!(writer.requests[1].2, stars(Some(5)));
+        assert_eq!(store.written(2, &path, Ok(())), None);
+        assert_eq!(store.confirmed(&path), Some(&rating(Some(5), Some("Red"))));
+    }
+
+    #[test]
+    fn stars_and_label_in_three_writes_end_as_the_keys_say() {
+        let path = image("rawstride-three-writes.ARW");
+        let mut store = store_with(&path, rating(Some(-1), None));
+        let mut writer = FakeWriter::default();
+        let keys = [
+            RatingKey::Label("Blue"),
+            RatingKey::Stars(4),
+            RatingKey::Label("Blue"),
+        ];
+        send_each(&mut store, &mut writer, &path, &keys);
+        let changes: Vec<_> = writer
+            .requests
+            .iter()
+            .map(|write| write.2.clone())
+            .collect();
+        assert_eq!(changes, [label(Some("Blue")), stars(Some(4)), label(None)]);
+        for (id, confirmed) in [
+            (1, rating(Some(-1), Some("Blue"))),
+            (2, rating(Some(4), Some("Blue"))),
+            (3, rating(Some(4), None)),
+        ] {
+            assert_eq!(store.written(id, &path, Ok(())), None);
+            assert_eq!(store.confirmed(&path), Some(&confirmed));
+            assert_eq!(store.shown(&path), Some(&rating(Some(4), None)));
+        }
+    }
+
+    /// The read failed or has not answered: the key's own half is all that is known.
+    #[test]
+    fn a_key_on_an_image_that_is_not_read_shows_and_confirms_its_own_half() {
+        let path = image("rawstride-never-read.ARW");
+        for (key, own) in [
+            (RatingKey::Stars(3), rating(Some(3), None)),
+            (RatingKey::Label("Red"), rating(None, Some("Red"))),
+            (RatingKey::ClearLabel, rating(None, None)),
+        ] {
+            for result in [Ok(()), Err("fel".to_owned())] {
+                let mut store = RatingStore::default();
+                let mut writer = FakeWriter::default();
+                send_each(&mut store, &mut writer, &path, &[key]);
+                assert_eq!(store.shown(&path), Some(&own), "{key:?}");
+                assert_eq!(store.confirmed(&path), None);
+                let left = result.is_ok().then_some(&own);
+                store.written(1, &path, result.clone());
+                assert_eq!(store.shown(&path), left, "{key:?}");
+                assert_eq!(store.confirmed(&path), left, "{key:?}");
+            }
+        }
+    }
+
+    /// The undo of an X pressed before the read needs what the read found (ADR 0032 Q-E34).
+    #[test]
+    fn a_read_before_the_write_of_new_stars_tells_what_they_replace() {
+        let [a, b] = ["a", "b"].map(|name| image(&format!("rawstride-found-{name}.ARW")));
+        let paths = [a.clone(), b.clone()];
+        let in_files = [(a.clone(), rating(Some(4), Some("Red")))].into();
+        let mut store = RatingStore::default();
+        let mut writer = FakeWriter {
+            next_id: 5,
+            ..FakeWriter::default()
+        };
+        assert!(!store.stars_pending(&a));
+        assert_eq!(store.set(&a, RatingKey::Label("Blue")), Ok(()));
+        assert!(!store.stars_pending(&a));
+        store.read(3, &in_files, &paths);
+        assert_eq!(store.take_stars_found(), [], "the label is no new stars");
+
+        // Queued, then sent after the read; an image without a rating has no stars.
+        assert_eq!(store.set_many(&paths, RatingKey::Reject), Ok(2));
+        assert!(store.stars_pending(&a) && store.stars_pending(&b));
+        let found = [(a.clone(), Some(4)), (b.clone(), None)];
+        store.read(3, &in_files, &paths);
+        assert_eq!(store.take_stars_found(), found);
+        assert_eq!(store.take_stars_found(), [], "taken once");
+        store.pump(&mut writer);
+        store.read(4, &in_files, &paths);
+        assert_eq!(store.take_stars_found(), found);
+        // Values from the catalog are not read from the file.
+        store.read(0, &in_files, &paths);
+        assert_eq!(store.take_stars_found(), []);
+
+        // A read that no tab waits for tells it as well, for the images it names.
+        store.read_dropped(4, &in_files);
+        assert_eq!(store.take_stars_found(), found[..1]);
+        // A read sent after the writes has seen them.
+        store.read_dropped(7, &in_files);
+        store.read(7, &in_files, &paths);
+        assert_eq!(store.take_stars_found(), []);
+        assert!(!store.stars_pending(&a));
+    }
+
+    /// A sent write of the model.
+    struct ModelWrite {
+        path: PathBuf,
+        change: RatingChange,
+        /// The number of the last read of the path since the write.
+        read: Option<RequestId>,
+    }
+
+    /// The store without its bookkeeping: every lookup searches the writes, and what is shown is
+    /// made anew each time, half by half.
     #[derive(Default)]
     struct Model {
-        /// Confirmed and shown.
-        entries: HashMap<PathBuf, (Option<Rating>, Option<Rating>)>,
-        queued: Vec<(PathBuf, Rating)>,
-        sent: BTreeMap<RequestId, (PathBuf, Rating)>,
+        /// What each known path is confirmed to have.
+        confirmed: HashMap<PathBuf, Option<Rating>>,
+        queued: Vec<(PathBuf, RatingChange)>,
+        sent: BTreeMap<RequestId, ModelWrite>,
         failures: Vec<(String, String)>,
     }
 
     impl Model {
-        fn current(&self, path: &Path) -> Rating {
-            let entry = self.entries.get(path).cloned().unwrap_or_default();
-            entry.1.or(entry.0).unwrap_or_default()
+        /// The changes on top of what is confirmed, the newest first.
+        fn waiting(&self, path: &Path) -> Vec<&RatingChange> {
+            let queued = self.queued.iter().filter(|write| write.0 == path);
+            let sent =
+                self.sent.iter().rev().filter(|(id, write)| {
+                    write.path == path && write.read.is_none_or(|r| r < **id)
+                });
+            queued
+                .map(|write| &write.1)
+                .chain(sent.map(|(_, write)| &write.change))
+                .collect()
         }
 
-        fn put(&mut self, path: &Path, rating: Rating) {
-            self.entries.entry(path.to_path_buf()).or_default().1 = Some(rating.clone());
+        fn shown(&self, path: &Path) -> Option<Rating> {
+            let confirmed = self.confirmed.get(path).cloned().flatten();
+            let waiting = self.waiting(path);
+            if waiting.is_empty() {
+                return confirmed;
+            }
+            let confirmed = confirmed.unwrap_or_default();
+            Some(Rating {
+                stars: waiting
+                    .iter()
+                    .find_map(|change| change.stars)
+                    .unwrap_or(confirmed.stars),
+                label: waiting
+                    .iter()
+                    .find_map(|change| change.label.clone())
+                    .unwrap_or(confirmed.label),
+            })
+        }
+
+        fn put(&mut self, path: &Path, change: RatingChange) {
+            self.confirmed.entry(path.to_path_buf()).or_default();
             match self.queued.iter_mut().find(|write| write.0 == path) {
-                Some(write) => write.1 = rating,
-                None => self.queued.push((path.to_path_buf(), rating)),
+                Some((_, queued)) => {
+                    queued.stars = change.stars.or(queued.stars);
+                    queued.label = change.label.or(queued.label.take());
+                }
+                None => self.queued.push((path.to_path_buf(), change)),
             }
         }
 
         fn set_many(&mut self, paths: &[PathBuf], key: RatingKey) {
-            let currents: Vec<_> = paths.iter().map(|path| self.current(path)).collect();
-            // A batch toggles as one image that has the value only when all have it.
-            let all = currents.iter().all(|rating| match key {
-                RatingKey::Label(label) => rating.label.as_deref() == Some(label),
-                _ => rating.stars == Some(-1),
-            });
-            for (path, mut rating) in paths.iter().zip(currents) {
+            // A batch takes a label or a reject away only when all have it.
+            let all = paths.iter().all(|path| {
+                let shown = self.shown(path).unwrap_or_default();
                 match key {
-                    RatingKey::Label(_) if !all => rating.label = None,
-                    RatingKey::Reject if !all => rating.stars = None,
-                    _ => {}
+                    RatingKey::Label(label) => shown.label.as_deref() == Some(label),
+                    _ => shown.stars == Some(-1),
                 }
-                self.put(path, apply(&rating, key));
+            });
+            let stars = |stars| RatingChange {
+                stars: Some(stars),
+                label: None,
+            };
+            let label = |label| RatingChange {
+                stars: None,
+                label: Some(label),
+            };
+            let change = match key {
+                RatingKey::Stars(0) => stars(None),
+                RatingKey::Stars(count) => stars(Some(count as i8)),
+                RatingKey::Reject => stars(if all { None } else { Some(-1) }),
+                RatingKey::ClearLabel => label(None),
+                RatingKey::Label(name) => label(if all { None } else { Some(name.to_owned()) }),
+            };
+            for path in paths {
+                self.put(path, change.clone());
             }
         }
 
@@ -1695,20 +2274,7 @@ mod tests {
             self.queued.iter().any(|write| write.0 == path)
         }
 
-        fn newer(&self, path: &Path, id: RequestId) -> bool {
-            self.is_queued(path)
-                || self
-                    .sent
-                    .iter()
-                    .any(|(sent, write)| *sent > id && write.0 == path)
-        }
-
-        fn fail(&mut self, path: &Path, newer: bool, error: &str) -> String {
-            if let Some(entry) = self.entries.get_mut(path)
-                && !newer
-            {
-                entry.1 = entry.0.clone();
-            }
+        fn fail(&mut self, path: &Path, error: &str) -> String {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             self.failures.push((name.clone(), error.to_owned()));
             failure_message(&name, error)
@@ -1716,16 +2282,17 @@ mod tests {
 
         fn pump(&mut self, writer: &mut FakeWriter) -> Vec<String> {
             let mut failures = Vec::new();
-            while let Some((path, rating)) = self.queued.first().cloned() {
-                match writer.write_rating(path.clone(), rating.clone()) {
+            while let Some((path, change)) = self.queued.first().cloned() {
+                match writer.write_rating(path.clone(), change.clone()) {
                     Ok(id) => {
                         self.queued.remove(0);
-                        self.sent.insert(id, (path, rating));
+                        let read = None;
+                        self.sent.insert(id, ModelWrite { path, change, read });
                     }
                     Err(SubmitError::QueueFull) => break,
                     Err(SubmitError::Stopped) => {
                         self.queued.remove(0);
-                        failures.push(self.fail(&path, false, worker_stopped_text()));
+                        failures.push(self.fail(&path, worker_stopped_text()));
                     }
                 }
             }
@@ -1738,46 +2305,48 @@ mod tests {
             path: &Path,
             result: Result<(), String>,
         ) -> Option<String> {
-            if self.sent.get(&id)?.0 != path {
+            if self.sent.get(&id)?.path != path {
                 return None;
             }
-            let (_, rating) = self.sent.remove(&id)?;
-            let newer = self.newer(path, id);
+            let write = self.sent.remove(&id)?;
             if let Err(error) = result {
-                return Some(self.fail(path, newer, &error));
+                return Some(self.fail(path, &error));
             }
-            if let Some(entry) = self.entries.get_mut(path) {
-                entry.0 = Some(rating);
-                if !newer {
-                    entry.1 = entry.0.clone();
-                }
+            let confirmed = self
+                .confirmed
+                .get_mut(path)?
+                .get_or_insert_with(Rating::default);
+            if let Some(stars) = write.change.stars {
+                confirmed.stars = stars;
+            }
+            if let Some(label) = write.change.label {
+                confirmed.label = label;
             }
             None
         }
 
         fn read(&mut self, id: RequestId, ratings: &HashMap<PathBuf, Rating>, paths: &[PathBuf]) {
             for path in paths {
-                let newer = self.newer(path, id);
-                let entry = self.entries.entry(path.clone()).or_default();
-                entry.0 = ratings.get(path).cloned();
-                if !newer {
-                    entry.1 = entry.0.clone();
+                self.confirmed
+                    .insert(path.clone(), ratings.get(path).cloned());
+                for write in self.sent.values_mut().filter(|write| write.path == *path) {
+                    write.read = Some(id);
                 }
             }
         }
 
         fn fail_sent(&mut self) -> Vec<String> {
             let mut failures = Vec::new();
-            while let Some((id, (path, _))) = self.sent.pop_first() {
-                let newer = self.newer(&path, id);
-                failures.push(self.fail(&path, newer, worker_stopped_text()));
+            while let Some((_, write)) = self.sent.pop_first() {
+                failures.push(self.fail(&write.path, worker_stopped_text()));
             }
             failures
         }
 
         fn pending_paths(&self) -> Vec<PathBuf> {
             let mut paths: Vec<PathBuf> = Vec::new();
-            for (path, _) in self.sent.values().chain(&self.queued) {
+            let sent = self.sent.values().map(|write| &write.path);
+            for path in sent.chain(self.queued.iter().map(|write| &write.0)) {
                 if !paths.contains(path) {
                     paths.push(path.clone());
                 }
@@ -1848,7 +2417,7 @@ mod tests {
                 0 | 1 => {
                     assert_eq!(store.set(&path, key), Ok(()));
                     model.failures.clear();
-                    model.put(&path, apply(&model.current(&path), key));
+                    model.set_many(std::slice::from_ref(&path), key);
                 }
                 2..=4 => {
                     assert_eq!(store.set_many(&some, key), Ok(some.len()));
@@ -1856,9 +2425,9 @@ mod tests {
                     model.set_many(&some, key);
                 }
                 5 => {
-                    assert_eq!(store.restore(&path, loaded_rating(2)), Ok(()));
+                    assert_eq!(store.restore(&path, Some(2)), Ok(()));
                     model.failures.clear();
-                    model.put(&path, loaded_rating(2));
+                    model.put(&path, RatingChange::of_stars(Some(2)));
                 }
                 6..=8 => {
                     let mut responses: Vec<_> = (0..random(5))
@@ -1886,7 +2455,7 @@ mod tests {
                 9..=12 => {
                     // Sometimes for another path than the one sent.
                     let path = match model.sent.get(&id) {
-                        Some((sent, _)) if random(8) != 0 => sent.clone(),
+                        Some(write) if random(8) != 0 => write.path.clone(),
                         _ => path,
                     };
                     let result = match random(3) {
@@ -1894,12 +2463,12 @@ mod tests {
                         _ => Ok(()),
                     };
                     assert_eq!(
-                        store.sent_rating(id, &path),
+                        store.sent_change(id, &path),
                         model
                             .sent
                             .get(&id)
-                            .filter(|write| write.0 == path)
-                            .map(|write| write.1.clone())
+                            .filter(|write| write.path == path)
+                            .map(|write| write.change.clone())
                     );
                     assert_eq!(
                         store.written(id, &path, result.clone()),
@@ -1908,10 +2477,14 @@ mod tests {
                     );
                 }
                 13 => {
+                    let labels = [None, Some("Red"), Some("Zu prüfen")];
                     let ratings = some
                         .iter()
                         .skip(1)
-                        .map(|path| (path.clone(), loaded_rating(random(6) as i8)))
+                        .map(|path| {
+                            let label = labels[random(labels.len())];
+                            (path.clone(), rating(Some(random(6) as i8), label))
+                        })
                         .collect();
                     store.read(id, &ratings, &some);
                     model.read(id, &ratings, &some);
@@ -1920,7 +2493,7 @@ mod tests {
                     let pending = model.pending_paths();
                     store.prune(|kept| kept == path);
                     model
-                        .entries
+                        .confirmed
                         .retain(|kept, _| *kept == path || pending.contains(kept));
                 }
                 _ if random(10) == 0 => {
@@ -1937,20 +2510,27 @@ mod tests {
             assert_eq!(store.pending_paths(), model.pending_paths(), "{step}");
             assert_eq!(store.failure_text(), model.failure_text(), "{step}");
             for path in &images {
-                let entry = model.entries.get(path);
+                let entry = model
+                    .confirmed
+                    .get(path)
+                    .map(|confirmed| (confirmed.clone(), model.shown(path)));
                 assert_eq!(store.contains(path), entry.is_some(), "{step}");
                 assert_eq!(
                     store
                         .entries
                         .get(path)
                         .map(|entry| (entry.confirmed.clone(), entry.shown.clone())),
-                    entry.cloned(),
+                    entry,
                     "{step}"
                 );
                 assert_eq!(store.is_queued(path), model.is_queued(path), "{step}");
                 // The number of unanswered writes, also when they are several.
-                let writes = model.queued.iter().chain(model.sent.values());
-                let count = writes.filter(|write| write.0 == *path).count();
+                let count = model.queued.iter().filter(|write| write.0 == *path).count()
+                    + model
+                        .sent
+                        .values()
+                        .filter(|sent| sent.path == *path)
+                        .count();
                 assert_eq!(store.is_pending(path), count != 0, "{step}");
                 assert_eq!(
                     store.pending_counts.get(path).copied().unwrap_or(0),

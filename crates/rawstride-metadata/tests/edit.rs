@@ -19,10 +19,10 @@ use rawstride_metadata::edit::{Edit, EditError, EditOptions};
 use rawstride_metadata::iim::Fallback;
 use rawstride_metadata::journal::Journal;
 use rawstride_metadata::reconcile::IimDigest;
-use rawstride_metadata::safe_write::{NoImageCheck, Stage, WriteReport};
+use rawstride_metadata::safe_write::{NoImageCheck, OriginalState, Stage, WriteReport};
 use rawstride_metadata::value::{ConflictRule, Value};
 use rawstride_metadata::write_plan::WriteNotice;
-use rawstride_metadata::{ExifTool, Rating, WriteError};
+use rawstride_metadata::{ExifTool, Rating, RatingChange, WriteError};
 
 /// The small baseline JPEG of `crates/rawstride-thumbcache/src/jpeg_fixture.rs`, copied.
 const SMALL: &[u8] = &[
@@ -137,6 +137,26 @@ impl Scratch {
         file
     }
 
+    /// A RAW without a sidecar, with three stars set in the camera: the small JPEG under a RAW
+    /// name, with the stars in its own XMP.
+    fn raw_with_camera_stars(&self, et: &mut ExifTool) -> PathBuf {
+        let jpeg = self.dir.join("TN0002.jpg");
+        std::fs::write(&jpeg, SMALL).unwrap();
+        write(et, &jpeg, &["-XMP-xmp:Rating=3"]);
+        let raw = self.dir.join("TN0002.ARW");
+        std::fs::rename(&jpeg, &raw).unwrap();
+        let read = et.read_metadata(&raw, Fallback::Windows1252).unwrap();
+        assert_eq!(
+            read.reconciled
+                .metadata
+                .get("xmp:Rating")
+                .map(|stored| stored.value.clone()),
+            Some(Value::Number("3".to_string())),
+            "precondition"
+        );
+        raw
+    }
+
     /// No `pwtmp`/`pwbak` file in the folder and an empty journal.
     fn assert_clean(&self) {
         let leftovers: Vec<String> = std::fs::read_dir(&self.dir)
@@ -152,16 +172,26 @@ impl Scratch {
         assert_eq!(entries, Vec::<PathBuf>::new(), "journal entries left over");
     }
 
-    /// Writes `rating` with the default options and `NoImageCheck`.
+    /// Writes both halves of `rating` with the default options and `NoImageCheck`.
     fn rate(
         &self,
         et: &mut ExifTool,
         image: &Path,
         rating: &Rating,
     ) -> Result<WriteReport, EditError> {
+        self.change(et, image, &RatingChange::of_both(rating.clone()))
+    }
+
+    /// Writes `change` with the default options and `NoImageCheck`.
+    fn change(
+        &self,
+        et: &mut ExifTool,
+        image: &Path,
+        change: &RatingChange,
+    ) -> Result<WriteReport, EditError> {
         et.write_rating_safely(
             image,
-            rating,
+            change,
             &EditOptions::default(),
             &NoImageCheck,
             &self.journal,
@@ -596,6 +626,120 @@ fn a_raw_sidecar_holds_the_label_a_reject_and_a_clear() {
     assert_eq!(tag(&mut et, &sidecar, "XMP-xmp:Rating"), "-");
     assert_eq!(tag(&mut et, &sidecar, "XMP-xmp:Label"), "-");
     assert_eq!(std::fs::read(&raw).unwrap(), FAKE_RAW, "RAW untouched");
+    s.assert_clean();
+    s.remove();
+}
+
+fn label(label: Option<&str>) -> RatingChange {
+    RatingChange::of_label(label.map(str::to_string))
+}
+
+/// A star write keeps the label another program has saved since the folder was read, also one
+/// RawStride does not know, and a label write keeps the stars, in a JPEG and in a RAW's sidecar
+/// (ADR 0032 Q-E34).
+#[test]
+fn a_change_of_one_half_keeps_what_the_file_has_in_the_other() {
+    let mut et = exiftool();
+    let s = Scratch::new("one-half");
+    let raw = s.raw();
+    let jpeg = s.jpeg();
+    for (image, target) in [(&raw, &s.dir.join("TN0001.xmp")), (&jpeg, &jpeg)] {
+        let both = RatingChange::of_both(rating(Some(3), Some("Red")));
+        assert_report(s.change(&mut et, image, &both), written(target));
+
+        for (new, stars) in [("Blue", Some(5)), ("Zu prüfen", None), ("Blue", Some(-1))] {
+            write(&mut et, target, &[&format!("-XMP-xmp:Label={new}")]);
+            assert_report(
+                s.change(&mut et, image, &RatingChange::of_stars(stars)),
+                written(target),
+            );
+            assert_eq!(read_rating(&mut et, image), Some(rating(stars, Some(new))));
+        }
+
+        for (stars, new) in [("2", Some("Green")), ("4", None), ("-1", Some("Red"))] {
+            write(&mut et, target, &[&format!("-XMP-xmp:Rating={stars}")]);
+            assert_report(s.change(&mut et, image, &label(new)), written(target));
+            assert_eq!(
+                read_rating(&mut et, image),
+                Some(rating(stars.parse().ok(), new))
+            );
+        }
+    }
+    assert_eq!(std::fs::read(&raw).unwrap(), FAKE_RAW);
+    s.assert_clean();
+    s.remove();
+}
+
+/// Removing what is not there writes nothing, whatever the other half has.
+#[test]
+fn removing_a_half_the_file_does_not_have_is_unchanged() {
+    let mut et = exiftool();
+    let s = Scratch::new("remove-missing");
+    let raw = s.raw();
+    let sidecar = s.dir.join("TN0001.xmp");
+    let no_stars = RatingChange::of_stars(None);
+    for change in [&no_stars, &label(None)] {
+        assert_report(s.change(&mut et, &raw, change), WriteReport::Unchanged);
+        assert!(!sidecar.exists());
+    }
+
+    write(&mut et, &sidecar, &["-XMP-xmp:Label=Red"]);
+    assert_report(s.change(&mut et, &raw, &no_stars), WriteReport::Unchanged);
+    assert_eq!(read_rating(&mut et, &raw), Some(rating(None, Some("Red"))));
+    write(&mut et, &sidecar, &["-XMP-xmp:Label=", "-XMP-xmp:Rating=2"]);
+    assert_report(
+        s.change(&mut et, &raw, &label(None)),
+        WriteReport::Unchanged,
+    );
+    assert_eq!(read_rating(&mut et, &raw), Some(rating(Some(2), None)));
+    s.assert_clean();
+    s.remove();
+}
+
+/// A RAW with the camera's stars in it (`known-limits.md`) and no sidecar: a label key writes the
+/// label only.
+#[test]
+fn a_label_on_a_raw_with_the_cameras_stars_does_not_write_them() {
+    let mut et = exiftool();
+    let s = Scratch::new("camera-stars-label");
+    let raw = s.raw_with_camera_stars(&mut et);
+    let bytes = std::fs::read(&raw).unwrap();
+    let sidecar = s.dir.join("TN0002.xmp");
+
+    assert_report(
+        s.change(&mut et, &raw, &label(Some("Green"))),
+        written(&sidecar),
+    );
+
+    assert_eq!(tag(&mut et, &sidecar, "XMP-xmp:Rating"), "-");
+    assert_eq!(
+        read_rating(&mut et, &raw),
+        Some(rating(None, Some("Green")))
+    );
+    assert_eq!(std::fs::read(&raw).unwrap(), bytes);
+    s.assert_clean();
+    s.remove();
+}
+
+/// No stars on a RAW with the camera's stars and no sidecar: the write fails, since ExifTool makes
+/// no sidecar that would hold nothing. No sidecar is left, and the RAW is not changed.
+#[test]
+fn no_stars_on_a_raw_with_the_cameras_stars_fails_and_makes_no_sidecar() {
+    let mut et = exiftool();
+    let s = Scratch::new("camera-stars-zero");
+    let raw = s.raw_with_camera_stars(&mut et);
+    let bytes = std::fs::read(&raw).unwrap();
+
+    match s.change(&mut et, &raw, &RatingChange::of_stars(None)) {
+        Err(EditError::Write(error)) => {
+            assert_eq!(error.stage, Stage::WriteCopy, "{error}");
+            assert_eq!(error.original, OriginalState::Intact, "{error}");
+        }
+        other => panic!("expected a write error in WriteCopy, got {other:?}"),
+    }
+
+    assert!(!s.dir.join("TN0002.xmp").exists());
+    assert_eq!(std::fs::read(&raw).unwrap(), bytes);
     s.assert_clean();
     s.remove();
 }

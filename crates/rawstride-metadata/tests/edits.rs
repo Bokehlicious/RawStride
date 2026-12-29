@@ -20,7 +20,7 @@ use rawstride_metadata::value::{ConflictRule, LangAlt, PositionSource, StructVal
 use rawstride_metadata::variables::VariableError;
 use rawstride_metadata::write_plan::WriteNotice;
 use rawstride_metadata::{
-    ExifTool, ImagePosition, ImageTime, ImageZone, PositionOrigin, Rating, TimeAndPosition,
+    ExifTool, ImagePosition, ImageTime, ImageZone, PositionOrigin, RatingChange, TimeAndPosition,
 };
 
 /// The small baseline JPEG of `crates/rawstride-thumbcache/src/jpeg_fixture.rs`, copied.
@@ -956,13 +956,9 @@ impl Scratch {
 
     /// Writes `stars` with the default options and `NoImageCheck`.
     fn star(&self, et: &mut ExifTool, image: &Path, stars: i8) -> WriteReport {
-        let rating = Rating {
-            stars: Some(stars),
-            label: None,
-        };
         et.write_rating_safely(
             image,
-            &rating,
+            &RatingChange::of_stars(Some(stars)),
             &EditOptions::default(),
             &NoImageCheck,
             &self.journal,

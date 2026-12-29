@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T709](T709-a-rating-key-writes-its-own-half.md) | H2: a rating key writes only the half it changes | Open |
+| [T709](T709-a-rating-key-writes-its-own-half.md) | H2: a rating key writes only the half it changes | Ready for review |
 | [T708](T708-a-sidecar-changed-meanwhile.md) | H2: a sidecar another program saves meanwhile is not overwritten | Blocked |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 

@@ -7809,7 +7809,7 @@ mod tests {
 
     use rawstride_metadata::{
         BackendFactory, CameraData, CaptureTimeChange, CaptureTimeReport, FocusPoint, FolderValues,
-        MIN_EXIFTOOL_VERSION, MetadataBackend, ToolVersion,
+        MIN_EXIFTOOL_VERSION, MetadataBackend, RatingChange, ToolVersion,
         edit::{Edit, EditError, EditOptions, EditReport},
         iim::Fallback,
         journal::Journal,
@@ -7888,7 +7888,7 @@ mod tests {
         fn write_rating_safely(
             &mut self,
             _: &Path,
-            _: &Rating,
+            _: &RatingChange,
             _: &EditOptions,
             _: &dyn ImageCheck,
             _: &Journal,
