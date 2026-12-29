@@ -38,27 +38,29 @@
 //! checksum, and which Exif fields the plan may update exist (the "both ways" fields and the
 //! Microsoft rating fields), and from the primary XMP whether it has `xmp:RatingPercent` and a flat
 //! `lr:hierarchicalSubject`; for a manufacturer RAW no IIM and no Exif, because the plan never
-//! writes the RAW file and its sidecar holds neither (§4.2).
+//! writes the RAW file and its sidecar holds neither (§4.2). Which entries only that list has is
+//! found after the reconciliation, which gives the file's keywords (§8, Q24).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value as Json};
 
 use crate::cr3_layout::{WITHOUT_IMAGE_DATA, ends_with_image_data};
 use crate::date::{DateError, IptcDate, XmpCaptureTime};
+use crate::edit::list_entries;
 use crate::iim::{self, CodedCharset, Fallback};
 use crate::iim_read::{iim_values, parse_block};
 use crate::properties::{self, Occurrence, ValueKind};
 use crate::reconcile::{
-    ExifFields, FileKind, IimDigest, IimRead, Notice, Readings, Reconciled, reconcile,
+    ExifFields, FileKind, IimDigest, IimRead, Notice, Readings, Reconciled, reconcile, same_value,
 };
 use crate::time_and_position::{
     ImagePosition, ImageTime, ImageZone, TimeAndPosition, XmpTimeParts, nanoseconds,
 };
 use crate::value::{LOCATION_POSITION, LangAlt, Metadata, Origin, StructValue, Value};
 use crate::variables::VariableValues;
-use crate::write_plan::{ExifPresent, FileState, XmpPresent};
+use crate::write_plan::{ExifPresent, FileState, KEYWORDS, XmpPresent};
 use crate::{Error, ExifTool, Result};
 
 /// The language of the Lang Alt entry ExifTool names without a language suffix.
@@ -925,7 +927,7 @@ fn metadata_from_objects(
         .and_then(Json::as_str)
         .and_then(XmpCaptureTime::parse);
     let mut exif = exif_fields(file, fallback);
-    let state = file_state(kind, iim.as_ref(), &exif, file, xmp_present);
+    let mut state = file_state(kind, iim.as_ref(), &exif, file, xmp_present);
     if let Some(time) = capture_time {
         exif.date_time_original = Some(time.local);
         exif.sub_sec_time_original = time.fraction.or(exif.sub_sec_time_original);
@@ -950,6 +952,10 @@ fn metadata_from_objects(
     for id in qualified {
         reconciled.metadata.mark_qualified(id);
         file_notices.push(FileNotice::ListWithQualifiers(id.to_string()));
+    }
+    if let Some(entries) = primary_xmp.and_then(flat_hierarchy) {
+        state.xmp_present.own_hierarchical_entries =
+            own_hierarchical_entries(&entries, &reconciled.metadata);
     }
     let read = MetadataRead {
         reconciled,
@@ -1197,26 +1203,87 @@ fn qualified_lists(object: &Map<String, Json>) -> Vec<&'static str> {
 }
 
 /// What the primary XMP `object` has outside the property table (ADR 0007 §6.3 Q16, §8 Q15):
-/// `xmp:RatingPercent`, and an `lr:hierarchicalSubject` that is flat: one text or a list of texts,
-/// at least one entry, none holding `|`, and no qualifier key (a key that starts with its name and
-/// goes on with an ASCII upper-case letter, as in [`qualified_lists`]).
+/// `xmp:RatingPercent`, and an `lr:hierarchicalSubject` that is flat. Its own entries are not known
+/// before the reconciliation ([`own_hierarchical_entries`]).
 fn xmp_present(object: &Map<String, Json>) -> XmpPresent {
+    XmpPresent {
+        rating_percent: object.contains_key("XMP-xmp:RatingPercent"),
+        flat_hierarchical_subject: flat_hierarchy(object).is_some(),
+        own_hierarchical_entries: Vec::new(),
+    }
+}
+
+/// The entries of the primary XMP's `lr:hierarchicalSubject` when it is flat: one text or a list of
+/// texts, at least one entry, none holding `|`, and no qualifier key (a key that starts with its
+/// name and goes on with an ASCII upper-case letter, as in [`qualified_lists`]).
+fn flat_hierarchy(object: &Map<String, Json>) -> Option<Vec<&str>> {
     const HIERARCHY: &str = "XMP-lr:HierarchicalSubject";
-    let is_flat = |entry: &Json| matches!(entry, Json::String(text) if !text.contains('|'));
-    let entries_flat = match object.get(HIERARCHY) {
-        Some(Json::Array(entries)) => !entries.is_empty() && entries.iter().all(is_flat),
-        Some(entry @ Json::String(_)) => is_flat(entry),
-        _ => false,
+    let entries = match object.get(HIERARCHY)? {
+        Json::Array(entries) => entries.as_slice(),
+        entry => std::slice::from_ref(entry),
     };
+    let texts: Option<Vec<&str>> = entries
+        .iter()
+        .map(|entry| entry.as_str().filter(|text| !text.contains('|')))
+        .collect();
     let has_qualifier = object.keys().any(|key| {
         key.strip_prefix(HIERARCHY)
             .and_then(|rest| rest.chars().next())
             .is_some_and(|next| next.is_ascii_uppercase())
     });
-    XmpPresent {
-        rating_percent: object.contains_key("XMP-xmp:RatingPercent"),
-        flat_hierarchical_subject: entries_flat && !has_qualifier,
+    texts.filter(|texts| !texts.is_empty() && !has_qualifier)
+}
+
+/// The `entries` of a flat `lr:hierarchicalSubject` that are not among the file's keywords, in the
+/// file's order, each once (ADR 0007 §8, Q24). The file's keywords are the value of Keywords in
+/// `metadata` and every value of a conflict on it.
+///
+/// An entry is among them when each of its pieces, as the user sees them ([`list_entries`]), is a
+/// piece of one of them, so an entry of white space always is; and when it is the full text of a
+/// keyword that IIM holds cut to its byte limit.
+fn own_hierarchical_entries(entries: &[&str], metadata: &Metadata) -> Vec<String> {
+    let stored = metadata.get(KEYWORDS);
+    let shown = stored.map(|stored| (stored.origin, &stored.value));
+    let in_conflicts = metadata
+        .conflicts()
+        .iter()
+        .filter(|conflict| conflict.property == KEYWORDS)
+        .flat_map(|conflict| &conflict.values)
+        .map(|(origin, value)| (*origin, value));
+    let keywords: Vec<(Origin, &String)> = shown
+        .into_iter()
+        .chain(in_conflicts)
+        .flat_map(|(origin, value)| {
+            let texts = match value {
+                Value::List(texts) => texts.as_slice(),
+                Value::Text(text) => std::slice::from_ref(text),
+                _ => &[],
+            };
+            texts.iter().map(move |text| (origin, text))
+        })
+        .collect();
+    let pieces: BTreeSet<String> = keywords
+        .iter()
+        .flat_map(|(_, keyword)| list_entries(keyword))
+        .collect();
+    let is_cut_in_iim = |entry: &str| {
+        let entry = Value::Text(entry.to_string());
+        keywords.iter().any(|(origin, keyword)| {
+            *origin == Origin::Iim && same_value(KEYWORDS, &entry, &Value::Text((*keyword).clone()))
+        })
+    };
+    let mut own: Vec<String> = Vec::new();
+    for &entry in entries {
+        if list_entries(entry)
+            .iter()
+            .any(|piece| !pieces.contains(piece))
+            && !is_cut_in_iim(entry)
+            && !own.iter().any(|known| known == entry)
+        {
+            own.push(entry.to_string());
+        }
     }
+    own
 }
 
 /// The value of the property or field named `et_name` in `object`; `None` when it is absent or
@@ -1558,7 +1625,7 @@ mod tests {
     use crate::date::{Time, Zone};
     use crate::edit::{Edit, EditError, PositionEdit, apply_edits, matched_edits};
     use crate::iim_read::IimNotice;
-    use crate::value::ValueError;
+    use crate::value::{Conflict, ConflictRule, ValueError};
     use crate::write_plan::{self, WriteSettings};
 
     fn object(json: &str) -> Map<String, Json> {
@@ -2393,6 +2460,139 @@ mod tests {
         ));
         assert!(!xmp_present(&object(r#"{"XMP-lr:HierarchicalSubject": ["a"]}"#)).rating_percent);
         assert_eq!(xmp_present(&object("{}")), XmpPresent::default());
+    }
+
+    /// The entries that only the hierarchical list has, for a JPEG with this XMP and for a RAW
+    /// with it in its sidecar, which must be the same.
+    fn own_entries(xmp: &str) -> Vec<String> {
+        let xmp = object(xmp);
+        let own = |image: &str, file, sidecar, kind| {
+            undamaged(image, file, sidecar, kind)
+                .unwrap()
+                .metadata
+                .0
+                .state
+                .xmp_present
+                .own_hierarchical_entries
+        };
+        let jpeg = own("a.jpg", xmp.clone(), None, FileKind::Jpeg);
+        let raw = own("a.arw", Map::new(), Some(xmp), FileKind::Raw);
+        assert_eq!(jpeg, raw);
+        jpeg
+    }
+
+    #[test]
+    fn the_entries_that_only_a_flat_hierarchy_has_are_its_own() {
+        for (keywords, hierarchy, own) in [
+            (r#"["a", "b"]"#, r#"["a", "b"]"#, &[][..]),
+            // In the file's order, each once.
+            (
+                r#"["a", "b"]"#,
+                r#"["z", "b", "x", "a", "z", "b"]"#,
+                &["z", "x"],
+            ),
+            (r#"["a", "a"]"#, r#"["a", "x"]"#, &["x"]),
+            // One text, not a list.
+            (r#"["a"]"#, r#""x""#, &["x"]),
+            (r#"["a"]"#, r#""a""#, &[]),
+            // The keywords as one text are refused, so the user has seen none.
+            (r#""a""#, r#"["a", "x"]"#, &["a", "x"]),
+            // An entry with a comma is seen as its pieces.
+            (r#"["a, b"]"#, r#"["b", "a", "a,b", "c"]"#, &["c"]),
+            (r#"["a", "b"]"#, r#"["a, b", "a, x"]"#, &["a, x"]),
+            // Exact text: another case and another Unicode form are other entries.
+            (
+                r#"["a", "\u00e5"]"#,
+                r#"["A", "a\u030a"]"#,
+                &["A", "a\u{30a}"],
+            ),
+            (r#"["a"]"#, r#"[" a", "a ", " x"]"#, &[" x"]),
+            // Nothing but white space or commas is no entry, in either list.
+            (
+                r#"["a"]"#,
+                r#"["", " ", "\t", "\u00a0", " , ", "x"]"#,
+                &["x"],
+            ),
+            (r#"["", " "]"#, r#"[" ", "x"]"#, &["x"]),
+            (r#"["a"]"#, r#"["x\ny"]"#, &["x\ny"]),
+            // With levels the list is not touched, so it has none.
+            (r#"["a"]"#, r#"["x", "b|c"]"#, &[]),
+        ] {
+            let xmp = format!(
+                r#"{{"XMP-dc:Subject": {keywords}, "XMP-lr:HierarchicalSubject": {hierarchy}}}"#
+            );
+            assert_eq!(own_entries(&xmp), own, "{xmp}");
+        }
+        assert_eq!(
+            own_entries(r#"{"XMP-lr:HierarchicalSubject": ["x", "a"]}"#),
+            ["x", "a"]
+        );
+        assert_eq!(own_entries(r#"{"XMP-dc:Subject": ["a"]}"#), [""; 0]);
+        let qualified = r#"{"XMP-dc:Subject": ["a"], "XMP-lr:HierarchicalSubject": ["x"],
+            "XMP-lr:HierarchicalSubjectLang": "sv"}"#;
+        assert_eq!(own_entries(qualified), [""; 0]);
+    }
+
+    /// The keywords of the camera's XMP inside a RAW are the file's, also where the sidecar has
+    /// others and there is a conflict. The camera's own hierarchical list is not looked at.
+    #[test]
+    fn the_keywords_inside_a_raw_are_not_the_hierarchys_own() {
+        let camera = object(
+            r#"{"XMP-dc:Subject": ["camera"], "XMP-lr:HierarchicalSubject": ["other", "x"]}"#,
+        );
+        let hierarchy = r#""XMP-lr:HierarchicalSubject": ["camera", "side", "x"]"#;
+        for (sidecar, own) in [
+            (Some(format!("{{{hierarchy}}}")), &["side", "x"][..]),
+            (
+                Some(format!(r#"{{"XMP-dc:Subject": ["side"], {hierarchy}}}"#)),
+                &["x"],
+            ),
+            (None, &[]),
+        ] {
+            let sidecar = sidecar.map(|json| object(&json));
+            let read = undamaged("a.arw", camera.clone(), sidecar, FileKind::Raw).unwrap();
+            let state = read.metadata.0.state;
+            assert_eq!(state.xmp_present.own_hierarchical_entries, own);
+        }
+    }
+
+    #[test]
+    fn every_value_of_a_conflict_and_a_keyword_cut_in_iim_are_the_files_keywords() {
+        let list = |items: &[&str]| Value::List(items.iter().map(|i| i.to_string()).collect());
+        let metadata = |origin, items: &[&str]| {
+            let mut metadata = Metadata::new();
+            metadata.insert_read(KEYWORDS, list(items), origin).unwrap();
+            metadata
+        };
+        for rule in [ConflictRule::Xmp, ConflictRule::Iim, ConflictRule::Open] {
+            let mut both = metadata(Origin::XmpEmbedded, &["xmp"]);
+            both.add_conflict(Conflict {
+                property: KEYWORDS.to_string(),
+                values: vec![
+                    (Origin::XmpEmbedded, list(&["xmp"])),
+                    (Origin::Iim, list(&["iim"])),
+                ],
+                rule,
+            });
+            // Another property's conflict does not count.
+            both.add_conflict(Conflict {
+                property: "dc:creator".to_string(),
+                values: vec![(Origin::Iim, list(&["x"]))],
+                rule,
+            });
+            assert_eq!(
+                own_hierarchical_entries(&["iim", "x", "xmp"], &both),
+                ["x"],
+                "{rule:?}"
+            );
+        }
+
+        let full = format!("{}å and more, with a comma", "k".repeat(63));
+        let cut = "k".repeat(63);
+        let own = |origin| own_hierarchical_entries(&[&full, "x"], &metadata(origin, &["a", &cut]));
+        assert_eq!(own(Origin::Iim), ["x"]);
+        // XMP has no limit, so there the longer text is another keyword.
+        assert_eq!(own(Origin::XmpEmbedded), [full.as_str(), "x"]);
     }
 
     #[test]

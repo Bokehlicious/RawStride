@@ -51,6 +51,7 @@ fn state(kind: FileKind, xmp_present: bool) -> FileState {
         xmp_present: XmpPresent {
             rating_percent: xmp_present,
             flat_hierarchical_subject: xmp_present,
+            own_hierarchical_entries: Vec::new(),
         },
     }
 }
@@ -851,12 +852,28 @@ fn a_structure_with_a_value_cannot_be_given() {
 
 #[test]
 fn an_empty_or_unreadable_value_cannot_be_given() {
+    // A plan has no empty item in a list, but a write that had one could not be given.
+    let mut empty_items = WritePlan::new(true);
+    for (id, items) in [
+        ("dc:creator", &["a", "", "b"][..]),
+        ("dc:subject", &["a", ""]),
+    ] {
+        let def = properties::property(id).unwrap();
+        empty_items.write_xmp(&XmpWrite::Property {
+            def,
+            et_xmp: def.et_xmp.unwrap(),
+            value: Some(&list(items)),
+        });
+    }
+    empty_items.write_xmp(&XmpWrite::HierarchicalSubject(Some(&list(&["a", ""]))));
+    let city = properties::property("photoshop:City").unwrap();
+    empty_items.write_xmp(&XmpWrite::Property {
+        def: city,
+        et_xmp: city.et_xmp.unwrap(),
+        value: Some(&text("Lund")),
+    });
     assert_not_given(
-        &plan_of(&[
-            ("dc:creator", Some(list(&["a", "", "b"]))),
-            ("dc:subject", Some(list(&["a", ""]))),
-            ("photoshop:City", Some(text("Lund"))),
-        ]),
+        &empty_items,
         &[
             ("dc:creator", NotGivenReason::EmptyItem),
             ("dc:subject", NotGivenReason::EmptyItem),
@@ -888,6 +905,73 @@ fn an_empty_or_unreadable_value_cannot_be_given() {
         &plan_at("x", "x", Some("x")),
         &[latitude, longitude, altitude],
     );
+}
+
+/// The arguments leave out the empty items of a list, so the values do too.
+#[test]
+fn a_list_is_given_without_its_empty_items() {
+    let plan = plan_of(&[
+        ("dc:creator", Some(list(&["a", "", "b"]))),
+        ("dc:subject", Some(list(&["a", "  "]))),
+        ("Iptc4xmpExt:ModelAge", Some(list(&["\0"]))),
+    ]);
+    assert_given(
+        &plan,
+        &[
+            ("Iptc4xmpExt:ModelAge", None),
+            ("dc:creator", values(&["a", "b"])),
+            ("dc:subject", values(&["a"])),
+            ("lr:hierarchicalSubject", values(&["a"])),
+        ],
+    );
+}
+
+/// The plan for a RAW file whose flat hierarchical list has these entries of its own.
+fn plan_with_own(own: &[&str], keywords: Option<&[&str]>) -> WritePlan {
+    let mut metadata = Metadata::new();
+    match keywords {
+        Some(keywords) => metadata.set("dc:subject", list(keywords)).unwrap(),
+        None => metadata.clear("dc:subject").unwrap(),
+    }
+    let mut state = state(FileKind::Raw, true);
+    state.xmp_present.own_hierarchical_entries =
+        own.iter().map(|entry| (*entry).to_owned()).collect();
+    plan(&metadata, &state, WriteSettings::default()).unwrap()
+}
+
+#[test]
+fn the_hierarchys_own_entries_are_given_after_the_keywords() {
+    let own = ["x", "å\nb\\", "c, d"];
+    for (keywords, subject, hierarchy) in [
+        (
+            Some(&["b", "x"][..]),
+            values(&["b", "x"]),
+            &["b", "x", "å\nb\\", "c, d"][..],
+        ),
+        (None, None, &own),
+    ] {
+        assert_given(
+            &plan_with_own(&own, keywords),
+            &[
+                ("dc:subject", subject),
+                ("lr:hierarchicalSubject", values(hierarchy)),
+            ],
+        );
+    }
+
+    // A template writes the keywords the same way.
+    let mut metadata = old_metadata();
+    template::apply(&template(), &mut metadata).unwrap();
+    let mut state = state(FileKind::Raw, true);
+    state.xmp_present.own_hierarchical_entries = vec!["x".to_owned()];
+    let plan = plan(&metadata, &state, WriteSettings::default()).unwrap();
+    let changes = given(&plan);
+    let hierarchy = changes
+        .iter()
+        .find(|change| change.property == "lr:hierarchicalSubject")
+        .unwrap();
+    let expected = values(&["kept", "gone", "from a template", "x"]).unwrap();
+    assert_eq!(hierarchy.action, Action::SetValue(&expected));
 }
 
 /// ExifTool makes something else of these, or refuses them.
@@ -1190,6 +1274,21 @@ fn exiftool_reads_the_same_from_the_values_and_the_arguments() {
         (
             "the same keyword twice",
             plan_of(&[("dc:subject", Some(list(&["a", "a"])))]),
+        ),
+        (
+            "empty entries",
+            plan_of(&[
+                ("dc:creator", Some(list(&["", "a", " ", "b", ""]))),
+                ("dc:subject", Some(list(&["a", "", "b", "  ", "c"]))),
+            ]),
+        ),
+        (
+            "own hierarchical entries",
+            plan_with_own(&["x", "å\nb\\", "c, d"], Some(&["a", "x"])),
+        ),
+        (
+            "own hierarchical entries alone",
+            plan_with_own(&["x", "å\nb\\"], None),
         ),
     ] {
         all.push((name.to_owned(), plan));

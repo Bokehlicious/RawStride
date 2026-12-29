@@ -1648,6 +1648,8 @@ fn the_state_names_the_rating_fields_and_a_flat_hierarchy() {
         XmpPresent {
             rating_percent: true,
             flat_hierarchical_subject: true,
+            // The file has no Keywords.
+            own_hierarchical_entries: vec!["a".to_string()],
         }
     );
     let _ = std::fs::remove_dir_all(&dir);

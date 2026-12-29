@@ -12,14 +12,17 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
-use rawstride_metadata::edit::{Edit, EditError, EditOptions, EditReport, PositionEdit};
+use rawstride_metadata::edit::{
+    Edit, EditError, EditOptions, EditReport, PositionEdit, apply_edits,
+};
 use rawstride_metadata::iim::Fallback;
 use rawstride_metadata::journal::Journal;
 use rawstride_metadata::reconcile::{FileKind, IimDigest};
 use rawstride_metadata::safe_write::{ImageCheck, NoImageCheck, WriteReport};
 use rawstride_metadata::value::{ConflictRule, LangAlt, PositionSource, StructValue, Value};
 use rawstride_metadata::variables::VariableError;
-use rawstride_metadata::write_plan::WriteNotice;
+use rawstride_metadata::verify::verify_copy;
+use rawstride_metadata::write_plan::{WriteNotice, WriteSettings, plan};
 use rawstride_metadata::{
     ExifTool, ImagePosition, ImageTime, ImageZone, PositionOrigin, RatingChange, TimeAndPosition,
 };
@@ -1019,6 +1022,325 @@ fn no_hierarchical_subject_is_created() {
 
     rename_keyword(&mut et, &s, &file);
     assert_eq!(tag(&mut et, &file, "XMP-lr:HierarchicalSubject"), "-");
+    s.assert_clean();
+    s.remove();
+}
+
+/// An XMP packet with Keywords and `lr:hierarchicalSubject`, each as the XML given for it.
+fn xmp_keywords(keywords: &str, hierarchy: &str) -> String {
+    xmp_with(&format!(
+        "<dc:subject xmlns:dc='http://purl.org/dc/elements/1.1/'>{keywords}</dc:subject>\n\
+         <lr:hierarchicalSubject xmlns:lr='http://ns.adobe.com/lightroom/1.0/'>{hierarchy}\
+         </lr:hierarchicalSubject>"
+    ))
+}
+
+/// A list as XML.
+fn bag(entries: &[&str]) -> String {
+    let entries: String = entries
+        .iter()
+        .map(|entry| format!("<rdf:li>{entry}</rdf:li>"))
+        .collect();
+    format!("<rdf:Bag>{entries}</rdf:Bag>")
+}
+
+/// Makes `xmp` the XMP of `target`: a sidecar, or a new copy of the small JPEG.
+fn put_xmp(et: &mut ExifTool, s: &Scratch, target: &Path, xmp: &str) {
+    if target
+        .extension()
+        .is_some_and(|extension| extension == "xmp")
+    {
+        std::fs::write(target, xmp).unwrap();
+        return;
+    }
+    s.jpeg();
+    let packet = s.dir.join("packet.txt");
+    std::fs::write(&packet, xmp).unwrap();
+    write(et, target, &[&format!("-XMP<={}", packet.display())]);
+    std::fs::remove_file(&packet).unwrap();
+}
+
+/// The entries of a list as they are in the file; none without the property.
+fn entries(et: &mut ExifTool, file: &Path, name: &str) -> Vec<String> {
+    let json = json_without_source_file(et, file, &["-struct", &format!("-{name}")]);
+    match json.as_object().unwrap().values().next() {
+        Some(serde_json::Value::Array(entries)) => entries
+            .iter()
+            .map(|entry| entry.as_str().unwrap().to_string())
+            .collect(),
+        Some(serde_json::Value::String(entry)) => vec![entry.clone()],
+        None => Vec::new(),
+        other => panic!("{other:?}"),
+    }
+}
+
+const HIERARCHY: &str = "XMP-lr:HierarchicalSubject";
+
+fn entries_edit(add: &[&str], remove: &[&str]) -> Edit {
+    let owned = |entries: &[&str]| entries.iter().map(|entry| entry.to_string()).collect();
+    Edit::Entries {
+        property: "dc:subject".to_string(),
+        add: owned(add),
+        remove: owned(remove),
+    }
+}
+
+/// Writes each edit, checks both lists, and writes it again, which changes nothing.
+fn assert_steps(
+    et: &mut ExifTool,
+    s: &Scratch,
+    (image, target): (&Path, &Path),
+    steps: &[(Edit, &[&str], &[&str])],
+) {
+    for (edit, keywords, hierarchy) in steps {
+        let what = format!("{} {edit:?}", image.display());
+        let report = s.edit(et, image, std::slice::from_ref(edit)).unwrap();
+        assert_eq!(report.report, written(target), "{what}");
+        assert_eq!(entries(et, target, "XMP-dc:Subject"), *keywords, "{what}");
+        assert_eq!(entries(et, target, HIERARCHY), *hierarchy, "{what}");
+        let bytes = std::fs::read(target).unwrap();
+        let again = s.edit(et, image, std::slice::from_ref(edit)).unwrap();
+        assert_eq!(again.report, WriteReport::Unchanged, "{what}");
+        assert_eq!(std::fs::read(target).unwrap(), bytes, "{what}");
+    }
+}
+
+/// An entry that another program saved only in a flat `lr:hierarchicalSubject` stays, after the
+/// keywords, when a keyword is added, removed or renamed and when all are cleared; what the user
+/// takes away is gone from both lists (§8, Q24, T716).
+#[test]
+fn an_entry_only_in_the_hierarchical_list_stays_when_the_keywords_are_written() {
+    let mut et = exiftool();
+    let steps: &[(Edit, &[&str], &[&str])] = &[
+        (
+            entries_edit(&["is"], &[]),
+            &["sol", "hav", "is"],
+            &["sol", "hav", "is", "älg"],
+        ),
+        (
+            entries_edit(&[], &["hav"]),
+            &["sol", "is"],
+            &["sol", "is", "älg"],
+        ),
+        (
+            entries_edit(&["måne"], &["sol"]),
+            &["is", "måne"],
+            &["is", "måne", "älg"],
+        ),
+        (clear("dc:subject"), &[], &["älg"]),
+        (entries_edit(&["ny"], &[]), &["ny"], &["ny", "älg"]),
+        // Added by the user it is a keyword, and goes from both lists when it is removed.
+        (entries_edit(&["älg"], &[]), &["ny", "älg"], &["ny", "älg"]),
+        (entries_edit(&[], &["älg"]), &["ny"], &["ny"]),
+        (clear("dc:subject"), &[], &[]),
+    ];
+    for (s, image, target) in jpeg_and_raw("own-hierarchy") {
+        for hierarchy in [
+            bag(&["sol", "älg", "hav"]),
+            bag(&["älg", "hav", "älg"]),
+            bag(&["älg"]),
+        ] {
+            let xmp = xmp_keywords(&bag(&["sol", "hav"]), &hierarchy);
+            put_xmp(&mut et, &s, &target, &xmp);
+            assert_steps(&mut et, &s, (&image, &target), steps);
+        }
+        // Without Keywords, and with a line break in the entry.
+        let xmp = xmp_with(&format!(
+            "<lr:hierarchicalSubject xmlns:lr='http://ns.adobe.com/lightroom/1.0/'>{}\
+             </lr:hierarchicalSubject>",
+            bag(&["två\nrader \\n", "a, b"])
+        ));
+        put_xmp(&mut et, &s, &target, &xmp);
+        assert_steps(
+            &mut et,
+            &s,
+            (&image, &target),
+            &[(
+                entries_edit(&["a"], &[]),
+                &["a"],
+                &["a", "två\nrader \\n", "a, b"],
+            )],
+        );
+        s.assert_clean();
+        s.remove();
+    }
+}
+
+/// A flat `lr:hierarchicalSubject` that is one text, not a list, is read as one entry, and a copy
+/// made by the plan that keeps it passes the check of the copy (T716). Not through the safe write:
+/// it refuses the file, since ExifTool warns about the kind of list at any write of the property.
+#[test]
+fn an_own_entry_stored_as_one_text_passes_the_check_of_the_copy() {
+    let mut et = exiftool();
+    for (s, image, target) in jpeg_and_raw("own-hierarchy-text") {
+        put_xmp(&mut et, &s, &target, &xmp_keywords(&bag(&["sol"]), "älg"));
+        for (edit, hierarchy) in [
+            (entries_edit(&["is"], &[]), &["sol", "is", "älg"][..]),
+            (clear("dc:subject"), &["älg"]),
+        ] {
+            let read = et.read_metadata(&image, Fallback::Windows1252).unwrap();
+            assert_eq!(read.state.xmp_present.own_hierarchical_entries, ["älg"]);
+            let mut metadata = read.reconciled.metadata;
+            apply_edits(&mut metadata, &[edit]).unwrap();
+            let plan = plan(&metadata, &read.state, WriteSettings::default()).unwrap();
+
+            let extension = target.extension().unwrap().to_str().unwrap();
+            let copy = s.dir.join(format!("copy.{extension}"));
+            let mut args: Vec<String> = plan.options.iter().chain(&plan.args).cloned().collect();
+            args.push("-o".to_string());
+            args.extend([&copy, &target].map(|file| file.to_string_lossy().into_owned()));
+            let answer = et.execute(&args).unwrap();
+            assert!(answer.contains("1 image files created"), "{answer}");
+            assert_eq!(entries(&mut et, &copy, HIERARCHY), hierarchy);
+            let original = et.snapshot(&target).unwrap();
+            let written = et.snapshot(&copy).unwrap();
+            assert_eq!(verify_copy(&original, &written, &plan), Ok(()));
+            std::fs::remove_file(&copy).unwrap();
+        }
+        s.assert_clean();
+        s.remove();
+    }
+}
+
+/// A list with an empty entry keeps the others when it is written, in XMP and IIM: with an empty
+/// argument ExifTool would drop those before it. The empty ones go (§8, Q24, T716).
+#[test]
+fn the_entries_before_an_empty_one_are_not_lost() {
+    let mut et = exiftool();
+    for (s, image, target) in jpeg_and_raw("empty-entry") {
+        for empty in ["", " ", "   "] {
+            let with_empty = bag(&["a", empty, "b"]);
+            let xmp = xmp_keywords(&with_empty, &bag(&["a", empty, "x", "b"]));
+            put_xmp(&mut et, &s, &target, &xmp);
+            assert_eq!(
+                entries(&mut et, &target, "XMP-dc:Subject"),
+                ["a", empty, "b"],
+                "precondition"
+            );
+            assert_steps(
+                &mut et,
+                &s,
+                (&image, &target),
+                &[(
+                    entries_edit(&["c"], &[]),
+                    &["a", "b", "c"],
+                    &["a", "b", "c", "x"],
+                )],
+            );
+
+            if image != target {
+                continue;
+            }
+            put_xmp(&mut et, &s, &target, &xmp);
+            write(
+                &mut et,
+                &target,
+                &["-IPTC:CodedCharacterSet=UTF8", "-IPTC:City=Lund"],
+            );
+            let edits = [entries_edit(&["c"], &[])];
+            assert_edit(s.edit(&mut et, &image, &edits), written(&target), &[]);
+            for name in ["XMP-dc:Subject", "IPTC:Keywords"] {
+                assert_eq!(entries(&mut et, &target, name), ["a", "b", "c"], "{name}");
+            }
+            assert_eq!(entries(&mut et, &target, HIERARCHY), ["a", "b", "c", "x"]);
+        }
+        s.assert_clean();
+        s.remove();
+    }
+}
+
+/// Keywords that a write of another field brings in line from IIM: those of both forms are the
+/// file's, also the full text of one that IIM holds cut to 64 bytes, and only what neither has
+/// stays in the hierarchical list (T716).
+#[test]
+fn keywords_from_iim_leave_only_the_hierarchys_own_entries() {
+    let mut et = exiftool();
+    let s = Scratch::new("own-hierarchy-iim");
+    let file = s.jpeg();
+    let full = format!("{} och mer", "k".repeat(64));
+    let cut = "k".repeat(64);
+    for xmp in [None, Some("-XMP-dc:Subject=gammal")] {
+        s.jpeg();
+        let hierarchy = ["gammal", &full, "älg"].map(|entry| format!("-{HIERARCHY}={entry}"));
+        let iim = format!("-IPTC:Keywords={cut}");
+        let mut tags = vec!["-IPTC:CodedCharacterSet=UTF8", "-IPTC:Keywords=sol", &iim];
+        tags.extend(hierarchy.iter().map(String::as_str));
+        write(&mut et, &file, &tags);
+        if let Some(xmp) = xmp {
+            // A checksum of other IIM: IIM is the newer.
+            write(&mut et, &file, &[xmp, "-IPTCDigest=new"]);
+            write(&mut et, &file, &[&iim, "-IPTC:Keywords=is"]);
+        }
+        let headline = [set("photoshop:Headline", text("Rubrik"))];
+        assert_edit(s.edit(&mut et, &file, &headline), written(&file), &[]);
+        let expected: &[&str] = match xmp {
+            // Nothing shows that "gammal" was a keyword.
+            None => &["sol", &cut, "gammal", "älg"],
+            Some(_) => &[&cut, "is", "älg"],
+        };
+        assert_eq!(entries(&mut et, &file, HIERARCHY), expected);
+        s.assert_clean();
+    }
+    s.remove();
+}
+
+/// The camera's keywords inside a RAW, which a new list in the sidecar replaces, are not the
+/// hierarchical list's own (T716).
+#[test]
+fn the_cameras_keywords_are_not_the_hierarchys_own() {
+    let mut et = exiftool();
+    let s = Scratch::new("own-hierarchy-camera");
+    let jpeg = s.jpeg();
+    write(&mut et, &jpeg, &["-XMP-dc:Subject=kamera"]);
+    let raw = s.dir.join("TN0001.ARW");
+    std::fs::rename(&jpeg, &raw).unwrap();
+    let sidecar = s.dir.join("TN0001.xmp");
+    let tags = ["kamera", "älg"].map(|entry| format!("-{HIERARCHY}={entry}"));
+    write(&mut et, &sidecar, &tags.each_ref().map(String::as_str));
+    assert_eq!(
+        read_value(&mut et, &raw, "dc:subject"),
+        Some(list(&["kamera"])),
+        "precondition"
+    );
+    assert_steps(
+        &mut et,
+        &s,
+        (&raw, &sidecar),
+        &[(entries_edit(&["is"], &["kamera"]), &["is"], &["is", "älg"])],
+    );
+    s.assert_clean();
+    s.remove();
+}
+
+/// The hierarchical list another program saves while the keywords are written keeps its own
+/// entries: the write that starts over reads them again (T708, T716).
+#[test]
+fn a_write_that_starts_over_keeps_the_new_own_entries() {
+    let mut et = exiftool();
+    let s = Scratch::new("own-hierarchy-new-start");
+    let raw = s.raw();
+    let sidecar = s.dir.join("TN0001.xmp");
+    std::fs::write(
+        &sidecar,
+        xmp_keywords(&bag(&["sol"]), &bag(&["sol", "älg"])),
+    )
+    .unwrap();
+    let other = SavesOnce {
+        sidecar: sidecar.clone(),
+        text: xmp_keywords(&bag(&["sol", "skog"]), &bag(&["skog", "lo", "sol"])),
+        attempts: Cell::new(0),
+    };
+    let result = et.write_edits_safely(
+        &raw,
+        &[entries_edit(&["is"], &["sol"])],
+        &EditOptions::default(),
+        &other,
+        &s.journal,
+    );
+    assert_edit(result, written(&sidecar), &[]);
+    assert_eq!(other.attempts.get(), 2, "the write starts over once");
+    assert_eq!(entries(&mut et, &sidecar, "XMP-dc:Subject"), ["skog", "is"]);
+    assert_eq!(entries(&mut et, &sidecar, HIERARCHY), ["skog", "is", "lo"]);
     s.assert_clean();
     s.remove();
 }

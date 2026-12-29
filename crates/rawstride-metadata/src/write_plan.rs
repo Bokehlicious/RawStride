@@ -9,7 +9,10 @@
 //!   a structure in ExifTool's structure syntax. Clearing removes the
 //!   property, for a Lang Alt every language (`-<et_xmp>=` does that in ExifTool 13.59, checked in
 //!   `tests/write_plan.rs`). An existing `xmp:RatingPercent` follows a rating change and an
-//!   existing flat `lr:hierarchicalSubject` follows the keywords (§6.3 Q16, §8 Q15).
+//!   existing flat `lr:hierarchicalSubject` follows the keywords (§6.3 Q16, §8 Q15), with the
+//!   entries that only it has after them (Q24).
+//! - **Empty entries** of a list of texts are not written, since ExifTool takes `-TAG=` and one
+//!   space as "remove what was given before" (Q24). A list with nothing else is cleared.
 //! - **IIM** (§5.2–§5.5; JPEG, TIFF and DNG, never a manufacturer RAW): written when the file has
 //!   IIM, or when the setting "create IIM" is on. Values are the predicted IIM values
 //!   ([`iim::predict`]), cut to the byte limit; always UTF-8 with 1:90. Existing IIM in another
@@ -37,6 +40,7 @@
 //!   plan also holds what its XMP arguments write as values, not escaped. Every XMP argument is
 //!   made by `WritePlan::write_xmp`, which adds the value of the same change.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -59,7 +63,7 @@ const CREATOR: &str = "dc:creator";
 /// Contributor: the name of its content editor is synced with Exif ImageEditor (§6.6).
 const CONTRIBUTOR: &str = "Iptc4xmpExt:Contributor";
 /// Keywords: an existing flat `lr:hierarchicalSubject` follows them (§8, Q15).
-const KEYWORDS: &str = "dc:subject";
+pub(crate) const KEYWORDS: &str = "dc:subject";
 /// Rating: its existing percentages and Exif Rating follow it (§6.3, Q16).
 const RATING: &str = "xmp:Rating";
 /// `lr:hierarchicalSubject` by its ExifTool name; not in the property table (§8, Q15).
@@ -100,13 +104,16 @@ pub struct ExifPresent {
 
 /// Which XMP properties outside the property table, that follow a change when they exist, the
 /// primary XMP has (§6.3 Q16, §8 Q15). Neither is ever shown or read as a value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct XmpPresent {
     /// `xmp:RatingPercent` (ExifTool `XMP-xmp:RatingPercent`).
     pub rating_percent: bool,
     /// `lr:hierarchicalSubject` (ExifTool `XMP-lr:HierarchicalSubject`) with at least one entry,
     /// no entry holding `|` and no qualifier.
     pub flat_hierarchical_subject: bool,
+    /// The entries of that flat list that are not among the file's keywords, in the file's order,
+    /// each once and none empty. They stay when the keywords are written (§8, Q24).
+    pub own_hierarchical_entries: Vec<String>,
 }
 
 /// What the plan needs to know about the file as it is now.
@@ -156,7 +163,7 @@ pub(crate) enum XmpWrite<'a> {
         et_xmp: &'static str,
         value: Option<&'a Value>,
     },
-    /// The flat `lr:hierarchicalSubject`, which gets the keywords.
+    /// The flat `lr:hierarchicalSubject`, which gets the keywords and keeps its own entries.
     HierarchicalSubject(Option<&'a Value>),
     /// `xmp:RatingPercent`.
     RatingPercent(Option<u8>),
@@ -230,21 +237,53 @@ impl WritePlan {
         }
     }
 
-    /// Writes a property of the table, or removes it, and the hierarchical keywords with the
-    /// keywords when `flat_hierarchy`.
+    /// Writes a property of the table, or removes it, and with the keywords a flat list of
+    /// hierarchical keywords: the same value and after it the list's own entries.
     fn write_property(
         &mut self,
         def: &'static PropertyDef,
         value: Option<&Value>,
-        flat_hierarchy: bool,
+        xmp_present: &XmpPresent,
     ) {
         let Some(et_xmp) = def.et_xmp else {
             return;
         };
         self.write_xmp(&XmpWrite::Property { def, et_xmp, value });
-        if flat_hierarchy && def.xmp_id == KEYWORDS {
-            self.write_xmp(&XmpWrite::HierarchicalSubject(value));
+        if def.xmp_id != KEYWORDS || !xmp_present.flat_hierarchical_subject {
+            return;
         }
+        let mut entries = match value {
+            Some(Value::List(keywords)) => keywords.clone(),
+            _ => Vec::new(),
+        };
+        for own in &xmp_present.own_hierarchical_entries {
+            if !entries.contains(own) {
+                entries.push(own.clone());
+            }
+        }
+        let entries = (!entries.is_empty()).then_some(Value::List(entries));
+        self.write_xmp(&XmpWrite::HierarchicalSubject(entries.as_ref()));
+    }
+}
+
+/// The value as it is written: a list of texts without its empty entries (Q24), `None` when it has
+/// no other. An entry of only spaces is empty too: ExifTool drops the first of them, so it would be
+/// one space at a later write.
+fn without_empty_entries(value: &Value) -> Option<Cow<'_, Value>> {
+    let Value::List(items) = value else {
+        return Some(Cow::Borrowed(value));
+    };
+    let kept: Vec<String> = items
+        .iter()
+        .filter(|item| !iim::is_blank(item))
+        .cloned()
+        .collect();
+    if kept.is_empty() {
+        None
+    } else if kept.len() == items.len() {
+        Some(Cow::Borrowed(value))
+    } else {
+        Some(Cow::Owned(Value::List(kept)))
     }
 }
 
@@ -300,9 +339,12 @@ pub fn plan(
     state: &FileState,
     settings: WriteSettings,
 ) -> Result<WritePlan, PlanError> {
-    let changes: Vec<(&'static PropertyDef, Option<&Value>)> = metadata
+    let changes: Vec<(&'static PropertyDef, Option<Cow<'_, Value>>)> = metadata
         .changes()
-        .filter_map(|(xmp_id, value)| properties::property(xmp_id).map(|def| (def, value)))
+        .filter_map(|(xmp_id, value)| {
+            let def = properties::property(xmp_id)?;
+            Some((def, value.and_then(without_empty_entries)))
+        })
         .collect();
     if let Some((def, _)) = changes
         .iter()
@@ -334,21 +376,20 @@ pub fn plan(
         }));
 
     // XMP (§8).
-    let flat_hierarchy = state.xmp_present.flat_hierarchical_subject;
     let mut writes_xmp_value = matches!(position_change, Some(PositionChange::Set(_)));
     if let Some(change) = position_change {
         out.write_xmp(&XmpWrite::Position(change));
     }
     for (def, value) in &changes {
         writes_xmp_value |= def.et_xmp.is_some() && value.is_some();
-        out.write_property(def, *value, flat_hierarchy);
+        out.write_property(def, value.as_deref(), &state.xmp_present);
     }
 
     // The rating's percentages and Exif Rating (§6.3 Q16): only those that exist are written.
     let rating = changes
         .iter()
         .find(|(def, _)| def.xmp_id == RATING)
-        .map(|(_, value)| rating_values(*value));
+        .map(|(_, value)| rating_values(value.as_deref()));
     if let Some(rating) = rating
         && state.xmp_present.rating_percent
     {
@@ -363,7 +404,7 @@ pub fn plan(
     };
     for (def, value) in &in_line.to_xmp {
         writes_xmp_value |= def.et_xmp.is_some();
-        out.write_property(def, Some(value), flat_hierarchy);
+        out.write_property(def, Some(value), &state.xmp_present);
     }
 
     if state.kind != FileKind::Raw {
@@ -432,7 +473,12 @@ pub fn plan(
 
         // Exif (§6.3, §6.5).
         for (def, value) in &changes {
-            exif_args(def.xmp_id, *value, state.exif_present, &mut out.args);
+            exif_args(
+                def.xmp_id,
+                value.as_deref(),
+                state.exif_present,
+                &mut out.args,
+            );
         }
         if let Some(rating) = rating {
             let (stars, percent) = rating.map_or_else(
@@ -641,7 +687,8 @@ struct IimArgs {
 impl IimArgs {
     /// The IIM arguments for a value of `def` (§5.2, §5.3): the predicted value of each text, cut
     /// to the byte limit (a cut value gives `Truncated`, once per property). A list is rewritten as
-    /// a whole, item by item; a Lang Alt by its `x-default`. Date Created is 2:55 and, only when
+    /// a whole, item by item, without those that are empty or only spaces when cut, and one that
+    /// has no other is removed; a Lang Alt by its `x-default`. Date Created is 2:55 and, only when
     /// [`crate::date::IptcDate::to_iim`] gives one, 2:60; otherwise 2:60 is removed (Q3). A
     /// property without an IIM dataset gives nothing.
     fn set(&mut self, def: &PropertyDef, value: &Value) {
@@ -656,6 +703,7 @@ impl IimArgs {
             predicted.value
         };
         let before = self.args.len();
+        let mut is_removal = false;
         match value {
             Value::Text(text) | Value::Number(text) => {
                 let text = predict(text);
@@ -669,9 +717,13 @@ impl IimArgs {
             }
             Value::List(items) => {
                 self.args.push(format!("-{et_iim}="));
+                is_removal = true;
                 for item in items {
                     let item = predict(item);
-                    self.args.push(format!("-{et_iim}={item}"));
+                    if !iim::is_blank(iim::strip_prefix(&item, format)) {
+                        self.args.push(format!("-{et_iim}={item}"));
+                        is_removal = false;
+                    }
                 }
             }
             Value::Date(date) => {
@@ -689,7 +741,7 @@ impl IimArgs {
             }
             Value::Struct(_) | Value::StructList(_) => {}
         }
-        if self.args.len() > before {
+        if self.args.len() > before && !is_removal {
             self.sets += 1;
         }
         if truncated {
@@ -713,7 +765,7 @@ impl IimArgs {
 #[derive(Default)]
 struct InLine<'a> {
     /// Written to XMP: a conflict with rule `Iim`, or a value with origin `Iim` and no conflict.
-    to_xmp: Vec<(&'static PropertyDef, &'a Value)>,
+    to_xmp: Vec<(&'static PropertyDef, Cow<'a, Value>)>,
     /// Written to IIM: a conflict with rule `Xmp` between XMP and IIM.
     to_iim: Vec<(&'static PropertyDef, &'a Value)>,
     /// Lists with qualifiers (§8) that would go to `to_xmp` but are never written to XMP, by XMP
@@ -773,7 +825,7 @@ impl<'a> InLine<'a> {
     fn push_to_xmp(&mut self, metadata: &Metadata, def: &'static PropertyDef, value: &'a Value) {
         if metadata.has_qualifiers(def.xmp_id) {
             self.held.push(def.xmp_id);
-        } else {
+        } else if let Some(value) = without_empty_entries(value) {
             self.to_xmp.push((def, value));
         }
     }
@@ -1878,7 +1930,7 @@ mod tests {
             },
             xmp_present: XmpPresent {
                 rating_percent: true,
-                flat_hierarchical_subject: false,
+                ..XmpPresent::default()
             },
             ..jpeg()
         }
@@ -1977,10 +2029,16 @@ mod tests {
     }
 
     fn flat_hierarchy(state: FileState) -> FileState {
+        hierarchy_with(&[], state)
+    }
+
+    /// A flat hierarchical list with entries that are not among the keywords.
+    fn hierarchy_with(own: &[&str], state: FileState) -> FileState {
         FileState {
             xmp_present: XmpPresent {
                 rating_percent: false,
                 flat_hierarchical_subject: true,
+                own_hierarchical_entries: own.iter().map(|entry| entry.to_string()).collect(),
             },
             ..state
         }
@@ -2038,6 +2096,160 @@ mod tests {
                 "-IPTCDigest=new",
             ]
         );
+        let plan = run(&metadata, &hierarchy_with(&["x"], jpeg_with_iim()));
+        assert_eq!(hierarchy_args(&plan), ["", "dog", "x"]);
+    }
+
+    /// The values given for the hierarchical list, in order.
+    fn hierarchy_args(plan: &WritePlan) -> Vec<&str> {
+        let prefix = format!("-{HIERARCHICAL_SUBJECT}=");
+        args(plan)
+            .into_iter()
+            .filter_map(|arg| arg.strip_prefix(prefix.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn the_hierarchys_own_entries_stay_after_the_new_keywords() {
+        let raw = FileState {
+            kind: FileKind::Raw,
+            ..jpeg()
+        };
+        for state in [jpeg(), jpeg_with_iim(), raw] {
+            let state = hierarchy_with(&["x", "y, z", "å\n\\"], state);
+            let written = |keywords: &[&str]| run(&edited(&[(KEYWORDS, list(keywords))]), &state);
+            let plan = written(&["b", "a"]);
+            assert_eq!(plan.options, [ESCAPE_C]);
+            assert_eq!(
+                hierarchy_args(&plan),
+                ["", "b", "a", "x", "y, z", "å\\n\\\\"]
+            );
+            assert!(!args(&plan).contains(&"-XMP-dc:Subject=x"));
+            // One that the user adds is not there twice, and stands where the keywords have it.
+            assert_eq!(
+                hierarchy_args(&written(&["x", "a"])),
+                ["", "x", "a", "y, z", "å\\n\\\\"]
+            );
+            assert_eq!(
+                hierarchy_args(&run(&cleared(&[KEYWORDS]), &state)),
+                ["", "x", "y, z", "å\\n\\\\"]
+            );
+            // Only with the keywords.
+            let city = edited(&[("photoshop:City", text("Lund"))]);
+            assert_eq!(hierarchy_args(&run(&city, &state)), [""; 0]);
+        }
+    }
+
+    /// Every list of texts in the table, with a value its kind takes.
+    fn lists_of_texts() -> Vec<(&'static PropertyDef, &'static str)> {
+        let lists: Vec<_> = properties::properties()
+            .filter(|def| {
+                def.occurrence == properties::Occurrence::Multi
+                    && !matches!(def.kind, ValueKind::Struct(_))
+                    && !properties::is_deprecated_iim(def.xmp_id)
+            })
+            .map(|def| {
+                let is_number = matches!(def.kind, ValueKind::Integer | ValueKind::Number);
+                (def, if is_number { "35" } else { "a" })
+            })
+            .collect();
+        assert!(lists.len() > 5, "{}", lists.len());
+        lists
+    }
+
+    #[test]
+    fn an_empty_entry_of_a_list_is_not_written() {
+        let raw = FileState {
+            kind: FileKind::Raw,
+            ..jpeg()
+        };
+        let exif = FileState {
+            exif_present: all_exif(),
+            ..jpeg_with_iim()
+        };
+        for state in [jpeg(), exif, raw].map(flat_hierarchy) {
+            for (def, item) in lists_of_texts() {
+                let write =
+                    |items: &[&str]| plan_with(&edited(&[(def.xmp_id, list(items))]), &state, true);
+                let expected = write(&[item, item]);
+                assert!(expected.args.iter().any(|arg| arg.ends_with(item)));
+                for items in [
+                    &[item, "", item][..],
+                    &[item, " ", item],
+                    &["", item, "   ", item, "\0", " "],
+                ] {
+                    assert_eq!(write(items), expected, "{} {items:?}", def.xmp_id);
+                }
+            }
+        }
+        // What is not only spaces is an entry.
+        let plan = run(&edited(&[(KEYWORDS, list(&["a", "\t", " b"]))]), &jpeg());
+        assert_eq!(
+            args(&plan)[1..],
+            [
+                "-XMP-dc:Subject=a",
+                "-XMP-dc:Subject=\t",
+                "-XMP-dc:Subject= b"
+            ]
+        );
+    }
+
+    /// `Metadata::set` refuses a list of only spaces, but not one with other empty entries.
+    #[test]
+    fn a_list_with_only_empty_entries_is_written_as_a_clear() {
+        let raw = FileState {
+            kind: FileKind::Raw,
+            ..jpeg()
+        };
+        let no_digest = FileState {
+            digest: IimDigest::Missing,
+            ..jpeg_with_iim()
+        };
+        for state in [jpeg(), jpeg_with_iim(), no_digest, raw] {
+            for state in [flat_hierarchy(state.clone()), hierarchy_with(&["x"], state)] {
+                for (def, _) in lists_of_texts() {
+                    let mut empty = Metadata::new();
+                    empty.set(def.xmp_id, list(&["\0", " "])).unwrap();
+                    let mut cleared = Metadata::new();
+                    cleared.clear(def.xmp_id).unwrap();
+                    assert_eq!(
+                        plan_with(&empty, &state, true),
+                        plan_with(&cleared, &state, true),
+                        "{} {state:?}",
+                        def.xmp_id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_keyword_that_is_only_spaces_when_cut_is_not_written_to_iim() {
+        let long = format!("{}a", " ".repeat(64));
+        let iim = |keywords: &[&str], state: &FileState| -> Vec<String> {
+            let plan = plan_with(&edited(&[(KEYWORDS, list(keywords))]), state, true);
+            assert!(plan.args.contains(&format!("-XMP-dc:Subject={long}")));
+            plan.args
+                .into_iter()
+                .filter(|arg| arg.starts_with("-IPTC"))
+                .collect()
+        };
+        assert_eq!(
+            iim(&["b", &long, "c"], &jpeg_with_iim()),
+            [
+                IIM_UTF8,
+                "-IPTC:Keywords=",
+                "-IPTC:Keywords=b",
+                "-IPTC:Keywords=c",
+                NEW_DIGEST
+            ]
+        );
+        assert_eq!(
+            iim(&[&long], &jpeg_with_iim()),
+            [IIM_UTF8, "-IPTC:Keywords=", NEW_DIGEST]
+        );
+        // It is no value to create an IIM block for.
+        assert_eq!(iim(&[&long], &jpeg()), [""; 0]);
     }
 
     const CONTENT_EDITOR: &str = "https://cv.iptc.org/newscodes/contentprodpartyrole/contentEditor";

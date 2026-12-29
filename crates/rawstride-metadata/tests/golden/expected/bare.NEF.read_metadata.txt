@@ -30,6 +30,7 @@ MetadataRead {
         xmp_present: XmpPresent {
             rating_percent: false,
             flat_hierarchical_subject: false,
+            own_hierarchical_entries: [],
         },
     },
 }
