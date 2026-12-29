@@ -482,17 +482,20 @@ impl CollectionDraft {
 
     /// The rules to save among `collections`, those of the file as last read, or why not.
     pub fn result(&self, collections: &[SmartCollection]) -> Result<RuleSet, SaveBlocked> {
+        let mut place = None;
         if let Some(edited) = &self.edited {
             match collections.iter().find(|now| now.id() == edited.id()) {
                 None => return Err(SaveBlocked::Gone),
                 Some(now) if now != edited => return Err(SaveBlocked::Changed),
-                Some(_) => {}
+                Some(now) => place = now.place(),
             }
         }
-        checked_name(collections, self.edited(), &self.name).map_err(|error| match error {
-            CollectionError::EmptyName => SaveBlocked::EmptyName,
-            _ => SaveBlocked::NameInUse,
-        })?;
+        checked_name(collections, place, self.edited(), &self.name).map_err(
+            |error| match error {
+                CollectionError::EmptyName => SaveBlocked::EmptyName,
+                _ => SaveBlocked::NameInUse,
+            },
+        )?;
         let rules = self
             .rules
             .iter()
@@ -1301,5 +1304,51 @@ mod tests {
             draft.rules_mut()[1].rule(),
             Ok(row(Field::CaptureDate, Condition::AtLeast(11.0 * DAY)))
         );
+    }
+
+    #[test]
+    fn a_collections_name_is_checked_in_its_own_group() {
+        let dir = std::env::temp_dir().join(format!(
+            "rawstride-collection-draft-group-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let mut list = SmartCollections::open(Some(dir.join("collections.json"))).unwrap();
+        let rules = set(vec![Rule::AnyText("owl".into())]);
+        let group = list.add_group(None, "Birds").unwrap();
+        list.add("Best", rules.clone()).unwrap();
+        let id = list.add_in(Some(group), "Owl", rules.clone()).unwrap();
+        list.add_in(Some(group), "Osprey", rules.clone()).unwrap();
+        let edit = |list: &SmartCollections, name: &str| {
+            let now = list.collections().iter().find(|e| e.id() == id).unwrap();
+            let mut draft = CollectionDraft::edit(now, folder_text).unwrap();
+            draft.name = name.to_owned();
+            draft
+        };
+        for (name, result) in [
+            ("best", Ok(rules.clone())),
+            ("Birds", Ok(rules.clone())),
+            ("OSPREY", Err(SaveBlocked::NameInUse)),
+        ] {
+            let draft = edit(&list, name);
+            assert_eq!(draft.result(list.collections()), result, "{name}");
+        }
+        // A new collection is made at the top level.
+        for (name, result) in [
+            ("Osprey", Ok(rules.clone())),
+            ("best", Err(SaveBlocked::NameInUse)),
+        ] {
+            let mut draft = edit(&list, name);
+            draft.edited = None;
+            assert_eq!(draft.result(list.collections()), result, "new {name}");
+        }
+        let open = edit(&list, "Owl");
+        list.move_collection(id, None).unwrap();
+        assert_eq!(
+            open.result(list.collections()),
+            Err(SaveBlocked::Changed),
+            "moved while the window was open"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,8 +1,15 @@
-//! Smart collections beside settings.txt (ADR 0030 §5.10, K-Q184, K-Q187, K-Q208).
+//! Smart collections and their groups beside settings.txt (ADR 0030 §5.10, K-Q184, K-Q187,
+//! K-Q188, K-Q208).
 //!
-//! The root holds last_id (including removed collections), collections and any future
-//! data such as groups. IDs and numeric bounds are strings. Rules are tagged arrays
-//! with exact lengths so an extra operand cannot silently lose its meaning.
+//! The root holds last_id (including removed collections and groups), collections and any
+//! future data. IDs and numeric bounds are strings. Rules are tagged arrays with exact
+//! lengths so an extra operand cannot silently lose its meaning.
+//!
+//! collection_groups lists the groups flat, each with id, name and, unless it is at the top,
+//! group: the group it is in. collection_places holds a pair of ids, collection and group, for
+//! each collection that is in a group. A version from before the groups keeps both as unknown
+//! data, but does not open a collection with a field it does not know, so a place is not in the
+//! collection's entry.
 
 use crate::catalog_volumes::moved_path;
 use rawstride_catalog::Change;
@@ -19,6 +26,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "smart-collections.json";
+const GROUPS: &str = "collection_groups";
+const PLACES: &str = "collection_places";
 
 pub fn smart_collections_path() -> Option<PathBuf> {
     crate::settings_path().map(|path| path.with_file_name(FILE))
@@ -34,9 +43,26 @@ pub enum CollectionError {
     InvalidId,
     DuplicateId,
     InvalidName,
+    /// The groups are not a list.
+    InvalidGroups,
+    InvalidGroupId,
+    /// A group has the identity of another group or of a collection.
+    DuplicateGroupId,
+    InvalidGroupName,
+    /// The place of a group or a collection has the wrong form.
+    InvalidPlace,
+    DuplicatePlace,
     EmptyName,
+    /// Another collection in the same place has the name.
     NameInUse,
+    /// Another group in the same place has the name.
+    GroupNameInUse,
+    /// The collection or group to change is not in the list.
     UnknownId,
+    /// The group to put something in is not in the list.
+    UnknownPlace,
+    /// A group cannot be moved into itself or into a group below it.
+    MoveIntoItself,
     Unavailable,
     InvalidStars,
     IdExhausted,
@@ -49,10 +75,49 @@ pub enum CollectionError {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CollectionId(u64);
 
+/// The identity of a group, from the same series as the collections'.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct GroupId(u64);
+
+/// A group of smart collections and other groups (ADR 0030 K-Q188).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectionGroup {
+    id: GroupId,
+    name: String,
+    place: Option<GroupId>,
+    /// The fields this version does not know.
+    extra: Map<String, Value>,
+}
+
+impl CollectionGroup {
+    pub fn id(&self) -> GroupId {
+        self.id
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// The group it is in; `None` at the top level.
+    pub fn place(&self) -> Option<GroupId> {
+        self.place
+    }
+
+    fn encode(&self) -> Value {
+        let mut group = Map::new();
+        group.insert("id".into(), json!(self.id.0.to_string()));
+        group.insert("name".into(), json!(self.name));
+        if let Some(place) = self.place {
+            group.insert("group".into(), json!(place.0.to_string()));
+        }
+        group.extend(self.extra.clone());
+        Value::Object(group)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SmartCollection {
     id: CollectionId,
     name: String,
+    place: Option<GroupId>,
     // Keep an unreadable collection whole, including fields beside its rules.
     rules: Result<RuleSet, Value>,
 }
@@ -63,6 +128,10 @@ impl SmartCollection {
     }
     pub fn name(&self) -> &str {
         &self.name
+    }
+    /// The group it is in; `None` at the top level.
+    pub fn place(&self) -> Option<GroupId> {
+        self.place
     }
     pub fn rules(&self) -> Option<&RuleSet> {
         self.rules.as_ref().ok()
@@ -141,6 +210,8 @@ pub struct SmartCollections {
     extra: Map<String, Value>,
     last_id: u64,
     entries: Vec<SmartCollection>,
+    /// Every place names a group in here, and no group is below itself.
+    groups: Vec<CollectionGroup>,
     /// The collections whose folders have moved since the file was written, as it has them.
     unsaved: HashMap<CollectionId, SmartCollection>,
     closed: bool,
@@ -157,6 +228,7 @@ impl SmartCollections {
             extra: Map::new(),
             last_id: 0,
             entries: Vec::new(),
+            groups: Vec::new(),
             unsaved: HashMap::new(),
             closed: false,
         };
@@ -175,12 +247,12 @@ impl SmartCollections {
         let Some(Value::Array(entries)) = root.remove("collections") else {
             return Err(CollectionError::InvalidFile);
         };
+        let groups = root.remove(GROUPS);
+        let places = root.remove(PLACES);
         list.extra = root;
         let mut ids = HashSet::new();
         for entry in entries {
-            let id = number(entry.get("id"))
-                .filter(|id| (1..=list.last_id).contains(id))
-                .ok_or(CollectionError::InvalidId)?;
+            let id = identity(entry.get("id"), list.last_id).ok_or(CollectionError::InvalidId)?;
             if !ids.insert(id) {
                 return Err(CollectionError::DuplicateId);
             }
@@ -194,8 +266,18 @@ impl SmartCollections {
             list.entries.push(SmartCollection {
                 id: CollectionId(id),
                 name,
+                place: None,
                 rules: decode_set(&entry).ok_or(entry),
             });
+        }
+        list.groups = decode_groups(groups, list.last_id, &mut ids)?;
+        let places = decode_places(places, list.last_id)?;
+        let known: HashSet<_> = list.groups.iter().map(|group| group.id).collect();
+        for entry in &mut list.entries {
+            entry.place = places
+                .get(&entry.id)
+                .copied()
+                .filter(|place| known.contains(place));
         }
         Ok(list)
     }
@@ -204,9 +286,14 @@ impl SmartCollections {
         &self.entries
     }
 
+    pub fn groups(&self) -> &[CollectionGroup] {
+        &self.groups
+    }
+
     pub fn close(&mut self) {
         self.closed = true;
         self.entries.clear();
+        self.groups.clear();
         self.unsaved.clear();
         self.previous = None;
         self.extra.clear();
@@ -245,7 +332,7 @@ impl SmartCollections {
         if self.unsaved.is_empty() {
             return Ok(());
         }
-        self.save(self.entries.clone(), self.last_id)
+        self.save(self.entries.clone(), self.groups.clone(), self.last_id)
     }
 
     fn check_open(&self) -> Result<(), CollectionError> {
@@ -256,13 +343,28 @@ impl SmartCollections {
         }
     }
 
+    fn check_place(&self, place: Option<GroupId>) -> Result<(), CollectionError> {
+        if place.is_none() || self.groups.iter().any(|group| Some(group.id) == place) {
+            Ok(())
+        } else {
+            Err(CollectionError::UnknownPlace)
+        }
+    }
+
+    fn next_id(&self) -> Result<u64, CollectionError> {
+        self.last_id
+            .checked_add(1)
+            .ok_or(CollectionError::IdExhausted)
+    }
+
     fn checked(
         &self,
         id: CollectionId,
+        place: Option<GroupId>,
         name: &str,
         rules: RuleSet,
     ) -> Result<SmartCollection, CollectionError> {
-        let name = checked_name(&self.entries, Some(id), name)?;
+        let name = checked_name(&self.entries, place, Some(id), name)?;
         if rules.rules().iter().any(
             |rule| matches!(rule, Rule::Rating(StarFilter::Stars(n), _) if !(1..=5).contains(n)),
         ) {
@@ -271,20 +373,30 @@ impl SmartCollections {
         Ok(SmartCollection {
             id,
             name: name.to_owned(),
+            place,
             rules: Ok(rules),
         })
     }
 
+    /// Adds a collection at the top level.
     pub fn add(&mut self, name: &str, rules: RuleSet) -> Result<CollectionId, CollectionError> {
+        self.add_in(None, name, rules)
+    }
+
+    /// Adds a collection in a group, or at the top level.
+    pub fn add_in(
+        &mut self,
+        place: Option<GroupId>,
+        name: &str,
+        rules: RuleSet,
+    ) -> Result<CollectionId, CollectionError> {
         self.check_open()?;
-        let next = self
-            .last_id
-            .checked_add(1)
-            .ok_or(CollectionError::IdExhausted)?;
+        self.check_place(place)?;
+        let next = self.next_id()?;
         let id = CollectionId(next);
         let mut entries = self.entries.clone();
-        entries.push(self.checked(id, name, rules)?);
-        self.save(entries, next)?;
+        entries.push(self.checked(id, place, name, rules)?);
+        self.save(entries, self.groups.clone(), next)?;
         Ok(id)
     }
 
@@ -303,8 +415,8 @@ impl SmartCollections {
         if entry.rules.is_err() {
             return Err(CollectionError::Unavailable);
         }
-        *entry = self.checked(id, name, rules)?;
-        self.save(entries, self.last_id)
+        *entry = self.checked(id, entry.place, name, rules)?;
+        self.save(entries, self.groups.clone(), self.last_id)
     }
 
     pub fn remove(&mut self, id: CollectionId) -> Result<(), CollectionError> {
@@ -314,16 +426,141 @@ impl SmartCollections {
         if entries.len() == self.entries.len() {
             return Err(CollectionError::UnknownId);
         }
-        self.save(entries, self.last_id)
+        self.save(entries, self.groups.clone(), self.last_id)
     }
 
-    fn save(&mut self, entries: Vec<SmartCollection>, last_id: u64) -> Result<(), CollectionError> {
+    /// Moves a collection to a group or to the top level, also one that cannot be opened. Nothing
+    /// is written when it is there already.
+    pub fn move_collection(
+        &mut self,
+        id: CollectionId,
+        place: Option<GroupId>,
+    ) -> Result<(), CollectionError> {
+        self.check_open()?;
+        let mut entries = self.entries.clone();
+        let entry = entries
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or(CollectionError::UnknownId)?;
+        self.check_place(place)?;
+        if entry.place == place {
+            return Ok(());
+        }
+        checked_name(&self.entries, place, None, &entry.name)?;
+        entry.place = place;
+        self.save(entries, self.groups.clone(), self.last_id)
+    }
+
+    /// Makes an empty group in a group, or at the top level.
+    pub fn add_group(
+        &mut self,
+        place: Option<GroupId>,
+        name: &str,
+    ) -> Result<GroupId, CollectionError> {
+        self.check_open()?;
+        self.check_place(place)?;
+        let next = self.next_id()?;
+        let id = GroupId(next);
+        let name = checked_group_name(&self.groups, place, None, name)?.to_owned();
+        let mut groups = self.groups.clone();
+        groups.push(CollectionGroup {
+            id,
+            name,
+            place,
+            extra: Map::new(),
+        });
+        self.save(self.entries.clone(), groups, next)?;
+        Ok(id)
+    }
+
+    /// Renames a group; its own name again is not checked, as for a collection.
+    pub fn rename_group(&mut self, id: GroupId, name: &str) -> Result<(), CollectionError> {
+        self.check_open()?;
+        let mut groups = self.groups.clone();
+        let group = groups
+            .iter_mut()
+            .find(|group| group.id == id)
+            .ok_or(CollectionError::UnknownId)?;
+        group.name = checked_group_name(&self.groups, group.place, Some(id), name)?.to_owned();
+        self.save(self.entries.clone(), groups, self.last_id)
+    }
+
+    /// Moves a group with all it holds to another group or to the top level. Nothing is written
+    /// when it is there already.
+    pub fn move_group(
+        &mut self,
+        id: GroupId,
+        place: Option<GroupId>,
+    ) -> Result<(), CollectionError> {
+        self.check_open()?;
+        let mut groups = self.groups.clone();
+        let group = groups
+            .iter_mut()
+            .find(|group| group.id == id)
+            .ok_or(CollectionError::UnknownId)?;
+        self.check_place(place)?;
+        if group.place == place {
+            return Ok(());
+        }
+        let places = group_places(&self.groups);
+        let mut above = place;
+        while let Some(at) = above {
+            if at == id {
+                return Err(CollectionError::MoveIntoItself);
+            }
+            above = places.get(&at).copied().flatten();
+        }
+        checked_group_name(&self.groups, place, None, &group.name)?;
+        group.place = place;
+        self.save(self.entries.clone(), groups, self.last_id)
+    }
+
+    /// Removes a group alone: what it holds moves up one level with its names as they are (ADR
+    /// 0030 K-Q192, K-Q224).
+    pub fn remove_group(&mut self, id: GroupId) -> Result<(), CollectionError> {
+        self.check_open()?;
+        let up = self
+            .groups
+            .iter()
+            .find(|group| group.id == id)
+            .ok_or(CollectionError::UnknownId)?
+            .place;
+        let mut groups = self.groups.clone();
+        groups.retain(|group| group.id != id);
+        let mut entries = self.entries.clone();
+        let places = groups.iter_mut().map(|group| &mut group.place);
+        for place in places.chain(entries.iter_mut().map(|entry| &mut entry.place)) {
+            if *place == Some(id) {
+                *place = up;
+            }
+        }
+        self.save(entries, groups, self.last_id)
+    }
+
+    fn save(
+        &mut self,
+        entries: Vec<SmartCollection>,
+        groups: Vec<CollectionGroup>,
+        last_id: u64,
+    ) -> Result<(), CollectionError> {
         let mut root = self.extra.clone();
         root.insert("last_id".into(), Value::String(last_id.to_string()));
         root.insert(
             "collections".into(),
             Value::Array(entries.iter().map(SmartCollection::encode).collect()),
         );
+        // A list without groups has the file it had before there were groups.
+        if !groups.is_empty() {
+            let encoded = groups.iter().map(CollectionGroup::encode).collect();
+            root.insert(GROUPS.into(), Value::Array(encoded));
+        }
+        let places: Vec<_> = entries
+            .iter()
+            .filter_map(|e| Some(json!([e.id.0.to_string(), e.place?.0.to_string()])))
+            .collect();
+        if !places.is_empty() {
+            root.insert(PLACES.into(), Value::Array(places));
+        }
         let bytes = serde_json::to_vec_pretty(&root).map_err(CollectionError::Json)?;
         let path = &self.path;
         let mut temp = path.as_os_str().to_owned();
@@ -358,14 +595,17 @@ impl SmartCollections {
         self.previous = Some(bytes);
         self.unsaved.clear();
         self.entries = entries;
+        self.groups = groups;
         self.last_id = last_id;
         Ok(())
     }
 }
 
-/// `name` as it is saved for the collection `id`, `None` for a new one, or why it cannot be.
+/// `name` as it is saved for the collection `id`, `None` for a new one, in `place`, or why it
+/// cannot be.
 pub(crate) fn checked_name<'a>(
     collections: &[SmartCollection],
+    place: Option<GroupId>,
     id: Option<CollectionId>,
     name: &'a str,
 ) -> Result<&'a str, CollectionError> {
@@ -379,12 +619,161 @@ pub(crate) fn checked_name<'a>(
         let key = normalized_text(name);
         if collections
             .iter()
-            .any(|e| !own(e) && normalized_text(&e.name) == key)
+            .any(|e| !own(e) && e.place == place && normalized_text(&e.name) == key)
         {
             return Err(CollectionError::NameInUse);
         }
     }
     Ok(name)
+}
+
+/// `checked_name` for a group.
+fn checked_group_name<'a>(
+    groups: &[CollectionGroup],
+    place: Option<GroupId>,
+    id: Option<GroupId>,
+    name: &'a str,
+) -> Result<&'a str, CollectionError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CollectionError::EmptyName);
+    }
+    let own = |group: &CollectionGroup| Some(group.id) == id;
+    if !groups.iter().any(|group| own(group) && group.name == name) {
+        let key = normalized_text(name);
+        if groups
+            .iter()
+            .any(|group| !own(group) && group.place == place && normalized_text(&group.name) == key)
+        {
+            return Err(CollectionError::GroupNameInUse);
+        }
+    }
+    Ok(name)
+}
+
+fn group_places(groups: &[CollectionGroup]) -> HashMap<GroupId, Option<GroupId>> {
+    groups.iter().map(|group| (group.id, group.place)).collect()
+}
+
+/// The groups of the file; `ids` has the collections' identities and gets the groups' too.
+fn decode_groups(
+    groups: Option<Value>,
+    last_id: u64,
+    ids: &mut HashSet<u64>,
+) -> Result<Vec<CollectionGroup>, CollectionError> {
+    let groups = match groups {
+        None => return Ok(Vec::new()),
+        Some(Value::Array(groups)) => groups,
+        Some(_) => return Err(CollectionError::InvalidGroups),
+    };
+    let mut decoded = Vec::new();
+    for group in groups {
+        let Value::Object(mut extra) = group else {
+            return Err(CollectionError::InvalidGroupId);
+        };
+        let id = identity(extra.get("id"), last_id).ok_or(CollectionError::InvalidGroupId)?;
+        if !ids.insert(id) {
+            return Err(CollectionError::DuplicateGroupId);
+        }
+        let name = extra
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(CollectionError::InvalidGroupName)?
+            .to_owned();
+        let place = match extra.get("group") {
+            None => None,
+            place => Some(GroupId(
+                identity(place, last_id).ok_or(CollectionError::InvalidPlace)?,
+            )),
+        };
+        for known in ["id", "name", "group"] {
+            extra.remove(known);
+        }
+        decoded.push(CollectionGroup {
+            id: GroupId(id),
+            name,
+            place,
+            extra,
+        });
+    }
+    lift_lost_groups(&mut decoded);
+    Ok(decoded)
+}
+
+/// Puts at the top level each group whose place is not in the file, and each group of a ring of
+/// groups that lie in each other. What lies below a ring keeps its place.
+fn lift_lost_groups(groups: &mut [CollectionGroup]) {
+    let places = group_places(groups);
+    let mut lifted: HashSet<GroupId> = groups
+        .iter()
+        .filter(|group| {
+            group
+                .place
+                .is_some_and(|place| !places.contains_key(&place))
+        })
+        .map(|group| group.id)
+        .collect();
+    // Each group is passed once, by the walk upwards that comes to it first.
+    let mut passed: HashMap<GroupId, GroupId> = HashMap::new();
+    for start in groups.iter().map(|group| group.id) {
+        let mut above = Some(start);
+        while let Some(at) = above {
+            if let Some(walk) = passed.get(&at) {
+                if *walk == start {
+                    // Back in the same walk: `at` and all above it are the ring.
+                    let mut ring = Some(at);
+                    while let Some(at) = ring
+                        && lifted.insert(at)
+                    {
+                        ring = places.get(&at).copied().flatten();
+                    }
+                }
+                break;
+            }
+            passed.insert(at, start);
+            above = places.get(&at).copied().flatten();
+        }
+    }
+    for group in groups {
+        if lifted.contains(&group.id) {
+            group.place = None;
+        }
+    }
+}
+
+/// The group of each collection that has one, also of collections that are no longer in the file:
+/// a version from before the groups keeps the place of a collection it removes.
+fn decode_places(
+    places: Option<Value>,
+    last_id: u64,
+) -> Result<HashMap<CollectionId, GroupId>, CollectionError> {
+    let places = match places {
+        None => return Ok(HashMap::new()),
+        Some(Value::Array(places)) => places,
+        Some(_) => return Err(CollectionError::InvalidPlace),
+    };
+    let mut decoded = HashMap::new();
+    for pair in &places {
+        let Some([collection, group]) = pair.as_array().map(Vec::as_slice) else {
+            return Err(CollectionError::InvalidPlace);
+        };
+        let ids = (
+            identity(Some(collection), last_id),
+            identity(Some(group), last_id),
+        );
+        let (Some(collection), Some(group)) = ids else {
+            return Err(CollectionError::InvalidPlace);
+        };
+        if decoded
+            .insert(CollectionId(collection), GroupId(group))
+            .is_some()
+        {
+            return Err(CollectionError::DuplicatePlace);
+        }
+    }
+    Ok(decoded)
 }
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -399,6 +788,11 @@ fn number(value: Option<&Value>) -> Option<u64> {
     let text = value?.as_str()?;
     let n: u64 = text.parse().ok()?;
     (n.to_string() == text).then_some(n)
+}
+
+/// An identity that has been given to a collection or a group.
+fn identity(value: Option<&Value>, last_id: u64) -> Option<u64> {
+    number(value).filter(|id| (1..=last_id).contains(id))
 }
 
 // Value keeps only the last occurrence of a repeated key. Count object members
@@ -630,6 +1024,9 @@ mod tests {
         }
         fn bytes(&self) -> Vec<u8> {
             fs::read(self.path()).unwrap()
+        }
+        fn json(&self) -> Value {
+            serde_json::from_slice(&self.bytes()).unwrap()
         }
         fn write(&self, value: &Value) {
             fs::write(self.path(), serde_json::to_vec(value).unwrap()).unwrap();
@@ -1196,5 +1593,812 @@ mod tests {
         assert_eq!(dir.bytes(), bytes);
         dir.open().remove(id).unwrap();
         assert!(dir.open().collections().is_empty());
+    }
+
+    fn group(list: &SmartCollections, name: &str) -> GroupId {
+        let mut found = list.groups().iter().filter(|group| group.name() == name);
+        let id = found.next().unwrap().id();
+        assert!(found.next().is_none(), "{name}");
+        id
+    }
+
+    fn collection(list: &SmartCollections, name: &str) -> CollectionId {
+        let mut found = list.collections().iter().filter(|e| e.name() == name);
+        let id = found.next().unwrap().id();
+        assert!(found.next().is_none(), "{name}");
+        id
+    }
+
+    /// The names of the groups and collections with the name of each one's group, "" at the top.
+    fn tree(list: &SmartCollections) -> Vec<(&str, &str)> {
+        let name = |place: Option<GroupId>| match place {
+            None => "",
+            Some(id) => {
+                let group = list.groups().iter().find(|group| group.id() == id);
+                group.unwrap().name()
+            }
+        };
+        let groups = list.groups().iter().map(|g| (g.name(), name(g.place())));
+        let entries = list
+            .collections()
+            .iter()
+            .map(|e| (e.name(), name(e.place())));
+        groups.chain(entries).collect()
+    }
+
+    /// Birds holds Owls and the collections Osprey and Future, which cannot be opened; Owls holds
+    /// Tawny. Trips, Best and Known are at the top.
+    fn grouped(dir: &Temp) -> SmartCollections {
+        let mut list = dir.open();
+        let birds = list.add_group(None, "Birds").unwrap();
+        let owls = list.add_group(Some(birds), "Owls").unwrap();
+        list.add_group(None, "Trips").unwrap();
+        list.add_in(Some(birds), "Osprey", set("osprey")).unwrap();
+        list.add_in(Some(birds), "Future", set("future")).unwrap();
+        list.add_in(Some(owls), "Tawny", set("tawny")).unwrap();
+        list.add("Best", set("best")).unwrap();
+        list.add("Known", set("known")).unwrap();
+        let mut file = dir.json();
+        file["collections"][1]["rules"] = json!([["future", "1.234567890123456789"]]);
+        file["collections"][1]["later"] = json!({"a": [1]});
+        dir.write(&file);
+        let list = dir.open();
+        assert_eq!(
+            tree(&list),
+            [
+                ("Birds", ""),
+                ("Owls", "Birds"),
+                ("Trips", ""),
+                ("Osprey", "Birds"),
+                ("Future", "Birds"),
+                ("Tawny", "Owls"),
+                ("Best", ""),
+                ("Known", ""),
+            ]
+        );
+        assert!(list.collections()[1].rules().is_none());
+        list
+    }
+
+    fn same(list: &SmartCollections, other: &SmartCollections) {
+        assert_eq!(list.collections(), other.collections());
+        assert_eq!(list.groups(), other.groups());
+    }
+
+    #[test]
+    fn groups_and_places_lie_beside_the_collections_in_the_file() {
+        let dir = Temp::new();
+        let mut list = dir.open();
+        list.add("Best", set("best")).unwrap();
+        let file = dir.json();
+        let without_groups = |file: &Value| {
+            let keys: HashSet<_> = file.as_object().unwrap().keys().cloned().collect();
+            keys == HashSet::from(["collections".to_owned(), "last_id".to_owned()])
+        };
+        assert!(without_groups(&file), "{file}");
+        let birds = list.add_group(None, "  Birds ").unwrap();
+        let owls = list.add_group(Some(birds), "Owls").unwrap();
+        list.add_in(Some(owls), "Tawny", set("tawny")).unwrap();
+        let file = dir.json();
+        assert_eq!(file["last_id"], "4");
+        assert_eq!(
+            file["collection_groups"],
+            json!([{"id": "2", "name": "Birds"}, {"id": "3", "name": "Owls", "group": "2"}])
+        );
+        assert_eq!(file["collection_places"], json!([["4", "3"]]));
+        assert_eq!(
+            file["collections"][1],
+            json!({"id": "4", "name": "Tawny", "mode": "all", "rules": [["text", "tawny"]]})
+        );
+        let bytes = dir.bytes();
+        same(&dir.open(), &list);
+        assert_eq!(dir.bytes(), bytes);
+
+        // The window's change of a collection keeps its place.
+        let tawny = collection(&list, "Tawny");
+        list.change(tawny, "Tawny Owl", set("strix")).unwrap();
+        assert_eq!(dir.open().collections()[1].place(), Some(owls));
+        list.remove(tawny).unwrap();
+        list.remove_group(owls).unwrap();
+        list.remove_group(birds).unwrap();
+        assert!(without_groups(&dir.json()));
+    }
+
+    #[test]
+    fn a_name_is_taken_only_in_its_own_place_and_among_its_own_kind() {
+        let dir = Temp::new();
+        let mut list = grouped(&dir);
+        let birds = group(&list, "Birds");
+        let owls = group(&list, "Owls");
+        let trips = group(&list, "Trips");
+        let best = collection(&list, "Best");
+        let before = dir.bytes();
+        for name in ["", "  "] {
+            assert!(matches!(
+                list.add_group(None, name),
+                Err(CollectionError::EmptyName)
+            ));
+            assert!(matches!(
+                list.rename_group(owls, name),
+                Err(CollectionError::EmptyName)
+            ));
+            assert!(matches!(
+                list.add_in(Some(owls), name, set("a")),
+                Err(CollectionError::EmptyName)
+            ));
+        }
+        for (place, name) in [(None, " bIRDS "), (Some(birds), "OWLS")] {
+            assert!(matches!(
+                list.add_group(place, name),
+                Err(CollectionError::GroupNameInUse)
+            ));
+        }
+        assert!(matches!(
+            list.rename_group(trips, "birds"),
+            Err(CollectionError::GroupNameInUse)
+        ));
+        for name in ["OSPREY", "future"] {
+            assert!(matches!(
+                list.add_in(Some(birds), name, set("a")),
+                Err(CollectionError::NameInUse)
+            ));
+        }
+        assert!(matches!(
+            list.change(best, "known", set("a")),
+            Err(CollectionError::NameInUse)
+        ));
+        assert_eq!(dir.bytes(), before);
+        same(&dir.open(), &list);
+
+        // The same names in another place, and of the other kind in the same place.
+        list.add_group(Some(owls), "Birds").unwrap();
+        list.add_group(None, "Owls").unwrap();
+        list.add_group(None, "Best").unwrap();
+        list.add_in(Some(birds), "Owls", set("a")).unwrap();
+        list.add_in(Some(owls), "Osprey", set("a")).unwrap();
+        list.add("Osprey", set("a")).unwrap();
+        list.change(best, "Tawny", set("a")).unwrap();
+        list.rename_group(trips, "Osprey").unwrap();
+        // Other case of the group's own name.
+        list.rename_group(birds, " BIRDS ").unwrap();
+        same(&dir.open(), &list);
+        assert_eq!(list.groups()[0].name(), "BIRDS");
+    }
+
+    #[test]
+    fn a_move_goes_to_another_place_or_is_refused_with_its_own_reason() {
+        let dir = Temp::new();
+        let mut list = grouped(&dir);
+        let entry = dir.json()["collections"][1].clone();
+        let birds = group(&list, "Birds");
+        let owls = group(&list, "Owls");
+        let trips = group(&list, "Trips");
+        let future = collection(&list, "Future");
+        let best = collection(&list, "Best");
+
+        // Everywhere it is already: nothing is written.
+        fs::create_dir(dir.0.join("smart-collections.json.tmp")).unwrap();
+        list.move_group(birds, None).unwrap();
+        list.move_group(owls, Some(birds)).unwrap();
+        list.move_collection(best, None).unwrap();
+        list.move_collection(future, Some(birds)).unwrap();
+        fs::remove_dir(dir.0.join("smart-collections.json.tmp")).unwrap();
+
+        list.move_collection(future, Some(trips)).unwrap();
+        list.move_collection(best, Some(owls)).unwrap();
+        list.move_group(owls, Some(trips)).unwrap();
+        same(&dir.open(), &list);
+        assert_eq!(dir.json()["collections"][1], entry);
+        assert_eq!(
+            tree(&list),
+            [
+                ("Birds", ""),
+                ("Owls", "Trips"),
+                ("Trips", ""),
+                ("Osprey", "Birds"),
+                ("Future", "Trips"),
+                ("Tawny", "Owls"),
+                ("Best", "Owls"),
+                ("Known", ""),
+            ]
+        );
+        list.move_group(owls, None).unwrap();
+        list.move_group(owls, Some(birds)).unwrap();
+        list.move_group(birds, Some(trips)).unwrap();
+        list.add("future", set("a")).unwrap();
+        let known = collection(&list, "Known");
+        list.add_group(None, "OWLS").unwrap();
+        list.add_in(Some(owls), "known", set("a")).unwrap();
+        let gone = list.add_group(None, "Gone").unwrap();
+        list.remove_group(gone).unwrap();
+        let bytes = dir.bytes();
+
+        assert!(matches!(
+            list.move_collection(future, None),
+            Err(CollectionError::NameInUse)
+        ));
+        assert!(matches!(
+            list.move_collection(known, Some(owls)),
+            Err(CollectionError::NameInUse)
+        ));
+        assert!(matches!(
+            list.move_group(owls, None),
+            Err(CollectionError::GroupNameInUse)
+        ));
+        for below in [trips, birds, owls] {
+            assert!(matches!(
+                list.move_group(trips, Some(below)),
+                Err(CollectionError::MoveIntoItself)
+            ));
+        }
+        for refused in [
+            list.move_collection(known, Some(gone)),
+            list.move_group(owls, Some(gone)),
+            list.add_group(Some(gone), "New").map(drop),
+            list.add_in(Some(gone), "New", set("a")).map(drop),
+        ] {
+            assert!(matches!(refused, Err(CollectionError::UnknownPlace)));
+        }
+        assert_eq!(dir.bytes(), bytes);
+        same(&dir.open(), &list);
+        list.remove(known).unwrap();
+        let bytes = dir.bytes();
+        for refused in [
+            list.move_group(gone, None),
+            list.rename_group(gone, "New"),
+            list.remove_group(gone),
+            list.move_collection(known, None),
+        ] {
+            assert!(matches!(refused, Err(CollectionError::UnknownId)));
+        }
+        assert_eq!(dir.bytes(), bytes);
+        same(&dir.open(), &list);
+    }
+
+    #[test]
+    fn what_a_removed_group_held_moves_up_one_level_with_its_names() {
+        let dir = Temp::new();
+        let mut list = grouped(&dir);
+        let birds = group(&list, "Birds");
+        let owls = group(&list, "Owls");
+        list.add_in(Some(owls), "osprey", set("a")).unwrap();
+        list.add_group(Some(owls), "OWLS").unwrap();
+        list.add("Future", set("b")).unwrap();
+        let before = dir.json();
+        let entries = list.collections().len();
+
+        list.remove_group(owls).unwrap();
+        same(&dir.open(), &list);
+        assert_eq!(
+            tree(&list),
+            [
+                ("Birds", ""),
+                ("Trips", ""),
+                ("OWLS", "Birds"),
+                ("Osprey", "Birds"),
+                ("Future", "Birds"),
+                ("Tawny", "Birds"),
+                ("Best", ""),
+                ("Known", ""),
+                ("osprey", "Birds"),
+                ("Future", ""),
+            ]
+        );
+        list.remove_group(birds).unwrap();
+        same(&dir.open(), &list);
+        assert!(list.collections().iter().all(|e| e.place().is_none()));
+        assert_eq!(list.collections().len(), entries);
+        assert_eq!(list.groups().len(), 2);
+        // Not one entry has been changed, the one that cannot be opened neither.
+        assert_eq!(dir.json()["collections"], before["collections"]);
+
+        // Equal names left by it do not stop a change that keeps the name.
+        let osprey = list.collections()[0].id();
+        list.change(osprey, "Osprey", set("edited")).unwrap();
+    }
+
+    #[test]
+    fn a_change_of_a_group_that_is_not_saved_leaves_the_list_and_the_file() {
+        type Change = fn(&mut SmartCollections) -> Result<(), CollectionError>;
+        let changes: [(&str, Change); 7] = [
+            ("add_in", |list| {
+                let birds = group(list, "Birds");
+                list.add_in(Some(birds), "New", set("a")).map(drop)
+            }),
+            ("add_group", |list| list.add_group(None, "New").map(drop)),
+            ("rename_group", |list| {
+                list.rename_group(group(list, "Birds"), "New")
+            }),
+            ("move_group", |list| {
+                list.move_group(group(list, "Owls"), None)
+            }),
+            ("move_collection", |list| {
+                list.move_collection(collection(list, "Future"), None)
+            }),
+            ("remove_group", |list| {
+                list.remove_group(group(list, "Birds"))
+            }),
+            ("change", |list| {
+                list.change(collection(list, "Osprey"), "New", set("a"))
+            }),
+        ];
+        for (name, change) in changes {
+            let dir = Temp::new();
+            let mut list = grouped(&dir);
+            let bytes = dir.bytes();
+            let blocked = dir.0.join("smart-collections.json.tmp");
+            fs::create_dir(&blocked).unwrap();
+            let failed = change(&mut list);
+            assert!(matches!(failed, Err(CollectionError::Save(_))), "{name}");
+            assert_eq!(dir.bytes(), bytes, "{name}");
+            same(&list, &dir.open());
+            fs::remove_dir(&blocked).unwrap();
+
+            let before = dir.open();
+            dir.open().add("Theirs", set("x")).unwrap();
+            let theirs = dir.bytes();
+            let refused = change(&mut list);
+            assert!(
+                matches!(refused, Err(CollectionError::FileChanged)),
+                "{name}"
+            );
+            assert_eq!(dir.bytes(), theirs, "{name}");
+            same(&list, &before);
+
+            // The list can still be changed and saved.
+            fs::write(dir.path(), &bytes).unwrap();
+            change(&mut list).unwrap();
+            same(&list, &dir.open());
+
+            let saved = dir.bytes();
+            let mut list = dir.open();
+            let birds = list.groups()[0].id();
+            let osprey = list.collections()[0].id();
+            list.close();
+            assert!(list.groups().is_empty() && list.collections().is_empty());
+            for refused in [
+                list.add_in(Some(birds), "Other", set("a")).map(drop),
+                list.add_group(None, "Other").map(drop),
+                list.rename_group(birds, "Other"),
+                list.move_group(birds, None),
+                list.move_collection(osprey, None),
+                list.remove_group(birds),
+            ] {
+                assert!(matches!(refused, Err(CollectionError::Closed)));
+            }
+            assert_eq!(dir.bytes(), saved);
+        }
+    }
+
+    #[test]
+    fn a_folder_rule_follows_in_a_group_and_a_move_saves_its_new_place() {
+        let in_folder = |folder| RuleSet::new(Match::All, vec![place("disk", folder)]).unwrap();
+        let dir = Temp::new();
+        let mut list = dir.open();
+        let outer = list.add_group(None, "Outer").unwrap();
+        let inner = list.add_group(Some(outer), "Inner").unwrap();
+        list.add_in(Some(inner), "One", in_folder("Sommar"))
+            .unwrap();
+        let blocked = dir.0.join("smart-collections.json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        assert_eq!(list.follow(&renamed("Sommar", "Nytt")), ["One"]);
+        assert!(list.save_followed().is_err());
+        assert!(list.remove_group(inner).is_err());
+        assert_eq!(list.unsaved_names(), ["One"]);
+        assert_eq!(list.collections()[0].place(), Some(inner));
+        fs::remove_dir(&blocked).unwrap();
+        list.remove_group(inner).unwrap();
+        assert!(list.unsaved_names().is_empty());
+        let saved = dir.open();
+        same(&saved, &list);
+        assert_eq!(saved.collections()[0].rules(), Some(&in_folder("Nytt")));
+        assert_eq!(saved.collections()[0].place(), Some(outer));
+        assert_eq!(list.follow(&renamed("Nytt", "Igen")), ["One"]);
+        list.save_followed().unwrap();
+        same(&dir.open(), &list);
+    }
+
+    #[test]
+    fn groups_and_collections_never_get_an_identity_that_was_used() {
+        let dir = Temp::new();
+        let mut used = HashSet::new();
+        for round in 0..3 {
+            let mut list = dir.open();
+            let id = list.add_group(None, "Group").unwrap();
+            let inner = list.add_in(Some(id), "One", set("x")).unwrap();
+            let last = list.add_group(Some(id), "Last").unwrap();
+            for id in [id.0, inner.0, last.0] {
+                assert!(used.insert(id), "{round}: {id}");
+            }
+            list.rename_group(id, "Renamed").unwrap();
+            assert_eq!(group(&list, "Renamed"), id);
+            list.remove_group(last).unwrap();
+            list.remove(inner).unwrap();
+            list.remove_group(id).unwrap();
+        }
+        let mut file = dir.json();
+        assert_eq!(file["last_id"], "9");
+        file["last_id"] = json!(u64::MAX.to_string());
+        dir.write(&file);
+        assert!(matches!(
+            dir.open().add_group(None, "Group"),
+            Err(CollectionError::IdExhausted)
+        ));
+    }
+
+    /// What a RawStride from before the groups demands of a file and does with it: `change` gets
+    /// the last identity and the collections, and everything beside them is written back.
+    fn saved_by_an_older_version(dir: &Temp, change: impl FnOnce(&mut u64, &mut Vec<Value>)) {
+        let Value::Object(mut root) = dir.json() else {
+            panic!("no object");
+        };
+        let mut last_id: u64 = root["last_id"].as_str().unwrap().parse().unwrap();
+        let Some(Value::Array(mut entries)) = root.remove("collections") else {
+            panic!("no list");
+        };
+        let mut ids = HashSet::new();
+        for entry in &entries {
+            assert_eq!(entry.as_object().unwrap().len(), 4, "not opened: {entry}");
+            assert!(entry["name"].is_string() && entry["mode"].is_string());
+            assert!(entry["rules"].is_array());
+            let id: u64 = entry["id"].as_str().unwrap().parse().unwrap();
+            assert!((1..=last_id).contains(&id) && ids.insert(id));
+        }
+        change(&mut last_id, &mut entries);
+        root.insert("last_id".into(), json!(last_id.to_string()));
+        root.insert("collections".into(), Value::Array(entries));
+        dir.write(&Value::Object(root));
+    }
+
+    #[test]
+    fn an_older_version_opens_every_collection_and_keeps_the_groups() {
+        let dir = Temp::new();
+        let mut list = dir.open();
+        let birds = list.add_group(None, "Birds").unwrap();
+        let osprey = list.add_in(Some(birds), "Osprey", set("a")).unwrap();
+        let eagle = list.add_in(Some(birds), "Eagle", set("b")).unwrap();
+        // The last identity is a group's.
+        let owls = list.add_group(Some(birds), "Owls").unwrap();
+        let before = dir.json();
+        saved_by_an_older_version(&dir, |last_id, entries| {
+            entries.retain(|entry| entry["name"] != "Osprey");
+            *last_id += 1;
+            entries.push(json!({
+                "id": last_id.to_string(), "name": "Theirs", "mode": "any", "rules": [["text", "x"]],
+            }));
+        });
+        let kept = dir.json();
+        assert_eq!(kept["collection_groups"], before["collection_groups"]);
+        assert_eq!(kept["collection_places"], before["collection_places"]);
+
+        let mut list = dir.open();
+        assert_eq!(
+            tree(&list),
+            [
+                ("Birds", ""),
+                ("Owls", "Birds"),
+                ("Eagle", "Birds"),
+                ("Theirs", "")
+            ]
+        );
+        assert!(list.collections().iter().all(|e| e.rules().is_some()));
+        assert_eq!((group(&list, "Owls"), list.groups()[0].id()), (owls, birds));
+        let theirs = collection(&list, "Theirs");
+        assert!(![osprey.0, eagle.0, birds.0, owls.0].contains(&theirs.0));
+        // What is left of the removed collection's place goes with the next save.
+        let new = list.add("Osprey", set("c")).unwrap();
+        assert_ne!(new, osprey);
+        assert_eq!(
+            dir.json()["collection_places"],
+            json!([[eagle.0.to_string(), birds.0.to_string()]])
+        );
+        same(&dir.open(), &list);
+    }
+
+    #[test]
+    fn damaged_groups_and_places_never_give_a_writable_list() {
+        for (groups, places, reason) in [
+            (json!({}), None, CollectionError::InvalidGroups),
+            (json!(null), None, CollectionError::InvalidGroups),
+            (json!(["2"]), None, CollectionError::InvalidGroupId),
+            (
+                json!([{"name": "a"}]),
+                None,
+                CollectionError::InvalidGroupId,
+            ),
+            (
+                json!([{"id": 2, "name": "a"}]),
+                None,
+                CollectionError::InvalidGroupId,
+            ),
+            (
+                json!([{"id": "0", "name": "a"}]),
+                None,
+                CollectionError::InvalidGroupId,
+            ),
+            (
+                json!([{"id": "02", "name": "a"}]),
+                None,
+                CollectionError::InvalidGroupId,
+            ),
+            (
+                json!([{"id": "6", "name": "a"}]),
+                None,
+                CollectionError::InvalidGroupId,
+            ),
+            (
+                json!([{"id": "2"}]),
+                None,
+                CollectionError::InvalidGroupName,
+            ),
+            (
+                json!([{"id": "2", "name": " "}]),
+                None,
+                CollectionError::InvalidGroupName,
+            ),
+            (
+                json!([{"id": "2", "name": 2}]),
+                None,
+                CollectionError::InvalidGroupName,
+            ),
+            (
+                json!([{"id": "2", "name": "a"}, {"id": "2", "name": "b"}]),
+                None,
+                CollectionError::DuplicateGroupId,
+            ),
+            (
+                json!([{"id": "1", "name": "a"}]),
+                None,
+                CollectionError::DuplicateGroupId,
+            ),
+            (
+                json!([{"id": "2", "name": "a", "group": 3}]),
+                None,
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([{"id": "2", "name": "a", "group": null}]),
+                None,
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([{"id": "2", "name": "a", "group": "6"}]),
+                None,
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([]),
+                Some(json!({"1": "2"})),
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([]),
+                Some(json!(["1", "2"])),
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([]),
+                Some(json!([["1"]])),
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([]),
+                Some(json!([["1", "2", "3"]])),
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([]),
+                Some(json!([["1", 2]])),
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([]),
+                Some(json!([["01", "2"]])),
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([]),
+                Some(json!([["1", "0"]])),
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([]),
+                Some(json!([["6", "2"]])),
+                CollectionError::InvalidPlace,
+            ),
+            (
+                json!([{"id": "2", "name": "a"}]),
+                Some(json!([["1", "2"], ["1", "2"]])),
+                CollectionError::DuplicatePlace,
+            ),
+        ] {
+            let dir = Temp::new();
+            let mut file = json!({"last_id": "5", "collections": [
+                {"id": "1", "name": "One", "mode": "all", "rules": [["text", "x"]]},
+            ]});
+            file[GROUPS] = groups;
+            if let Some(places) = places {
+                file[PLACES] = places;
+            }
+            let bytes = file.to_string();
+            fs::write(dir.path(), &bytes).unwrap();
+            let error = SmartCollections::open(Some(dir.path()))
+                .and_then(|mut list| list.add_group(None, "new"))
+                .expect_err(&bytes);
+            assert_eq!(
+                std::mem::discriminant(&error),
+                std::mem::discriminant(&reason),
+                "{error:?}: {bytes}"
+            );
+            assert_eq!(dir.bytes(), bytes.as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_place_that_is_not_in_the_file_is_the_top_level() {
+        let dir = Temp::new();
+        let entry =
+            |id: &str| json!({"id": id, "name": id, "mode": "all", "rules": [["text", "x"]]});
+        dir.write(&json!({
+            "last_id": "9",
+            "collections": [entry("1"), entry("2"), entry("3"), entry("4")],
+            "collection_groups": [
+                {"id": "5", "name": "lost", "group": "9"},
+                {"id": "6", "name": "in a collection", "group": "1"},
+                {"id": "7", "name": "kept", "group": "5"},
+            ],
+            // 8 is no longer there, and 5 is a group.
+            "collection_places": [["1", "9"], ["2", "3"], ["3", "7"], ["8", "7"], ["5", "7"]],
+        }));
+        let bytes = dir.bytes();
+        let mut list = dir.open();
+        let expected = [
+            ("lost", ""),
+            ("in a collection", ""),
+            ("kept", "lost"),
+            ("1", ""),
+            ("2", ""),
+            ("3", "kept"),
+            ("4", ""),
+        ];
+        assert_eq!(tree(&list), expected);
+        assert_eq!(dir.bytes(), bytes, "not written by being read");
+        list.rename_group(GroupId(7), "kept").unwrap();
+        assert_eq!(tree(&dir.open()), expected);
+        let file = dir.json();
+        assert_eq!(file["collection_places"], json!([["3", "7"]]));
+        assert_eq!(
+            file["collection_groups"],
+            json!([
+                {"id": "5", "name": "lost"},
+                {"id": "6", "name": "in a collection"},
+                {"id": "7", "name": "kept", "group": "5"},
+            ])
+        );
+    }
+
+    #[test]
+    fn groups_in_a_ring_are_at_the_top_and_what_is_below_them_stays() {
+        for size in 1..=3_u64 {
+            // The ring is read from its own groups first, and from the group below it first.
+            for below_first in [false, true] {
+                let dir = Temp::new();
+                let mut groups: Vec<_> = (1..=size)
+                    .map(|n| {
+                        let next = (n % size + 1).to_string();
+                        json!({"id": n.to_string(), "name": format!("ring {n}"), "group": next})
+                    })
+                    .collect();
+                let below = [
+                    json!({"id": "4", "name": "below", "group": "1"}),
+                    json!({"id": "5", "name": "deeper", "group": "4"}),
+                ];
+                let at = if below_first { 0 } else { groups.len() };
+                groups.splice(at..at, below);
+                dir.write(&json!({
+                    "last_id": "8",
+                    "collections": [
+                        {"id": "6", "name": "in", "mode": "all", "rules": [["text", "x"]]},
+                        {"id": "7", "name": "under", "mode": "all", "rules": [["text", "x"]]},
+                    ],
+                    "collection_groups": groups,
+                    "collection_places": [["6", "1"], ["7", "5"]],
+                }));
+                let bytes = dir.bytes();
+                let mut list = dir.open();
+                assert_eq!(dir.bytes(), bytes);
+                let expected = list.groups().to_vec();
+                assert_eq!(expected.len() as u64, size + 2);
+                for group in &expected {
+                    let place = match group.id().0 {
+                        4 => Some(GroupId(1)),
+                        5 => Some(GroupId(4)),
+                        _ => None,
+                    };
+                    assert_eq!(group.place(), place, "{size}: {}", group.name());
+                }
+                let places: Vec<_> = list.collections().iter().map(|e| e.place()).collect();
+                assert_eq!(places, [Some(GroupId(1)), Some(GroupId(5))]);
+                list.add("New", set("a")).unwrap();
+                same(&dir.open(), &list);
+                assert_eq!(list.groups(), expected);
+                let saved = dir.json();
+                let with_place = saved["collection_groups"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|group| group.get("group").is_some());
+                assert_eq!(with_place.count(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_fields_of_a_group_survive_every_save() {
+        let dir = Temp::new();
+        let mut list = grouped(&dir);
+        let mut file = dir.json();
+        file["collection_groups"][1]["colour"] = json!({"a": [1, null]});
+        file["collection_groups"][1]["order"] = json!("1.234567890123456789");
+        dir.write(&file);
+        list.close();
+        let mut list = dir.open();
+        let owls = group(&list, "Owls");
+        let kept = |list: &SmartCollections| {
+            let file = dir.json();
+            let groups = file["collection_groups"].as_array().unwrap();
+            let id = json!(owls.0.to_string());
+            let group = groups.iter().find(|group| group["id"] == id).unwrap();
+            assert_eq!(group["colour"], json!({"a": [1, null]}));
+            assert_eq!(group["order"], "1.234567890123456789");
+            same(&dir.open(), list);
+        };
+        list.add("New", set("a")).unwrap();
+        kept(&list);
+        list.rename_group(owls, "Night").unwrap();
+        kept(&list);
+        list.move_group(owls, Some(group(&list, "Trips"))).unwrap();
+        kept(&list);
+        list.remove_group(group(&list, "Trips")).unwrap();
+        kept(&list);
+        list.remove_group(group(&list, "Birds")).unwrap();
+        kept(&list);
+        assert_eq!(list.groups()[0].place(), None);
+    }
+
+    #[test]
+    fn thousands_of_groups_in_each_other_are_read_changed_and_saved() {
+        const DEPTH: u64 = 20_000;
+        for ring in [false, true] {
+            let dir = Temp::new();
+            let mut groups: Vec<_> = (1..=DEPTH)
+                .map(|n| json!({"id": n.to_string(), "name": "g", "group": (n + 1).to_string()}))
+                .collect();
+            if ring {
+                groups[DEPTH as usize - 1]["group"] = json!("1");
+            }
+            dir.write(&json!({
+                "last_id": (DEPTH + 1).to_string(), "collections": [], "collection_groups": groups,
+            }));
+            let mut list = dir.open();
+            let tops = list.groups().iter().filter(|g| g.place().is_none());
+            assert_eq!(tops.count(), if ring { DEPTH as usize } else { 1 });
+            if ring {
+                continue;
+            }
+            let (deepest, top) = (GroupId(1), GroupId(DEPTH));
+            let id = list.add_in(Some(deepest), "One", set("a")).unwrap();
+            assert!(matches!(
+                list.move_group(top, Some(deepest)),
+                Err(CollectionError::MoveIntoItself)
+            ));
+            let side = list.add_group(None, "side").unwrap();
+            list.move_group(top, Some(side)).unwrap();
+            list.remove_group(deepest).unwrap();
+            list.move_collection(id, None).unwrap();
+            list.remove_group(top).unwrap();
+            assert_eq!(list.groups().len() as u64, DEPTH - 1);
+            same(&dir.open(), &list);
+        }
     }
 }

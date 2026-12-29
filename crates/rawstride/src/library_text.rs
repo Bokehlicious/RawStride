@@ -196,6 +196,16 @@ pub fn collections_error_text(path: Option<&Path>, error: &CollectionError) -> S
         CollectionError::InvalidId => "a collection in it has no valid id".to_owned(),
         CollectionError::DuplicateId => "two collections in it have the same id".to_owned(),
         CollectionError::InvalidName => "a collection in it has no valid name".to_owned(),
+        CollectionError::InvalidGroups => "the groups in it are not a list".to_owned(),
+        CollectionError::InvalidGroupId => "a group in it has no valid id".to_owned(),
+        CollectionError::DuplicateGroupId => {
+            "a group in it has the same id as another group or a collection".to_owned()
+        }
+        CollectionError::InvalidGroupName => "a group in it has no valid name".to_owned(),
+        CollectionError::InvalidPlace => {
+            "the place of a collection or a group in it is not valid".to_owned()
+        }
+        CollectionError::DuplicatePlace => "a collection in it has two places".to_owned(),
         CollectionError::Read(error) => match (error.kind(), error.raw_os_error()) {
             (io::ErrorKind::PermissionDenied, _) => "no access to it".to_owned(),
             (_, Some(code)) => format!("error {code}"),
@@ -826,6 +836,30 @@ mod tests {
             (
                 CollectionError::InvalidName,
                 "a collection in it has no valid name",
+            ),
+            (
+                CollectionError::InvalidGroups,
+                "the groups in it are not a list",
+            ),
+            (
+                CollectionError::InvalidGroupId,
+                "a group in it has no valid id",
+            ),
+            (
+                CollectionError::DuplicateGroupId,
+                "a group in it has the same id as another group or a collection",
+            ),
+            (
+                CollectionError::InvalidGroupName,
+                "a group in it has no valid name",
+            ),
+            (
+                CollectionError::InvalidPlace,
+                "the place of a collection or a group in it is not valid",
+            ),
+            (
+                CollectionError::DuplicatePlace,
+                "a collection in it has two places",
             ),
             (
                 CollectionError::Read(io::Error::new(

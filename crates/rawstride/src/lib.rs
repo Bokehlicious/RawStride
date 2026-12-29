@@ -393,7 +393,8 @@ pub use shell_text::{
     update_window_title, version_text, window_title,
 };
 pub use smart_collections::{
-    CollectionError, CollectionId, SmartCollection, SmartCollections, smart_collections_path,
+    CollectionError, CollectionGroup, CollectionId, GroupId, SmartCollection, SmartCollections,
+    smart_collections_path,
 };
 pub use sort::{
     CaptureRead, CaptureReader, CaptureTime, CaptureTimes, SORT_KEYS, SortKey, SortOrder, SortPlan,
