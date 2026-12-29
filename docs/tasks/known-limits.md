@@ -38,20 +38,15 @@ dropped is removed; git history and `done/` keep it.
 - **The metadata window can take long to fill the first time.** *You notice:* after a folder is opened, M gives the
   form only after many seconds; the next image goes faster. A user saw about 15 seconds for a CR3 on an internal
   hard disk and almost a minute for an ORF on an external one (reported to the owner, 2026-12-29; not reproduced).
-  *Details:* the window's read stands in the same queue as the folder's (`begin`, `Request::Read`), which reads all the
-  folder's files in one request that nothing can pass: every JPEG, TIFF and DNG is opened, a RAW file only by its
-  sidecar. In a folder with many JPEGs on a hard disk that can take this long. Also possible, not checked: the
-  first start of ExifTool from a slow disk or under a virus scan, and the catalog's reading of the same disk. To find
-  out: how many files and JPEGs the folder has, whether the catalog is on, and whether a second folder is as slow.
-  The user's answer (2026-12-29): about 2000 CR3 in one folder and about 300 ORF in the other. T712 takes the folder's
-  read, which is short for RAW files, so it does not explain this. *Measured on three real CR3 (public samples):*
-  ExifTool reads most of the file for the window's values, 23 of 37 MB, and 3 MB with `-fast`, with every tag the
-  same. The info panel, the filter and the catalog read CR3 the same way; for 2000 files the catalog reads about 45 GB,
-  and its reading can keep the disk busy while the window waits. ORF (three samples): about 3 MB either way, so the
-  minute on the external disk is not explained. The user did not use the catalog, so its reading is not the cause
-  (T714 takes that anyway). Still possible: a sleeping disk; ExifTool's first start under a virus scan; and other
-  readers of the same hard disk at the time (visible thumbnails, the loupe's whole RAW files, the info panel's own
-  reads, and every file of the folder when it is sorted by capture time).
+  The folders held about 2000 CR3 and about 300 ORF, and the user did not use the catalog. *Details:* no single cause
+  was found. Since then the window does not wait for the folder's read (T712), and a CR3 is read without its image
+  data, 3 MB instead of 23 (T713); an ORF was about 3 MB before too. Still possible: other readers of the same hard
+  disk at the time (T715: visible thumbnails, the loupe's whole RAW files, the histogram, every file of the folder when
+  it is sorted by capture time), a sleeping disk, and ExifTool's first real read under a virus scan. To find out: open
+  the folder, wait for the thumbnails, press M; then the same in another folder on that disk.
+- **A CR3's fast read is not yet compared on the owner's own files.** *You notice:* nothing, unless a value were
+  missing in a CR3. *Details:* three public samples gave every tag the same (T713). To be run once at the PC, with
+  `PW_TESTDATA`: `real_cr3_files_give_the_same_tags_without_their_image_data`. This item goes when it has passed.
 - **A sidecar read while another program is saving it.** *You notice:* another program saves an image's
   `.xmp` in the same moment as RawStride does, and the image then shows no stars, label or turn although the file
   has them. *Details:* after such a collision RawStride reads the values again (T710); ExifTool answers a
