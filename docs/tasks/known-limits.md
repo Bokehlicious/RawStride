@@ -45,6 +45,17 @@ dropped is removed; git history and `done/` keep it.
   leaves the list at once when it no longer matches. *Details:* the reread itself does not apply the filter
   (ADR 0032 Q-E38), but a new capture time does, as it does at any other time, and the star and label filter is
   then applied too (T710).
+- **A changed place can undo another program's new position.** *You notice:* another program gives an image a new
+  position while the metadata window is open; you change a place in Location Created there, and the old position
+  is back. *Details:* the window writes the position it read back into the first place (`keep_location_position`).
+  Read in the code, not tried (T711's cold read). To be taken up with the lists of places (ADR 0032 Q-E33).
+- **A keyword another program saved only among the hierarchical keywords is lost.** *You notice:* it is gone from
+  that program's keyword list after you change the keywords in RawStride. *Details:* a flat
+  `lr:hierarchicalSubject` gets the same list as Keywords (ADR 0007 §8 Q15); one with levels is left alone. Read in
+  the code, not tried (T711's cold read).
+- **A keyword shortened to exactly its first 64 bytes is not saved.** *You notice:* when that is the only change of
+  the keywords, the long one is still there, without a message. *Details:* `set_if_changed` counts the text and its
+  cut form in IIM as equal. Read in the code, not tried (T711's cold read).
 - **RawStride's own read at the replace** (T450, 2026-12-05): T450 waits about a second for a
   lock at the precheck only. A read of the file by RawStride's view between the precheck and the
   replace can still make `ReplaceFileW` fail; the original stays intact and the write is reported
