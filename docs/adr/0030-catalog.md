@@ -353,6 +353,9 @@ this on C:, where it cost nothing). Decided: **while RawStride writes metadata t
 gives way on those images' disks also in a catalog tab**, as K-Q43 does for a folder tab, and goes
 on by itself 5 s after the last write has answered (T628).
 
+2026-12-29 (owner): **while the metadata window waits for its image's values, the index gives way on
+that image's disk**, in a folder tab and a catalog tab, and goes on by itself 5 s after (T714).
+
 ### 5.4 K4's questions (decided by the owner, 2026-12-07: every proposal approved)
 
 | # | Question | Answer (as proposed) |
