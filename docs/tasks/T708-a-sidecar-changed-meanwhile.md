@@ -1,4 +1,4 @@
-# T708. H2: a sidecar another program saves meanwhile is not overwritten — Open
+# T708. H2: a sidecar another program saves meanwhile is not overwritten — Ready for review
 
 - **Why:** ADR 0032 H2, Q-E25, Q-E32 and Q-E35–Q-E37; task 4a of `plans/h2-chain.md`. The safe write replaces a RAW file's sidecar without looking at whether another program has saved it
   since RawStride read it, so that change is lost (`safe_write.rs`, `replace`).
@@ -44,3 +44,4 @@
 | 2026-12-29 | Blocked | The owner approved the split, 2 and 5 of the findings and the texts (ADR 0032 Q-E34–Q-E37). T709 comes first; then this task is rewritten against the code as it is |
 | 2026-12-29 | Blocked | Rewritten with the owner's answers and the cold read's findings (they are in the commit before this one); reading the values again is a task of its own after it. Waits for T709 to be Done |
 | 2026-12-29 | Open | T709 is Done |
+| 2026-12-29 | Ready for review | Points 1 to 9 built: `Before` takes the sidecar before the values are read; the safe write compares it just before the replace, and after another failure; `start_over_once` runs the whole write once more; a replaced file with other bytes is kept and told by all five writes, in the import and at exit; the recovery keeps a sidecar's differing backup. Run on Linux: `cargo fmt --all --check` and clippy for the Windows target clean; `cargo test -p rawstride-metadata`, and the shell crate's library and binary tests in a copy adapted to Linux, with no other failures than before the task. `check.ps1` is not run. The Windows-only tests of the transaction ran only in a Linux copy with the file calls emulated: all pass but the three that need Windows file locking. Faults put into copies, one for each point and edge case, each failed a test |

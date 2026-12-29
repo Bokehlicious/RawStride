@@ -84,7 +84,7 @@ pub use worker::{FolderAction, FolderChangeKind};
 
 use date::XmpCaptureTime;
 use edit::EditError;
-use safe_write::{OriginalState, Stage};
+use safe_write::{Meanwhile, OriginalState, SafeWriteError, Stage};
 
 /// Errors from metadata operations.
 #[derive(Debug)]
@@ -140,6 +140,12 @@ pub enum WriteError {
     /// The image no longer has the capture time its position was matched by, so nothing was
     /// written (ADR 0028 L7-Q37).
     CaptureTimeChanged,
+    /// Another program changed the image's sidecar, or made one, while it was being written, also
+    /// when the write had started over (ADR 0032 Q-E25). Nothing was written.
+    ChangedMeanwhile,
+    /// Another program removed the image's sidecar while it was being written (ADR 0032 Q-E35).
+    /// Nothing was written, and no new sidecar was made.
+    RemovedMeanwhile,
 }
 
 impl From<Error> for WriteError {
@@ -151,13 +157,22 @@ impl From<Error> for WriteError {
 /// The kind of a failed safe edit (T91): a read error keeps its kind as [`From<Error>`] does; a
 /// safe write refused before writing because another program holds the target open is
 /// [`WriteError::Locked`] (from the refusal's kind carried on the error, T108); one refused
-/// before writing because the target exists and is read-only is [`WriteError::ReadOnly`]; any
-/// other failed safe write is [`WriteError::NotSafe`];
+/// before writing because the target exists and is read-only is [`WriteError::ReadOnly`]; one that
+/// another program's change of the sidecar stopped is [`WriteError::ChangedMeanwhile`] or
+/// [`WriteError::RemovedMeanwhile`], whatever step it stopped; any other failed safe write is
+/// [`WriteError::NotSafe`];
 /// everything else is [`WriteError::Other`] with the error's text.
 impl From<EditError> for WriteError {
     fn from(error: EditError) -> Self {
         match error {
             EditError::Read(error) => WriteError::from(error),
+            EditError::Write(SafeWriteError {
+                meanwhile: Some(meanwhile),
+                ..
+            }) => match meanwhile {
+                Meanwhile::Changed => WriteError::ChangedMeanwhile,
+                Meanwhile::Removed => WriteError::RemovedMeanwhile,
+            },
             EditError::Write(error) => {
                 let read_only = error.stage == Stage::Precheck
                     && std::fs::metadata(&error.file)
@@ -195,6 +210,8 @@ impl fmt::Display for WriteError {
             WriteError::Other(m) => write!(f, "{m}"),
             WriteError::Lost(m) => write!(f, "{m}; the file may have been changed"),
             WriteError::CaptureTimeChanged => EditError::CaptureTimeChanged.fmt(f),
+            WriteError::ChangedMeanwhile => Meanwhile::Changed.fmt(f),
+            WriteError::RemovedMeanwhile => Meanwhile::Removed.fmt(f),
             WriteError::NotSafe {
                 stage,
                 original,
@@ -575,6 +592,8 @@ mod edit_error_tests {
             original,
             reason: "the reason".to_string(),
             locked: false,
+            meanwhile: None,
+            left_over: false,
         })
     }
 
@@ -586,6 +605,8 @@ mod edit_error_tests {
             original: OriginalState::Intact,
             reason: reason.to_string(),
             locked,
+            meanwhile: None,
+            left_over: false,
         })
     }
 

@@ -2,9 +2,13 @@
 //! finished import with the template's notices, and the messages of the import worker. The
 //! drawing code in `main.rs` holds none of them.
 
-use crate::editor::{notice_text, variable_error_text};
+use crate::editor::{
+    EditorText, WriteReason, editor_text, notice_text, variable_error_text, write_reason_text,
+};
 use crate::{ImportDone, ItemAction, Preview, PreviewLine};
 use rawstride_core::format_bytes;
+use rawstride_metadata::edit::EditError;
+use rawstride_metadata::safe_write::Meanwhile;
 use rawstride_metadata::template_file::TemplateFileError;
 use rawstride_metadata::variables::VariableError;
 use rawstride_metadata::write_plan::WriteNotice;
@@ -244,6 +248,30 @@ pub fn template_notice_text(file: &str, notice: &WriteNotice) -> String {
     format!("{file}: {notice}", notice = notice_text(notice))
 }
 
+/// Why the template could not be written to an image, for the line that names it: the reason as
+/// everywhere when another program saved or removed the sidecar meanwhile (ADR 0032 Q-E37), else
+/// the error's own text.
+pub fn template_failure_reason(error: &EditError) -> String {
+    let meanwhile = match error {
+        EditError::Write(error) => error.meanwhile,
+        _ => None,
+    };
+    match meanwhile {
+        Some(Meanwhile::Changed) => write_reason_text(&WriteReason::ChangedMeanwhile),
+        Some(Meanwhile::Removed) => write_reason_text(&WriteReason::RemovedMeanwhile),
+        None => error.to_string(),
+    }
+}
+
+/// The line for a written template that kept another program's version of `file`'s sidecar as the
+/// file `kept` (ADR 0032 Q-E32).
+pub fn template_version_kept_text(file: &str, kept: &str) -> String {
+    editor_text(&EditorText::VersionKeptOf {
+        file: file.to_string(),
+        kept: kept.to_string(),
+    })
+}
+
 /// The most notices of the template's writes listed in a finished import's lines.
 const MAX_NOTICE_LINES: usize = 10;
 
@@ -415,6 +443,14 @@ pub fn done_lines(done: &ImportDone) -> Vec<DoneLine> {
         });
     }
 
+    // Every one: each names a file that holds another program's metadata.
+    for kept in &done.kept_versions {
+        lines.push(DoneLine {
+            text: kept.clone(),
+            error: false,
+        });
+    }
+
     for notice in done.template_notices.iter().take(MAX_NOTICE_LINES) {
         lines.push(DoneLine {
             text: notice.clone(),
@@ -465,6 +501,32 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use std::time::Duration;
+
+    /// Every kept version is listed, however many the import has.
+    #[test]
+    fn every_kept_version_is_a_line_of_the_finished_import() {
+        let kept: Vec<String> = (0..25)
+            .map(|index| template_version_kept_text(&format!("{index}.ARW"), "x.pwbak-1.xmp"))
+            .collect();
+        assert_eq!(
+            kept[3],
+            "3.ARW: saved, but another program changed the file at the same moment; its version \
+             is kept as x.pwbak-1.xmp"
+        );
+        let done = ImportDone {
+            iptc_errors: vec!["a.ARW: error".to_string()],
+            kept_versions: kept.clone(),
+            template_notices: vec!["b.ARW: notice".to_string()],
+            ..ImportDone::default()
+        };
+        let lines: Vec<String> = done_lines(&done)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert_eq!(lines[1], "IPTC: a.ARW: error");
+        assert_eq!(lines[2..27], kept);
+        assert_eq!(lines[27], "b.ARW: notice");
+    }
 
     fn empty_preview() -> Preview {
         Preview {

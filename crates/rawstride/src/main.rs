@@ -1612,10 +1612,19 @@ impl MetadataWindow {
     /// when a write without notices succeeded (`after_save`; a close if none was asked for).
     fn apply(&mut self, event: EditorEvent) -> Option<WindowLeave> {
         match event {
-            EditorEvent::Saved { path, notices } if path == self.path => {
+            EditorEvent::Saved {
+                path,
+                notices,
+                kept,
+            } if path == self.path => {
                 // The values written become recent values (U12a-Q2, T141), notices or not.
                 self.recorded.append(&mut self.written);
-                let outcome = if notices.is_empty() {
+                let kept = kept.map(|kept| {
+                    editor_text(&EditorText::VersionKept {
+                        kept: file_name_text(&kept),
+                    })
+                });
+                let outcome = if notices.is_empty() && kept.is_none() {
                     WriteOutcome::Success
                 } else {
                     WriteOutcome::Notices
@@ -1628,7 +1637,8 @@ impl MetadataWindow {
                     | LeaveDecision::StayShowingNotices => {}
                 }
                 // The asked-for move is not done; the next press of a move moves on (U12-Q5).
-                self.status = EditorStatus::Saved(notices.iter().map(notice_text).collect());
+                let notices = notices.iter().map(notice_text);
+                self.status = EditorStatus::Saved(kept.into_iter().chain(notices).collect());
                 self.expect_reload = true;
             }
             EditorEvent::Failed { path, message } if path == self.path => {
@@ -11215,6 +11225,7 @@ impl Loupe {
                     match event {
                         ImportEvent::Planned { images, .. } => self.import_planned(images),
                         ImportEvent::Placed { images, .. } => self.import_shot_placed(ctx, &images),
+                        ImportEvent::VersionKept { text } => self.tell_kept_version(text),
                         ImportEvent::Done { .. } => self.import_ended(),
                         _ => {}
                     }
@@ -21435,6 +21446,13 @@ impl Loupe {
         self.tabs.set_written_position(cwd, &written.path, position);
     }
 
+    /// A write kept another program's version of a sidecar: `line` goes where failures go, Tasks'
+    /// error list and the message line.
+    fn tell_kept_version(&mut self, line: String) {
+        self.tasks.add_error(&line, ClockTime::now());
+        self.message = Some(line);
+    }
+
     /// The position batch's progress is polled, so it never stalls until the mouse moves, and its
     /// end is taken (ADR 0028 L5-Q9, T593): every line of the summary's failed files and notices
     /// goes into Tasks' error list; nothing else is said when all succeeded. The pins kept for the
@@ -24342,6 +24360,11 @@ impl Loupe {
                     .failure_text()
                     .unwrap_or_else(|| message.clone()),
             );
+        }
+        // After the failures, so that it is the one the message line shows: a file nobody else
+        // tells of (ADR 0032 Q-E32).
+        for line in self.metadata.take_kept_versions() {
+            self.tell_kept_version(line);
         }
         // The moves to subfolders and their undo follow the answers and are sent (T174).
         self.follow_moves(ctx);
@@ -30584,16 +30607,22 @@ impl eframe::App for Loupe {
     /// lists the ones that were not saved (ADR 0013 Q6, R4, T105).
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.drop_waiting_collection_count();
-        let unsaved = metadata::finish_pending_writes(
+        let mut unsaved = metadata::finish_pending_writes(
             &mut self.metadata,
             &mut self.metadata_worker,
             Instant::now,
             std::thread::sleep,
         );
+        // What a running import has kept since the last frame; the import itself is not waited for.
+        while let Ok(event) = self.import_worker.try_recv() {
+            if let ImportEvent::VersionKept { text } = event {
+                unsaved.kept.push(text);
+            }
+        }
         if !unsaved.is_empty() {
             let _ = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
-                .set_title(editor_text(&EditorText::UnsavedAtExitTitle))
+                .set_title(unsaved.title())
                 .set_description(metadata::unsaved_list_text(&unsaved))
                 .set_buttons(rfd::MessageButtons::Ok)
                 .show();
@@ -33884,6 +33913,34 @@ mod tests {
                 template_row_text(None, Some(&edit(Some(r"C:\t\Sport.xmp")))),
                 ("None".to_string(), true)
             );
+        }
+    }
+
+    // --- Another program's version of a sidecar that a write kept (ADR 0032 Q-E32) ---
+
+    mod kept_versions {
+        use super::super::{EditorEvent, EditorStatus, MetadataWindow, WindowLeave};
+        use std::path::{Path, PathBuf};
+
+        const KEPT: &str = "saved, but another program changed the file at the same moment; its \
+                            version is kept as IMG_1.pwbak-1.xmp";
+
+        fn saved(path: &Path, kept: bool) -> EditorEvent {
+            EditorEvent::Saved {
+                path: path.to_path_buf(),
+                notices: Vec::new(),
+                kept: kept.then(|| path.with_file_name("IMG_1.pwbak-1.xmp")),
+            }
+        }
+
+        /// The window that would close or move stays, so that its text can be read.
+        #[test]
+        fn the_metadata_window_stays_and_says_so() {
+            let path = PathBuf::from("IMG_1.ARW");
+            let mut window = MetadataWindow::new(path.clone(), Vec::new());
+            assert_eq!(window.apply(saved(&path, false)), Some(WindowLeave::Close));
+            assert_eq!(window.apply(saved(&path, true)), None);
+            assert_eq!(window.status, EditorStatus::Saved(vec![KEPT.to_owned()]));
         }
     }
 
@@ -37194,6 +37251,33 @@ mod tests {
                 );
                 assert!(loupe.exports_stale);
             }
+        }
+
+        /// A rating that kept another program's version is confirmed, and its line is on the
+        /// message line and in Tasks' error list.
+        #[test]
+        fn a_kept_version_is_told_in_the_main_window() {
+            let dir = TestFolder(folder("kept-version", &[]));
+            let ctx = egui::Context::default();
+            let (mut loupe, _) = contact_sheet(&ctx, &dir.0);
+            let image = dir.0.join("IMG_1.ARW");
+            let mut worker = crate::metadata::tests::FakeSubmit::new([]);
+            worker.write_result = Some(Ok(()));
+            worker.write_kept = Some(dir.0.join("IMG_1.pwbak-1.xmp"));
+            loupe
+                .metadata
+                .set_rating(&image, rawstride::RatingKey::Stars(3))
+                .unwrap();
+            loupe.metadata.poll(&mut worker);
+            loupe.metadata.poll(&mut worker);
+            loupe.follow_metadata(&ctx);
+            let line = "IMG_1.ARW: saved, but another program changed the file at the same \
+                        moment; its version is kept as IMG_1.pwbak-1.xmp";
+            assert_eq!(loupe.message.as_deref(), Some(line));
+            let errors: Vec<_> = loupe.tasks.errors().map(|error| &error.text).collect();
+            assert_eq!(errors, [line]);
+            assert!(!loupe.metadata.is_pending(&image));
+            assert_eq!(loupe.metadata.current_rating(&image).stars, Some(3));
         }
 
         /// A rating key writes its own half (ADR 0032 Q-E34, T709): the undo of an X, and what a
@@ -54645,6 +54729,7 @@ mod tests {
                 fn written() -> MatchedOutcome {
                     MatchedOutcome::Written {
                         notices: Vec::new(),
+                        kept: None,
                     }
                 }
 

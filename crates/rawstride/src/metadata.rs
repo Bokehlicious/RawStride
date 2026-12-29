@@ -290,6 +290,8 @@ pub(crate) enum EditorEvent {
     Saved {
         path: PathBuf,
         notices: Vec<WriteNotice>,
+        /// The file that keeps another program's version of the sidecar, if one was kept.
+        kept: Option<PathBuf>,
     },
     /// The write of `path` failed; `message` is the text the window shows.
     Failed { path: PathBuf, message: String },
@@ -314,7 +316,9 @@ pub(crate) struct BatchSummary {
     pub failed: Vec<String>,
     /// Every write notice of the other images, one line each ("Unresolved conflict kept: …",
     /// "Truncated in IIM: …" and so on; ADR 0017 U12d-Q10), in the order the answers and their
-    /// notices came.
+    /// notices came. Before an image's notices, the window's own among them, stands its line about
+    /// another program's version that was kept (ADR 0032 Q-E32); not in a position batch, whose
+    /// lines go to Tasks' error list, where that line is already.
     pub kept: Vec<String>,
     /// The notices of the window's own image, shown as after its own write; empty for a template
     /// batch, which has no window image and lists every image's notices in `kept` (T302).
@@ -425,7 +429,11 @@ pub(crate) enum CaptureOutcome {
 impl CaptureOutcome {
     fn exit_failure(&self, path: &Path, change: &CaptureTimeChange) -> Option<String> {
         match self {
-            Self::Answered(CaptureTimeReport::Written { .. } | CaptureTimeReport::Unchanged)
+            Self::Answered(
+                CaptureTimeReport::Written { .. }
+                | CaptureTimeReport::WrittenAndKept { .. }
+                | CaptureTimeReport::Unchanged,
+            )
             | Self::AlreadyShifted { .. } => None,
             Self::Answered(report) => Some(capture_report_text(&file_name(path), change, report)),
             Self::Failed(error) => Some(capture_error_text(&file_name(path), error)),
@@ -504,6 +512,8 @@ impl From<&WriteError> for FileAfterFailure {
             | WriteError::NoJournal
             | WriteError::ExifToolTooOld
             | WriteError::CaptureTimeChanged
+            | WriteError::ChangedMeanwhile
+            | WriteError::RemovedMeanwhile
             | WriteError::Other(_) => Self::Unchanged,
         }
     }
@@ -514,6 +524,8 @@ impl From<&WriteError> for FileAfterFailure {
 pub(crate) enum MatchedOutcome {
     Written {
         notices: Vec<WriteNotice>,
+        /// The file that keeps another program's version of the sidecar, if one was kept.
+        kept: Option<PathBuf>,
     },
     /// The write changed nothing (`WriteReport::Unchanged`).
     LeftAsItWas,
@@ -531,7 +543,14 @@ impl MatchedOutcome {
     fn of(result: Result<EditReport, WriteError>) -> Self {
         match result {
             Ok(EditReport { report, notices }) => match report {
-                WriteReport::Written { .. } => Self::Written { notices },
+                WriteReport::Written { .. } => Self::Written {
+                    notices,
+                    kept: None,
+                },
+                WriteReport::WrittenAndKept { kept, .. } => Self::Written {
+                    notices,
+                    kept: Some(kept),
+                },
                 WriteReport::Unchanged => Self::LeftAsItWas,
             },
             Err(error) => Self::Failed {
@@ -550,12 +569,13 @@ pub(crate) struct MatchedRunDone {
 
 impl MatchedRunDone {
     /// The lines for Tasks' error list. The failures come after the notices: the list shows the
-    /// last line first, and when it is full it drops the first ones.
+    /// last line first, and when it is full it drops the first ones. Another program's kept version
+    /// is not among them: it went there when its write answered ([`MetadataCache::take_kept_versions`]).
     pub fn error_lines(&self) -> Vec<String> {
         let (mut lines, mut failures) = (Vec::new(), Vec::new());
         for (path, outcome) in &self.outcomes {
             match outcome {
-                MatchedOutcome::Written { notices } => {
+                MatchedOutcome::Written { notices, .. } => {
                     let notices = notices.iter();
                     lines.extend(notices.map(|notice| file_notice_text(path, notice)));
                 }
@@ -738,6 +758,8 @@ pub(crate) struct MetadataCache {
     matched_run_done: Option<MatchedRunDone>,
     pending_capture_rereads: VecDeque<PathBuf>,
     capture_rereads: HashMap<RequestId, PathBuf>,
+    /// A line for each write that kept another program's version of a sidecar, until taken.
+    kept_versions: Vec<String>,
     /// Which store's write failed last, so `failure_text` names the right kind (T237).
     last_failure: Option<FailedWrite>,
     window: WindowRead,
@@ -2438,7 +2460,10 @@ impl MetadataCache {
             return;
         };
         // Only a written time changed the file; the other answers wrote nothing.
-        let succeeded = matches!(result, Ok(CaptureTimeReport::Written { .. }));
+        let succeeded = matches!(
+            result,
+            Ok(CaptureTimeReport::Written { .. } | CaptureTimeReport::WrittenAndKept { .. })
+        );
         let outcome = match result {
             Ok(CaptureTimeReport::Changed { found }) => {
                 let shifted =
@@ -2455,7 +2480,10 @@ impl MetadataCache {
         };
         // A missing value requests a reread; Unchanged needs no update at all.
         let update = match &outcome {
-            CaptureOutcome::Answered(CaptureTimeReport::Written { new, .. })
+            CaptureOutcome::Answered(
+                CaptureTimeReport::Written { new, .. }
+                | CaptureTimeReport::WrittenAndKept { new, .. },
+            )
             | CaptureOutcome::AlreadyShifted { found: new } => Some(Some(new.clone())),
             CaptureOutcome::Answered(CaptureTimeReport::Unchanged) => None,
             _ => Some(None),
@@ -2604,6 +2632,11 @@ impl MetadataCache {
         match result {
             Ok(report) => {
                 batch.written += 1;
+                if batch.kind != BatchKind::Position
+                    && let Some(kept) = report.report.kept()
+                {
+                    batch.kept.push(version_kept_text(path, kept));
+                }
                 if batch.window_image.as_deref() == Some(path) {
                     batch.notices = report.notices;
                 } else {
@@ -2618,6 +2651,12 @@ impl MetadataCache {
                 .push(save_failed_text(path, write_error_text(error))),
         }
         self.finish_batch();
+    }
+
+    /// The lines about another program's versions of sidecars that the writes of every kind have
+    /// kept since the last call (ADR 0032 Q-E32), for the message line and Tasks' error list.
+    pub fn take_kept_versions(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.kept_versions)
     }
 
     /// The answers of the metadata writes since the last call, in the order they came, so the
@@ -2880,6 +2919,9 @@ impl MetadataCache {
     }
 
     fn apply(&mut self, event: WorkerEvent, failures: &mut Vec<String>) {
+        // Whatever else becomes of the answer, a kept file is told.
+        self.kept_versions
+            .extend(kept_version(&event).map(|(path, kept)| version_kept_text(path, kept)));
         match event {
             WorkerEvent::RatingsRead {
                 id,
@@ -3132,7 +3174,7 @@ impl MetadataCache {
                     .and_then(|run| run.in_flight.remove(&id));
                 let position_written = match &result {
                     Ok(answer) if matched.is_some() => {
-                        matches!(answer.report, WriteReport::Written { .. })
+                        !matches!(answer.report, WriteReport::Unchanged)
                     }
                     Ok(_) => position_batch,
                     Err(_) => false,
@@ -3163,6 +3205,7 @@ impl MetadataCache {
                             self.editor.reload = Some(path.clone());
                             self.editor.events.push(EditorEvent::Saved {
                                 path,
+                                kept: report.report.kept().map(Path::to_path_buf),
                                 notices: report.notices,
                             });
                         }
@@ -3202,6 +3245,24 @@ impl MetadataCache {
     }
 }
 
+/// The image a write answered for and the file that keeps another program's version of its
+/// sidecar, when the write kept one.
+fn kept_version(event: &WorkerEvent) -> Option<(&Path, &Path)> {
+    let (path, kept) = match event {
+        WorkerEvent::RatingWritten { path, kept, .. }
+        | WorkerEvent::OrientationWritten { path, kept, .. } => (path, kept.as_deref()),
+        WorkerEvent::EditsWritten { path, result, .. } => (
+            path,
+            result.as_ref().ok().and_then(|edit| edit.report.kept()),
+        ),
+        WorkerEvent::CaptureTimeWritten { path, result, .. } => {
+            (path, result.as_ref().ok().and_then(CaptureTimeReport::kept))
+        }
+        _ => return None,
+    };
+    kept.map(|kept| (path.as_path(), kept))
+}
+
 /// The longest wait for rating writes, the editor's write and the batch's writes when the program
 /// exits (ADR 0013 Q6, T105, T126).
 pub(crate) const EXIT_WAIT_LIMIT: Duration = Duration::from_secs(5);
@@ -3212,6 +3273,9 @@ const UNSAVED_LIST_LIMIT: usize = 20;
 /// What is left after waiting for the rating writes and the editor's write at exit.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct UnsavedRatings {
+    /// The files that were saved, but whose sidecar another program changed at the same moment: a
+    /// line that names its kept version (ADR 0032 Q-E32).
+    pub kept: Vec<String>,
     /// Messages for writes that failed during the wait; each names its file.
     pub failed: Vec<String>,
     /// Writes still pending when the wait ended: each file's name, or for an image of a matched
@@ -3224,11 +3288,25 @@ pub(crate) struct UnsavedRatings {
 
 impl UnsavedRatings {
     pub fn is_empty(&self) -> bool {
+        self.kept.is_empty() && self.all_saved()
+    }
+
+    /// Whether nothing is unsaved: what there is to tell is only of kept versions.
+    fn all_saved(&self) -> bool {
         self.failed.is_empty() && self.pending.is_empty() && self.not_reached == 0
     }
 
-    /// The lines of the message box: the failures first, then the files still pending, and last
-    /// the number of images not reached (ADR 0028 L7-Q44).
+    /// The message box's title, which says "unsaved" only when something is.
+    pub fn title(&self) -> String {
+        if self.all_saved() {
+            rawstride::WINDOW_TITLE.to_string()
+        } else {
+            editor_text(&EditorText::UnsavedAtExitTitle)
+        }
+    }
+
+    /// The lines of the message box after those of the kept versions: the failures first, then the
+    /// files still pending, and last the number of images not reached (ADR 0028 L7-Q44).
     pub fn lines(&self) -> Vec<String> {
         let files = self.failed.iter().chain(&self.pending).cloned();
         files.chain(self.not_reached_line()).collect()
@@ -3352,11 +3430,13 @@ pub(crate) fn finish_pending_writes(
             unsaved.add_matched(&row.path, row.outcome.as_ref());
         }
     }
+    unsaved.kept = cache.take_kept_versions();
     unsaved
 }
 
 /// The text of the exit message box: at most `UNSAVED_LIST_LIMIT` lines, then how many more. The
-/// line for the images not reached is not one of them and always stands last.
+/// line for the images not reached is not one of them and always stands last, and the lines of
+/// the kept versions, none of which is left out, stand first.
 pub(crate) fn unsaved_list_text(unsaved: &UnsavedRatings) -> String {
     let mut lines = unsaved.lines();
     let not_reached = unsaved.not_reached_line().and_then(|_| lines.pop());
@@ -3366,7 +3446,8 @@ pub(crate) fn unsaved_list_text(unsaved: &UnsavedRatings) -> String {
         lines.push(editor_text(&EditorText::MoreUnsaved { more }));
     }
     lines.extend(not_reached);
-    lines.join("\n")
+    let kept = unsaved.kept.iter().cloned();
+    kept.chain(lines).collect::<Vec<_>>().join("\n")
 }
 
 /// The reason in the message for a failed rating write (its texts are in `editor.rs`, T116).
@@ -3382,6 +3463,8 @@ fn write_error_text(error: WriteError) -> String {
         WriteError::ExifToolTooOld => WriteReason::ExifToolTooOld,
         WriteError::CaptureTimeChanged => WriteReason::CaptureTimeChanged,
         WriteError::Lost(_) => WriteReason::Lost,
+        WriteError::ChangedMeanwhile => WriteReason::ChangedMeanwhile,
+        WriteError::RemovedMeanwhile => WriteReason::RemovedMeanwhile,
         WriteError::Other(text) => return text,
         WriteError::NotSafe { original, .. } => match original {
             OriginalState::Intact => WriteReason::NotSafeIntact,
@@ -3411,6 +3494,14 @@ fn save_failed_text(path: &Path, reason: String) -> String {
     editor_text(&EditorText::SaveFailed {
         file: file_name(path),
         reason,
+    })
+}
+
+/// The write of `path` kept another program's version of its sidecar as the file `kept`.
+pub(crate) fn version_kept_text(path: &Path, kept: &Path) -> String {
+    editor_text(&EditorText::VersionKeptOf {
+        file: file_name(path),
+        kept: file_name(kept),
     })
 }
 
@@ -3523,6 +3614,8 @@ pub(crate) mod tests {
         next_write_id: RequestId,
         /// When set, every accepted write is answered with this result on the next `try_recv`.
         pub(crate) write_result: Option<Result<(), String>>,
+        /// The kept file in those answers.
+        pub(crate) write_kept: Option<PathBuf>,
         /// The images of every `read_metadata` call, with the id each was given.
         metadata_reads: Vec<(RequestId, PathBuf)>,
         focus_reads: Vec<PathBuf>,
@@ -4167,12 +4260,14 @@ pub(crate) mod tests {
                 path: image.into(),
                 change: RatingChange::of_both(Rating::default()),
                 result: Ok(()),
+                kept: None,
             },
             WorkerEvent::OrientationWritten {
                 id: 2,
                 path: image.into(),
                 orientation: 8,
                 result: Ok(()),
+                kept: None,
             },
             edits_written(3, image, Err(WriteError::Locked)),
         ]
@@ -4257,6 +4352,7 @@ pub(crate) mod tests {
                 events: VecDeque::new(),
                 next_write_id: 100,
                 write_result: None,
+                write_kept: None,
                 metadata_reads: Vec::new(),
                 focus_reads: Vec::new(),
                 focus_responses: VecDeque::new(),
@@ -4337,6 +4433,7 @@ pub(crate) mod tests {
                     path,
                     change,
                     result: result.map_err(WriteError::Other),
+                    kept: self.write_kept.clone(),
                 });
             }
             Ok(id)
@@ -4363,6 +4460,7 @@ pub(crate) mod tests {
                     path,
                     orientation,
                     result: result.map_err(WriteError::Other),
+                    kept: self.write_kept.clone(),
                 });
             }
             Ok(id)
@@ -5038,6 +5136,7 @@ pub(crate) mod tests {
                 path: path.clone(),
                 orientation: 8,
                 result: Ok(()),
+                kept: None,
             },
             &mut failures,
         );
@@ -5144,6 +5243,7 @@ pub(crate) mod tests {
                 path: path.clone(),
                 orientation: 3,
                 result: Ok(()),
+                kept: None,
             },
             &mut failures,
         );
@@ -5533,6 +5633,7 @@ pub(crate) mod tests {
             path: std::env::temp_dir().join("rawstride-locked.JPG"),
             change: RatingChange::of_stars(Some(2)),
             result: Err(WriteError::Locked),
+            kept: None,
         });
 
         let failures = cache.poll(&mut worker);
@@ -5574,6 +5675,7 @@ pub(crate) mod tests {
             path: std::env::temp_dir().join("rawstride-read-only.ARW"),
             change: RatingChange::of_stars(Some(2)),
             result: Err(WriteError::ReadOnly),
+            kept: None,
         });
 
         let failures = cache.poll(&mut worker);
@@ -6161,6 +6263,7 @@ pub(crate) mod tests {
             [EditorEvent::Saved {
                 path: first.clone(),
                 notices: Vec::new(),
+                kept: None,
             }]
         );
         // The write asked for the read after it (501) and, as the window still showed the first
@@ -6282,6 +6385,7 @@ pub(crate) mod tests {
             [EditorEvent::Saved {
                 path: image.clone(),
                 notices: vec![WriteNotice::DigestNotWritten],
+                kept: None,
             }]
         );
         assert_eq!(worker.metadata_reads, [(500, image.clone())]);
@@ -7671,6 +7775,7 @@ pub(crate) mod tests {
             path: a.clone(),
             change: RatingChange::of_stars(Some(2)),
             result: Ok(()),
+            kept: None,
         });
         worker
             .events
@@ -8149,6 +8254,7 @@ pub(crate) mod tests {
                 path: path.clone(),
                 change: change.clone(),
                 result: Ok(()),
+                kept: None,
             });
             assert!(cache.poll(&mut worker).is_empty());
             assert_eq!(
@@ -10520,6 +10626,7 @@ pub(crate) mod tests {
     fn written_outcome() -> MatchedOutcome {
         MatchedOutcome::Written {
             notices: Vec::new(),
+            kept: None,
         }
     }
 
@@ -10634,6 +10741,7 @@ pub(crate) mod tests {
             let expected = match index % 3 {
                 0 => MatchedOutcome::Written {
                     notices: notices.clone(),
+                    kept: None,
                 },
                 1 => MatchedOutcome::LeftAsItWas,
                 _ => failed_outcome(
@@ -11207,6 +11315,7 @@ pub(crate) mod tests {
                     },
                     WriteNotice::DigestNotWritten,
                 ],
+                kept: None,
             },
             written_outcome(),
             MatchedOutcome::LeftAsItWas,
@@ -11324,6 +11433,7 @@ pub(crate) mod tests {
                 ],
                 pending: Vec::new(),
                 not_reached: 3,
+                kept: Vec::new(),
             }
         );
 
@@ -11338,6 +11448,241 @@ pub(crate) mod tests {
         assert_eq!(unsaved_list_text(&only_not_reached), line);
     }
 
+    const KEPT_NAME: &str = "rawstride-kept.pwbak-1.xmp";
+
+    /// The image every write of the tests below keeps a version for.
+    fn kept_image() -> PathBuf {
+        image_path("rawstride-kept.ARW")
+    }
+
+    fn kept_line() -> String {
+        "rawstride-kept.ARW: saved, but another program changed the file at the same moment; its \
+         version is kept as rawstride-kept.pwbak-1.xmp"
+            .to_owned()
+    }
+
+    fn kept_report(notices: Vec<WriteNotice>) -> Result<EditReport, WriteError> {
+        Ok(EditReport {
+            report: WriteReport::WrittenAndKept {
+                target: image_path("rawstride-kept.xmp"),
+                kept: image_path(KEPT_NAME),
+            },
+            notices,
+        })
+    }
+
+    type SendKept = fn(&mut MetadataCache, &mut FakeSubmit);
+
+    /// Every kind of write, sent, with an answer waiting that says that a version was kept.
+    fn kept_writes() -> [(&'static str, SendKept); 8] {
+        [
+            ("rating", |cache, worker| {
+                worker.write_result = Some(Ok(()));
+                worker.write_kept = Some(image_path(KEPT_NAME));
+                assert!(cache.set_rating(&kept_image(), RatingKey::Stars(4)).is_ok());
+            }),
+            ("turn", |cache, worker| {
+                worker.write_result = Some(Ok(()));
+                worker.write_kept = Some(image_path(KEPT_NAME));
+                *cache = cache_with_orientation(&kept_image(), 6);
+                assert_eq!(cache.turn(&[kept_image()], true), Ok(vec![]));
+            }),
+            ("window", |cache, worker| {
+                assert_eq!(
+                    cache.save_edits(&kept_image(), title_edits(), worker),
+                    Ok(())
+                );
+                queue_edits_answer(worker, 0, kept_report(Vec::new()));
+            }),
+            ("batch", |cache, worker| {
+                let window = image_path("rawstride-kept-window.jpg");
+                let others = vec![(kept_image(), title_edits())];
+                assert!(cache.start_batch(&window, title_edits(), others, worker));
+                queue_edits_answer(worker, 0, Ok(report(Vec::new())));
+                queue_edits_answer(worker, 1, kept_report(vec![WriteNotice::DigestNotWritten]));
+            }),
+            ("template", |cache, worker| {
+                let images = vec![kept_image()];
+                assert!(cache.start_template_batch(images, headline_template(), worker));
+                let id = worker.template_writes[0].0;
+                let answer = edits_written(id, &kept_image(), kept_report(Vec::new()));
+                worker.events.push_back(answer);
+            }),
+            ("position", |cache, worker| {
+                let images = vec![(kept_image(), position_edits("1.000000"))];
+                assert!(cache.start_position_batch(images, worker));
+                queue_edits_answer(worker, 0, kept_report(Vec::new()));
+            }),
+            ("matched", |cache, worker| {
+                assert!(cache.start_matched_run(vec![(kept_image(), matched_edit(0))], worker));
+                queue_edits_answer(worker, 0, kept_report(Vec::new()));
+            }),
+            ("capture time", |cache, worker| {
+                assert!(cache.start_capture_batch(vec![(kept_image(), capture_change())], worker));
+                queue_capture_answer(
+                    worker,
+                    0,
+                    Ok(CaptureTimeReport::WrittenAndKept {
+                        old: CAPTURE_TIME.into(),
+                        new: SHIFTED_TIME.into(),
+                        date_created: rawstride_metadata::DateCreatedChange::NotPresent,
+                        notices: Vec::new(),
+                        kept: image_path(KEPT_NAME),
+                    }),
+                );
+            }),
+        ]
+    }
+
+    #[test]
+    fn every_kind_of_write_tells_once_of_a_kept_version_and_has_succeeded() {
+        for (name, send) in kept_writes() {
+            let (mut cache, mut worker) = (MetadataCache::default(), FakeSubmit::new([]));
+            send(&mut cache, &mut worker);
+            for _ in 0..3 {
+                assert_eq!(cache.poll(&mut worker), [""; 0], "{name}");
+            }
+            assert_eq!(cache.take_kept_versions(), [kept_line()], "{name}");
+            assert_eq!(cache.take_kept_versions(), [""; 0], "{name}");
+            assert_eq!(cache.failure_text(), None, "{name}");
+            assert_eq!(cache.pending_writes(), 0, "{name}");
+            let written = cache.take_written();
+            let written = written.iter().find(|answer| answer.path == kept_image());
+            assert!(written.is_some_and(|answer| answer.succeeded), "{name}");
+            // Where else it is told.
+            match name {
+                "rating" => assert_eq!(cache.current_rating(&kept_image()).stars, Some(4)),
+                "turn" => assert_eq!(cache.orientation(&kept_image()), Some(3)),
+                "window" => assert_eq!(
+                    cache.take_editor_events(),
+                    [EditorEvent::Saved {
+                        path: kept_image(),
+                        notices: Vec::new(),
+                        kept: Some(image_path(KEPT_NAME)),
+                    }]
+                ),
+                "batch" => {
+                    let events = cache.take_editor_events();
+                    let [EditorEvent::BatchDone(summary)] = &events[..] else {
+                        panic!("{events:?}")
+                    };
+                    assert_eq!((summary.written, summary.failed.len()), (2, 0));
+                    assert_eq!(summary.kept.len(), 2);
+                    assert_eq!(summary.kept[0], kept_line());
+                }
+                "template" => assert_eq!(
+                    cache.take_template_batch_done().map(|summary| summary.kept),
+                    Some(vec![kept_line()])
+                ),
+                // Its lines go to the list that has the line already.
+                "position" => assert_eq!(
+                    cache.take_position_batch_done().map(|summary| summary.kept),
+                    Some(Vec::new())
+                ),
+                "matched" => {
+                    let Some(done) = cache.take_matched_run_done() else {
+                        panic!("the run has ended")
+                    };
+                    assert_eq!(done.error_lines(), [""; 0]);
+                    assert_eq!(
+                        done.outcomes,
+                        [(
+                            kept_image(),
+                            MatchedOutcome::Written {
+                                notices: Vec::new(),
+                                kept: Some(image_path(KEPT_NAME)),
+                            }
+                        )]
+                    );
+                }
+                _ => assert_eq!(
+                    cache.take_capture_answers(),
+                    [CaptureAnswer {
+                        path: kept_image(),
+                        new: Some(SHIFTED_TIME.into()),
+                    }]
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn closing_the_program_tells_of_a_kept_version_of_every_kind() {
+        for (name, send) in kept_writes() {
+            // Answered during the wait, and before it but not yet shown.
+            for answered in [false, true] {
+                let (mut cache, mut worker) = (MetadataCache::default(), FakeSubmit::new([]));
+                send(&mut cache, &mut worker);
+                if answered {
+                    for _ in 0..3 {
+                        cache.poll(&mut worker);
+                    }
+                }
+                let unsaved = finish_pending_writes(&mut cache, &mut worker, Instant::now, |_| {});
+                assert_eq!(
+                    unsaved,
+                    UnsavedRatings {
+                        kept: vec![kept_line()],
+                        ..UnsavedRatings::default()
+                    },
+                    "{name}, {answered}"
+                );
+                assert!(!unsaved.is_empty());
+                assert_eq!(unsaved_list_text(&unsaved), kept_line());
+                // Nothing is unsaved, and the title does not say so.
+                assert_eq!(unsaved.title(), "RawStride");
+            }
+        }
+    }
+
+    #[test]
+    fn at_exit_no_kept_version_is_left_out_of_a_long_list() {
+        let names = |count: usize| (0..count).map(|n| format!("{n}.ARW")).collect::<Vec<_>>();
+        let unsaved = UnsavedRatings {
+            kept: names(25),
+            failed: names(21),
+            not_reached: 1,
+            ..UnsavedRatings::default()
+        };
+        assert_eq!(unsaved.title(), "Unsaved Changes");
+        let text = unsaved_list_text(&unsaved);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[..25], names(25));
+        assert_eq!(lines[25..45], names(20));
+        assert_eq!(lines[45], "… and 1 more");
+        assert_eq!(lines.len(), 47);
+    }
+
+    /// A write another program stopped is a failure as any other: nothing else of a batch stops.
+    #[test]
+    fn a_write_another_program_stopped_is_a_failure_with_its_reason() {
+        let (a, b, c) = batch_images();
+        let (mut cache, mut worker) = (MetadataCache::default(), FakeSubmit::new([]));
+        let others = vec![(b, title_edits()), (c, title_edits())];
+        assert!(cache.start_batch(&a, title_edits(), others, &mut worker));
+        queue_edits_answer(&mut worker, 0, Err(WriteError::ChangedMeanwhile));
+        queue_edits_answer(&mut worker, 1, Ok(report(Vec::new())));
+        queue_edits_answer(&mut worker, 2, Err(WriteError::RemovedMeanwhile));
+        assert!(cache.poll(&mut worker).is_empty());
+        let events = cache.take_editor_events();
+        let [EditorEvent::BatchDone(summary)] = &events[..] else {
+            panic!("{events:?}")
+        };
+        assert_eq!(summary.written, 1);
+        assert_eq!(
+            summary.failed,
+            [
+                "Could not save metadata for rawstride-batch-a.jpg: another program was saving \
+                 the file at the same time; nothing was saved",
+                "Could not save metadata for rawstride-batch-c.DNG: another program removed the \
+                 file while it was being saved; nothing was saved",
+            ]
+        );
+        for error in [WriteError::ChangedMeanwhile, WriteError::RemovedMeanwhile] {
+            assert_eq!(FileAfterFailure::from(&error), FileAfterFailure::Unchanged);
+        }
+    }
+
     #[test]
     fn the_images_not_reached_stand_last_and_are_not_among_the_twenty_lines() {
         let not_reached = "1 image was not reached when positions were written, and is unchanged.";
@@ -11347,6 +11692,7 @@ pub(crate) mod tests {
                 failed: names[..3].to_vec(),
                 pending: names[3..].to_vec(),
                 not_reached: 1,
+                kept: Vec::new(),
             };
             let text = unsaved_list_text(&unsaved);
             let mut expected: Vec<_> = names.iter().take(20).map(String::as_str).collect();

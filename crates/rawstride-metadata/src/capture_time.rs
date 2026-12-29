@@ -7,9 +7,10 @@
 //! step, add an offset where supported, and move matching digitized dates (C3-Q4–Q8). Date Created
 //! goes through the ordinary IPTC plan when it follows (C3-Q9). Digital Creation Date and unrelated
 //! Exif are left alone (C3-Q10). Lists and qualified dates are protected (C3-Q18–Q19), and UTC's
-//! original spelling is kept (C3-Q20).
+//! original spelling is kept (C3-Q20). A sidecar another program saves meanwhile starts the whole
+//! correction over once, its check of the expected time too (ADR 0032 Q-E25; `edit.rs`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value as Json};
 
@@ -19,7 +20,7 @@ use crate::iim::Fallback;
 use crate::journal::Journal;
 use crate::read::{MetadataRead, exif_text, preferred_exif_time};
 use crate::reconcile::{FileKind, Notice};
-use crate::safe_write::{ImageCheck, WriteReport};
+use crate::safe_write::{Before, ImageCheck, WriteReport};
 use crate::value::{Origin, Value};
 use crate::write_plan::{
     self, CaptureTimeProperty, WriteNotice, WritePlan, WriteSettings, XmpWrite,
@@ -58,12 +59,35 @@ pub enum CaptureTimeReport {
         date_created: DateCreatedChange,
         notices: Vec<WriteNotice>,
     },
+    /// As `Written`, but another program changed the sidecar in the moment before the replace: its
+    /// version is kept as the file `kept` beside it (ADR 0032 Q-E32).
+    WrittenAndKept {
+        old: String,
+        new: String,
+        date_created: DateCreatedChange,
+        notices: Vec<WriteNotice>,
+        kept: PathBuf,
+    },
     Unchanged,
     NoCaptureTime,
     Changed {
         found: String,
     },
     OutOfRange,
+}
+
+impl CaptureTimeReport {
+    /// The file that holds another program's version of the sidecar, when one was kept.
+    pub fn kept(&self) -> Option<&Path> {
+        match self {
+            CaptureTimeReport::WrittenAndKept { kept, .. } => Some(kept),
+            CaptureTimeReport::Written { .. }
+            | CaptureTimeReport::Unchanged
+            | CaptureTimeReport::NoCaptureTime
+            | CaptureTimeReport::Changed { .. }
+            | CaptureTimeReport::OutOfRange => None,
+        }
+    }
 }
 
 impl ExifTool {
@@ -94,6 +118,24 @@ impl ExifTool {
                     })
             })
             .transpose()?;
+        self.start_over_once(image, |tool, before| {
+            let zone = zone.as_ref();
+            tool.write_capture_time_from(before, image, change, zone, options, checks, journal)
+        })
+    }
+
+    /// One attempt of [`ExifTool::write_capture_time_safely`], with the requested zone's text.
+    #[allow(clippy::too_many_arguments)] // The public write's own, and what the sidecar was.
+    fn write_capture_time_from(
+        &mut self,
+        before: &Before,
+        image: &Path,
+        change: &CaptureTimeChange,
+        zone: Option<&(Zone, String)>,
+        options: &EditOptions,
+        checks: &dyn ImageCheck,
+        journal: &Journal,
+    ) -> Result<CaptureTimeReport, EditError> {
         let objects = self
             .read_metadata_objects(image, options.fallback, EXTRA_TAGS)
             .map_err(EditError::Read)?;
@@ -105,22 +147,21 @@ impl ExifTool {
             &read,
             options.fallback,
         );
-        let (old, new, edits, date_created, date_to_set) =
-            match decide(&fields, change, zone.as_ref()) {
-                CaptureDecision::Write {
-                    old,
-                    new,
-                    edits,
-                    date_created,
-                    date_to_set,
-                } => (old, new, edits, date_created, date_to_set),
-                CaptureDecision::Stop(report) => return Ok(report),
-                CaptureDecision::Malformed => {
-                    return Err(EditError::Unsupported(
-                        "the XMP capture time is malformed".into(),
-                    ));
-                }
-            };
+        let (old, new, edits, date_created, date_to_set) = match decide(&fields, change, zone) {
+            CaptureDecision::Write {
+                old,
+                new,
+                edits,
+                date_created,
+                date_to_set,
+            } => (old, new, edits, date_created, date_to_set),
+            CaptureDecision::Stop(report) => return Ok(report),
+            CaptureDecision::Malformed => {
+                return Err(EditError::Unsupported(
+                    "the XMP capture time is malformed".into(),
+                ));
+            }
+        };
         let plan = capture_plan(
             objects.kind,
             &edits,
@@ -129,7 +170,7 @@ impl ExifTool {
             options.settings,
         )?;
         match self
-            .write_safely(image, &plan, checks, journal)
+            .write_from(before, image, &plan, checks, journal)
             .map_err(EditError::Write)?
         {
             WriteReport::Written { .. } => Ok(CaptureTimeReport::Written {
@@ -137,6 +178,13 @@ impl ExifTool {
                 new,
                 date_created,
                 notices: plan.notices,
+            }),
+            WriteReport::WrittenAndKept { kept, .. } => Ok(CaptureTimeReport::WrittenAndKept {
+                old,
+                new,
+                date_created,
+                notices: plan.notices,
+                kept,
             }),
             WriteReport::Unchanged => Ok(CaptureTimeReport::Unchanged),
         }

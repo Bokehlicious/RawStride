@@ -33,16 +33,25 @@
 //!   §9.3 points 3–4, written in I9; LibRaw only without a hash, §9.7 point 4, Q23); then the
 //!   copy is flushed; it
 //!   keeps the time of the write as its modification time (§9.4, Q14).
+//! - **The sidecar is compared** (ADR 0032 Q-E25, Q-E35), just before the replace: its bytes are
+//!   read again and must be those it had before the write's values were read ([`Before`]). One that
+//!   changed or appeared, or has disappeared, is a failed write with a kind of its own
+//!   ([`Meanwhile`]), the sidecar untouched; so is it when the difference first shows as another
+//!   failure. The writes of `edit.rs` and `capture_time.rs` start over once after the first kind.
+//!   A JPEG, TIFF or DNG is not compared.
 //! - **9.4, replace:** `ReplaceFileW` with the backup `<name>.pwbak-<hex>.<ext>` (or two renames
 //!   on volumes without it), or a move without overwriting for a new sidecar; then a final read
 //!   (size and `ImageDataHash` equal the copy's; the size from the file system, the hash from an
 //!   ExifTool call that asks for it alone, [`ExifTool::image_data_hash`], ADR 0007 §9.6 point 1,
-//!   Q17), the backup is deleted and the journal entry ended.
+//!   Q17), the backup is deleted and the journal entry ended. A sidecar's backup, the file really
+//!   replaced, is compared first (Q-E32): one with other bytes than the copy was made from is
+//!   another program's version, so it is kept and named in [`WriteReport::WrittenAndKept`].
 //! - **Failures** ([`SafeWriteError`]) leave no `pwtmp` file. When the original is intact the
 //!   journal entry is ended. When the original is under the backup name, the backup is renamed
 //!   back once; if that fails the entry is kept for [`Journal::recover`]. A failed final check
 //!   keeps the backup and ends the entry, so the next recovery does not delete the backup
-//!   (owner's decision during T86).
+//!   (owner's decision during T86). A sidecar's backup that is still there after a failed replace is
+//!   deleted only when the sidecar has the same bytes.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -127,8 +136,44 @@ impl ImageCheck for NoImageCheck {
 pub enum WriteReport {
     /// The target (the image, or the RAW's sidecar) holds the plan's values.
     Written { target: PathBuf },
+    /// As `Written`, but another program changed the sidecar in the moment before the replace: its
+    /// version is kept as the file `kept` beside it (ADR 0032 Q-E32).
+    WrittenAndKept { target: PathBuf, kept: PathBuf },
     /// The plan was empty; nothing was written.
     Unchanged,
+}
+
+impl WriteReport {
+    /// The file that holds another program's version of the sidecar, when one was kept.
+    pub fn kept(&self) -> Option<&Path> {
+        match self {
+            WriteReport::WrittenAndKept { kept, .. } => Some(kept),
+            WriteReport::Written { .. } | WriteReport::Unchanged => None,
+        }
+    }
+}
+
+/// What another program did to a sidecar between the read of its values and the replace. Nothing
+/// was written, and the sidecar is as that program left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meanwhile {
+    /// It was changed, or one was made where there was none (ADR 0032 Q-E25).
+    Changed,
+    /// It was removed (ADR 0032 Q-E35).
+    Removed,
+}
+
+impl fmt::Display for Meanwhile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Meanwhile::Changed => {
+                "another program was saving the file at the same time; nothing was saved"
+            }
+            Meanwhile::Removed => {
+                "another program removed the file while it was being saved; nothing was saved"
+            }
+        })
+    }
 }
 
 /// The step of the transaction that failed.
@@ -143,7 +188,8 @@ pub enum Stage {
     Verify,
     /// §9.3 points 3–4: the caller's [`ImageCheck::check_copy_with`].
     ImageCheck,
-    /// §9.4: replacing the original with the copy (or moving a new sidecar into place).
+    /// §9.4: comparing the sidecar with what it was, and replacing the original with the copy (or
+    /// moving a new sidecar into place).
     Replace,
     /// §9.4: the final read of the replaced file.
     FinalCheck,
@@ -187,10 +233,17 @@ pub struct SafeWriteError {
     /// True when the check before writing refused because another program holds the file open
     /// (T108), so a program can say so without reading `reason`.
     pub locked: bool,
+    /// Set when the sidecar was no longer what it had been when its values were read.
+    pub meanwhile: Option<Meanwhile>,
+    /// The copy or its journal entry could not be removed, so the write must not start over.
+    pub left_over: bool,
 }
 
 impl fmt::Display for SafeWriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(meanwhile) = self.meanwhile {
+            return meanwhile.fmt(f);
+        }
         write!(
             f,
             "metadata could not be written safely to {}: {} failed: {}; ",
@@ -212,9 +265,182 @@ impl fmt::Display for SafeWriteError {
 
 impl std::error::Error for SafeWriteError {}
 
+impl SafeWriteError {
+    /// A failure before anything was written: `file` is as it was.
+    fn precheck(file: PathBuf, reason: String) -> Self {
+        SafeWriteError {
+            file,
+            stage: Stage::Precheck,
+            original: OriginalState::Intact,
+            reason,
+            locked: false,
+            meanwhile: None,
+            left_over: false,
+        }
+    }
+
+    /// The failure of a write that was to start over when `image`'s sidecar was gone.
+    pub(crate) fn removed(image: &Path) -> Self {
+        let reason = "the changed sidecar was removed".to_string();
+        SafeWriteError {
+            meanwhile: Some(Meanwhile::Removed),
+            ..SafeWriteError::precheck(sidecar_path(image), reason)
+        }
+    }
+
+    /// Whether the write may start over from the sidecar as it is now: another program changed it,
+    /// and nothing of this attempt is left.
+    pub(crate) fn may_start_over(&self) -> bool {
+        self.meanwhile == Some(Meanwhile::Changed) && !self.left_over
+    }
+}
+
+/// The file a write goes to as it was before the write's values were read. Only a manufacturer
+/// RAW's sidecar is remembered: another program may save it at any time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Before {
+    /// The metadata is in the image itself, which is not compared.
+    Embedded,
+    NoSidecar,
+    Sidecar {
+        /// Its path with its name as stored in the folder.
+        stored: PathBuf,
+        bytes: Vec<u8>,
+    },
+}
+
+/// What a sidecar is now, compared with [`Before`].
+enum Now {
+    /// The same bytes, or still none; with its path as stored now.
+    Same(Option<PathBuf>),
+    Differs(Meanwhile),
+    /// It could not be read, so nobody knows; the reason.
+    Unread(String),
+}
+
+impl Before {
+    /// Takes `image`'s sidecar, or that there is none. The outer error is a folder that cannot be
+    /// looked in, the inner one a sidecar that cannot be read.
+    pub(crate) fn take(image: &Path) -> crate::Result<Result<Self, SafeWriteError>> {
+        if !crate::supports_sidecar(image) {
+            return Ok(Ok(Before::Embedded));
+        }
+        let Some(stored) = crate::read::plain_sidecar(image)? else {
+            return Ok(Ok(Before::NoSidecar));
+        };
+        Ok(match read_when_unlocked(&stored) {
+            Ok(Some(bytes)) => Ok(Before::Sidecar { stored, bytes }),
+            Ok(None) => Ok(Before::NoSidecar),
+            Err(refusal) => Err(SafeWriteError {
+                locked: refusal == fileops::Refusal::Locked,
+                ..SafeWriteError::precheck(stored, refusal.to_string())
+            }),
+        })
+    }
+
+    /// The sidecar's path as stored, when there was one.
+    pub(crate) fn sidecar(&self) -> Option<&Path> {
+        match self {
+            Before::Sidecar { stored, .. } => Some(stored),
+            Before::Embedded | Before::NoSidecar => None,
+        }
+    }
+
+    /// Reads `image`'s sidecar again with `read` and compares its bytes. Another letter case of
+    /// its name alone is no difference.
+    fn compare(
+        &self,
+        image: &Path,
+        read: impl Fn(&Path) -> Result<Option<Vec<u8>>, fileops::Refusal>,
+    ) -> Now {
+        if *self == Before::Embedded {
+            return Now::Same(None);
+        }
+        let stored = match crate::read::plain_sidecar(image) {
+            Ok(stored) => stored,
+            Err(e) => return Now::Unread(e.to_string()),
+        };
+        let removed = Now::Differs(Meanwhile::Removed);
+        match (self, stored) {
+            (Before::Sidecar { bytes, .. }, Some(stored)) => match read(&stored) {
+                Ok(Some(now)) if now == *bytes => Now::Same(Some(stored)),
+                Ok(Some(_)) => Now::Differs(Meanwhile::Changed),
+                Ok(None) => removed,
+                Err(refusal) => Now::Unread(refusal.to_string()),
+            },
+            (Before::Sidecar { .. }, None) => removed,
+            (_, Some(_)) => Now::Differs(Meanwhile::Changed),
+            (_, None) => Now::Same(None),
+        }
+    }
+
+    /// What another program did to `image`'s sidecar, asked after a failure that left it alone;
+    /// `None` also when it cannot be read, so the failure stands as it is.
+    pub(crate) fn meanwhile(&self, image: &Path) -> Option<Meanwhile> {
+        match self.compare(image, read_now) {
+            Now::Differs(meanwhile) => Some(meanwhile),
+            Now::Same(_) | Now::Unread(_) => None,
+        }
+    }
+
+    /// The failure of a write whose values could not be read because of what another program did to
+    /// `image`'s sidecar.
+    pub(crate) fn unread(&self, image: &Path, reason: String) -> Option<SafeWriteError> {
+        let meanwhile = self.meanwhile(image)?;
+        let file = self
+            .sidecar()
+            .map_or_else(|| sidecar_path(image), Path::to_path_buf);
+        Some(SafeWriteError {
+            meanwhile: Some(meanwhile),
+            ..SafeWriteError::precheck(file, reason)
+        })
+    }
+
+    /// Whether `backup`, the file really replaced, is another one than the copy was made from. One
+    /// that cannot be read counts as another; one that is not there does not.
+    fn is_not(&self, backup: &Path) -> bool {
+        match self {
+            Before::Sidecar { bytes, .. } => match std::fs::read(backup) {
+                Ok(replaced) => replaced != *bytes,
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            },
+            Before::Embedded | Before::NoSidecar => false,
+        }
+    }
+}
+
+/// The bytes of `file`, or `None` when there is none.
+fn read_now(file: &Path) -> Result<Option<Vec<u8>>, fileops::Refusal> {
+    match std::fs::read(file) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(fileops::Refusal::Error(e.to_string())),
+    }
+}
+
+/// As [`read_now`], but a file another program holds is waited for as before a write (T450).
+fn read_when_unlocked(file: &Path) -> Result<Option<Vec<u8>>, fileops::Refusal> {
+    read_now(file).or_else(|_| {
+        fileops::can_write(file, 0)?;
+        read_now(file)
+    })
+}
+
+/// Whether `backup` may be deleted beside `sidecar`: it is not there, or the sidecar has its bytes.
+/// One that cannot be compared may not.
+pub(crate) fn backup_is_in(sidecar: &Path, backup: &Path) -> bool {
+    match (std::fs::read(backup), std::fs::read(sidecar)) {
+        (Ok(backup), Ok(sidecar)) => backup == sidecar,
+        (Err(e), _) => e.kind() == std::io::ErrorKind::NotFound,
+        (Ok(_), Err(_)) => false,
+    }
+}
+
 impl ExifTool {
     /// Writes `plan` to `image`'s metadata file in one safe transaction (see the module comment).
-    /// `checks` are the caller's image checks; `journal` is the app's write journal.
+    /// `checks` are the caller's image checks; `journal` is the app's write journal. A sidecar
+    /// that changes from now on is not overwritten; what it was when the plan was made is not known
+    /// here.
     pub fn write_safely(
         &mut self,
         image: &Path,
@@ -225,41 +451,56 @@ impl ExifTool {
         if plan.args.is_empty() {
             return Ok(WriteReport::Unchanged);
         }
+        let before = Before::take(image).map_err(|e| {
+            let reason = format!("the sidecar could not be looked up: {e}");
+            SafeWriteError::precheck(sidecar_path(image), reason)
+        })??;
+        self.write_from(&before, image, plan, checks, journal)
+    }
+
+    /// As [`ExifTool::write_safely`], for a plan made from the values read after `before` was taken.
+    pub(crate) fn write_from(
+        &mut self,
+        before: &Before,
+        image: &Path,
+        plan: &WritePlan,
+        checks: &dyn ImageCheck,
+        journal: &Journal,
+    ) -> Result<WriteReport, SafeWriteError> {
+        if plan.args.is_empty() {
+            return Ok(WriteReport::Unchanged);
+        }
         let Some(kind) = file_kind(image) else {
-            return Err(SafeWriteError {
-                file: image.to_path_buf(),
-                stage: Stage::Precheck,
-                original: OriginalState::Intact,
-                reason: "the file is not a JPEG, TIFF, DNG or manufacturer RAW".to_string(),
-                locked: false,
-            });
+            let reason = "the file is not a JPEG, TIFF, DNG or manufacturer RAW".to_string();
+            return Err(SafeWriteError::precheck(image.to_path_buf(), reason));
         };
         // A manufacturer RAW's `<basename>.xmp` is written under its name as stored (for example
         // Photo Mechanic's `.XMP`, T132); only a new sidecar is named by `sidecar_path`.
-        let target = if kind == FileKind::Raw {
-            match crate::read::plain_sidecar(image) {
-                Ok(Some(stored)) => stored,
-                Ok(None) => sidecar_path(image),
-                Err(e) => {
-                    return Err(SafeWriteError {
-                        file: sidecar_path(image),
-                        stage: Stage::Precheck,
-                        original: OriginalState::Intact,
-                        reason: format!("the sidecar could not be looked up: {e}"),
-                        locked: false,
-                    });
-                }
-            }
-        } else {
-            image.to_path_buf()
+        let target = match before {
+            Before::Embedded => image.to_path_buf(),
+            Before::NoSidecar => sidecar_path(image),
+            Before::Sidecar { stored, .. } => stored.clone(),
         };
         Transaction {
             et: self,
-            target: &target,
+            image,
+            before,
+            target,
             plan,
             journal,
         }
-        .run(image, kind, checks)
+        .run(kind, checks)
+        .map_err(|error| {
+            // Another program's change can show first as another failure: a lock, a copy that
+            // differs, a sidecar where the new one was to be moved.
+            if error.original != OriginalState::Intact || error.meanwhile.is_some() {
+                return error;
+            }
+            SafeWriteError {
+                meanwhile: before.meanwhile(image),
+                ..error
+            }
+        })
     }
 }
 
@@ -283,7 +524,9 @@ fn file_kind(image: &Path) -> Option<FileKind> {
 /// One write of one target.
 struct Transaction<'a> {
     et: &'a mut ExifTool,
-    target: &'a Path,
+    image: &'a Path,
+    before: &'a Before,
+    target: PathBuf,
     plan: &'a WritePlan,
     journal: &'a Journal,
 }
@@ -298,11 +541,9 @@ struct Open {
 impl Transaction<'_> {
     fn fail(&self, stage: Stage, original: OriginalState, reason: String) -> SafeWriteError {
         SafeWriteError {
-            file: self.target.to_path_buf(),
             stage,
             original,
-            reason,
-            locked: false,
+            ..SafeWriteError::precheck(self.target.clone(), reason)
         }
     }
 
@@ -312,16 +553,21 @@ impl Transaction<'_> {
 
     fn run(
         &mut self,
-        image: &Path,
         kind: FileKind,
         checks: &dyn ImageCheck,
     ) -> Result<WriteReport, SafeWriteError> {
         // 9.1
-        checks.release(image);
-        let exists = self
-            .target
-            .try_exists()
-            .map_err(|e| self.precheck(format!("the file could not be checked: {e}")))?;
+        checks.release(self.image);
+        // A sidecar is there or not as it was when the values were read; whether it still is so
+        // is found by the comparison.
+        let exists = match self.before {
+            Before::Embedded => self
+                .target
+                .try_exists()
+                .map_err(|e| self.precheck(format!("the file could not be checked: {e}")))?,
+            Before::NoSidecar => false,
+            Before::Sidecar { .. } => true,
+        };
         let plan_bytes: u64 = self
             .plan
             .options
@@ -330,13 +576,13 @@ impl Transaction<'_> {
             .map(|arg| arg.len() as u64)
             .sum();
         let original = if exists {
-            if let Err(refusal) = fileops::can_write(self.target, plan_bytes) {
+            if let Err(refusal) = fileops::can_write(&self.target, plan_bytes) {
                 return Err(SafeWriteError {
                     locked: refusal == fileops::Refusal::Locked,
                     ..self.precheck(refusal.to_string())
                 });
             }
-            let snapshot = match self.et.snapshot(self.target) {
+            let snapshot = match self.et.snapshot(&self.target) {
                 Ok(snapshot) => snapshot,
                 Err(e) => return Err(self.precheck(e.to_string())),
             };
@@ -354,10 +600,10 @@ impl Transaction<'_> {
         };
 
         // The journal entry, before the copy is made (§9.5).
-        let copy = fileops::temp_name(self.target, "pwtmp");
-        let backup = fileops::temp_name(self.target, "pwbak");
+        let copy = fileops::temp_name(&self.target, "pwtmp");
+        let backup = fileops::temp_name(&self.target, "pwbak");
         let begun = self.journal.begin(&Entry {
-            original: self.target.to_path_buf(),
+            original: self.target.clone(),
             copy: copy.clone(),
             backup: backup.clone(),
             original_existed: original.is_some(),
@@ -379,6 +625,27 @@ impl Transaction<'_> {
             Ok(written) => written,
             Err((stage, reason)) => return Err(self.abandon(open, stage, reason)),
         };
+
+        #[cfg(test)]
+        meanwhile_tests::at(meanwhile_tests::Step::Verified, &open);
+        // Only now, as close to the replace as it can be.
+        match self.before.compare(self.image, read_when_unlocked) {
+            // The name as it is stored now, also when only its letter case has changed.
+            Now::Same(stored) => self.target = stored.unwrap_or_else(|| self.target.clone()),
+            Now::Differs(meanwhile) => {
+                let reason = "the sidecar is not the one that was read".to_string();
+                return Err(SafeWriteError {
+                    meanwhile: Some(meanwhile),
+                    ..self.abandon(open, Stage::Replace, reason)
+                });
+            }
+            Now::Unread(reason) => {
+                let reason = format!("the sidecar could not be read again: {reason}");
+                return Err(self.abandon(open, Stage::Replace, reason));
+            }
+        }
+        #[cfg(test)]
+        meanwhile_tests::at(meanwhile_tests::Step::Compared, &open);
 
         // 9.4
         self.replace(open, original.is_some(), &written)
@@ -432,7 +699,7 @@ impl Transaction<'_> {
                         DataHash::Missing
                     };
                     checks
-                        .check_copy_with(self.target, &open.copy, kind, hash)
+                        .check_copy_with(&self.target, &open.copy, kind, hash)
                         .map_err(|reason| (Stage::ImageCheck, reason))?;
                 }
             }
@@ -477,9 +744,9 @@ impl Transaction<'_> {
         written: &FileSnapshot,
     ) -> Result<WriteReport, SafeWriteError> {
         let replaced = if original_existed {
-            fileops::replace(self.target, &open.copy, &open.backup)
+            fileops::replace(&self.target, &open.copy, &open.backup)
         } else {
-            fileops::move_new(&open.copy, self.target)
+            fileops::move_new(&open.copy, &self.target)
                 .map_err(|e| ReplaceError::OriginalIntact(e.to_string()))
         };
         match replaced {
@@ -492,6 +759,8 @@ impl Transaction<'_> {
             }
         }
 
+        #[cfg(test)]
+        meanwhile_tests::at(meanwhile_tests::Step::Replaced, &open);
         if let Err(reason) = self.final_check(written) {
             let reason = if original_existed {
                 format!(
@@ -509,13 +778,22 @@ impl Transaction<'_> {
             ));
         }
 
-        // Done. If the backup cannot be deleted the entry stays open, so the next recovery deletes
-        // it (the original is in place); the write itself has succeeded.
+        // Done. Another program's version is kept, and its entry ended so that the next recovery
+        // leaves it alone.
+        if self.before.is_not(&open.backup) {
+            let _ = self.journal.end(open.id);
+            return Ok(WriteReport::WrittenAndKept {
+                target: self.target.clone(),
+                kept: open.backup,
+            });
+        }
+        // If the backup cannot be deleted the entry stays open, so the next recovery sees to it
+        // (the original is in place); the write itself has succeeded.
         if remove_if_present(&open.backup).is_ok() {
             let _ = self.journal.end(open.id);
         }
         Ok(WriteReport::Written {
-            target: self.target.to_path_buf(),
+            target: self.target.clone(),
         })
     }
 
@@ -524,12 +802,12 @@ impl Transaction<'_> {
     /// ([`ExifTool::image_data_hash`], ADR 0007 §9.6 point 1, Q17), not a full snapshot.
     fn final_check(&mut self, written: &FileSnapshot) -> Result<(), String> {
         let unreadable = |e: String| format!("the written file could not be read: {e}");
-        let size = std::fs::metadata(self.target)
+        let size = std::fs::metadata(&self.target)
             .map_err(|e| unreadable(e.to_string()))?
             .len();
         let hash = self
             .et
-            .image_data_hash(self.target)
+            .image_data_hash(&self.target)
             .map_err(|e| unreadable(e.to_string()))?;
         if size != written.size {
             return Err(format!(
@@ -549,20 +827,32 @@ impl Transaction<'_> {
     /// A failure with the original intact (§9.5): the copy (and a backup, if one was made) is
     /// deleted and the journal entry ended. If a file cannot be deleted the entry is kept, so the
     /// next recovery deletes it.
+    ///
+    /// A sidecar's backup that is there although the sidecar is, and has other bytes, is kept: the
+    /// sidecar is one that another program made meanwhile. The entry is kept too, as in
+    /// [`Transaction::put_back`].
     fn abandon(&self, open: Open, stage: Stage, reason: String) -> SafeWriteError {
+        if self.before.sidecar().is_some() && !backup_is_in(&self.target, &open.backup) {
+            let note = remove_if_present(&open.copy).err();
+            let original = OriginalState::AtBackup(open.backup);
+            return self.fail(stage, original, with_note(reason, note));
+        }
         let removed = remove_if_present(&open.copy).and_then(|()| remove_if_present(&open.backup));
         let note = match removed {
             Ok(()) => self.journal.end(open.id).err().map(journal_note),
             Err(e) => Some(format!("{e}; it is deleted at the next start")),
         };
-        self.fail(stage, OriginalState::Intact, with_note(reason, note))
+        SafeWriteError {
+            left_over: note.is_some(),
+            ..self.fail(stage, OriginalState::Intact, with_note(reason, note))
+        }
     }
 
     /// A replace that left the original under the backup name (§9.5): the backup is renamed back
     /// once. If that works the original is intact; otherwise the journal entry is kept and the
     /// error names the backup. The copy is deleted in both cases (the original is the backup).
     fn put_back(&self, open: Open, reason: String) -> SafeWriteError {
-        match fileops::move_new(&open.backup, self.target) {
+        match fileops::move_new(&open.backup, &self.target) {
             Ok(()) => self.abandon(open, Stage::Replace, reason),
             Err(e) => {
                 let reason = format!("{reason}; renaming it back failed: {e}");
@@ -666,6 +956,9 @@ fn with_note(reason: String, note: Option<String>) -> String {
         None => reason,
     }
 }
+
+#[cfg(test)]
+mod meanwhile_tests;
 
 #[cfg(test)]
 mod tests {
@@ -946,6 +1239,8 @@ mod tests {
             original: OriginalState::Intact,
             reason: "metadata check failed".to_string(),
             locked: false,
+            meanwhile: None,
+            left_over: false,
         };
         assert_eq!(
             error.to_string(),

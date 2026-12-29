@@ -3830,6 +3830,11 @@ pub enum EditorText {
     IimRewrittenAsUtf8 { file: String },
     /// A line of the summary: no new IIM checksum written in `file` (ADR 0007 §5.2 Q1, §8).
     NoDigestWritten { file: String },
+    /// In the metadata window: its image was written, and what another program saved in the last
+    /// moment is kept as the file `kept` (ADR 0032 Q-E37).
+    VersionKept { kept: String },
+    /// The same of `file` in a list: the message line, Tasks' error list and the summaries.
+    VersionKeptOf { file: String, kept: String },
     /// The tooltip of the "▼" button right of a field that opens its list of values (U12a-Q5,
     /// U12a-Q7, T141; the triangle is painted, not a text).
     ValuesTooltip,
@@ -4174,6 +4179,14 @@ pub fn editor_text(text: &EditorText) -> String {
         ),
         EditorText::IimRewrittenAsUtf8 { file } => format!("IIM texts rewritten as UTF-8: {file}"),
         EditorText::NoDigestWritten { file } => format!("No new IIM checksum written: {file}"),
+        EditorText::VersionKept { kept } => format!(
+            "saved, but another program changed the file at the same moment; its version is kept \
+             as {kept}"
+        ),
+        EditorText::VersionKeptOf { file, kept } => format!(
+            "{file}: saved, but another program changed the file at the same moment; its version \
+             is kept as {kept}"
+        ),
         EditorText::ValuesTooltip => "Recent and saved values".to_string(),
         EditorText::Recent => "Recent".to_string(),
         EditorText::MyValues => "My Values".to_string(),
@@ -4213,6 +4226,11 @@ pub enum WriteReason {
     CaptureTimeChanged,
     /// The write stopped in the middle, and nobody knows whether the file was changed.
     Lost,
+    /// Another program saved the sidecar during the write, also when it had started over (ADR
+    /// 0032 Q-E25, Q-E37).
+    ChangedMeanwhile,
+    /// Another program removed the sidecar during the write (ADR 0032 Q-E35, Q-E37).
+    RemovedMeanwhile,
 }
 
 /// The text of a write reason, each a whole sentence part from one template.
@@ -4241,6 +4259,13 @@ pub fn write_reason_text(reason: &WriteReason) -> String {
         }
         WriteReason::Lost => {
             "the write stopped unexpectedly; the file may have been changed".to_string()
+        }
+        WriteReason::ChangedMeanwhile => {
+            "another program was saving the file at the same time; nothing was saved".to_string()
+        }
+        WriteReason::RemovedMeanwhile => {
+            "another program removed the file while it was being saved; nothing was saved"
+                .to_string()
         }
     }
 }
@@ -6083,6 +6108,14 @@ mod tests {
                 WriteReason::Lost,
                 "the write stopped unexpectedly; the file may have been changed",
             ),
+            (
+                WriteReason::ChangedMeanwhile,
+                "another program was saving the file at the same time; nothing was saved",
+            ),
+            (
+                WriteReason::RemovedMeanwhile,
+                "another program removed the file while it was being saved; nothing was saved",
+            ),
         ];
         for (reason, expected) in reasons {
             assert_eq!(write_reason_text(&reason), expected, "{reason:?}");
@@ -6671,6 +6704,21 @@ mod tests {
                     file: "f.jpg".into(),
                 },
                 "No new IIM checksum written: f.jpg",
+            ),
+            (
+                EditorText::VersionKept {
+                    kept: "g.pwbak-1.xmp".into(),
+                },
+                "saved, but another program changed the file at the same moment; its version is \
+                 kept as g.pwbak-1.xmp",
+            ),
+            (
+                EditorText::VersionKeptOf {
+                    file: "g.ARW".into(),
+                    kept: "g.pwbak-1.xmp".into(),
+                },
+                "g.ARW: saved, but another program changed the file at the same moment; its \
+                 version is kept as g.pwbak-1.xmp",
             ),
         ];
         for (text, expected) in cases {

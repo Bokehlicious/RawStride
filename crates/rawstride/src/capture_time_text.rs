@@ -239,6 +239,12 @@ pub fn capture_report_text(
             new,
             date_created,
             ..
+        }
+        | CaptureTimeReport::WrittenAndKept {
+            old,
+            new,
+            date_created,
+            ..
         } => {
             let old = shown_time_text(old);
             let new = shown_time_with_zone_text(new, change.zone_minutes);
@@ -291,6 +297,12 @@ pub fn capture_error_text(name: &str, error: &WriteError) -> String {
         WriteError::Lost(_) => {
             format!("{name}: the write stopped unexpectedly; the file may have been changed")
         }
+        WriteError::ChangedMeanwhile => format!(
+            "{name}: another program was saving the file at the same time; nothing was saved"
+        ),
+        WriteError::RemovedMeanwhile => format!(
+            "{name}: another program removed the file while it was being saved; nothing was saved"
+        ),
         WriteError::NotSafe { original, .. } => match original {
             OriginalState::Intact => format!(
                 "{name}: not changed, the metadata could not be written safely; the file is unchanged"
@@ -751,6 +763,18 @@ mod tests {
         assert_eq!(
             capture_error_text("a.jpg", &WriteError::Lost("ExifTool".into())),
             "a.jpg: the write stopped unexpectedly; the file may have been changed"
+        );
+    }
+
+    #[test]
+    fn a_write_another_program_stopped_says_that_nothing_was_saved() {
+        assert_eq!(
+            capture_error_text("a.ARW", &WriteError::ChangedMeanwhile),
+            "a.ARW: another program was saving the file at the same time; nothing was saved"
+        );
+        assert_eq!(
+            capture_error_text("a.ARW", &WriteError::RemovedMeanwhile),
+            "a.ARW: another program removed the file while it was being saved; nothing was saved"
         );
     }
 

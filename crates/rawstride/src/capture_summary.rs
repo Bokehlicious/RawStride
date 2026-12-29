@@ -11,7 +11,7 @@ use rawstride::{
 };
 use rawstride_metadata::{CaptureTimeChange, CaptureTimeReport, DateCreatedChange};
 
-use crate::metadata::{CaptureBatchDone, CaptureOutcome, StatusLine};
+use crate::metadata::{CaptureBatchDone, CaptureOutcome, StatusLine, version_kept_text};
 
 /// What the end of a capture-time batch shows (C5-Q9).
 #[derive(Debug, PartialEq, Eq)]
@@ -47,12 +47,14 @@ fn shown_name(path: &Path) -> String {
 fn written(outcome: &CaptureOutcome) -> bool {
     matches!(
         outcome,
-        CaptureOutcome::Answered(CaptureTimeReport::Written { .. })
-            | CaptureOutcome::AlreadyShifted { .. }
+        CaptureOutcome::Answered(
+            CaptureTimeReport::Written { .. } | CaptureTimeReport::WrittenAndKept { .. }
+        ) | CaptureOutcome::AlreadyShifted { .. }
     )
 }
 
-/// Whether a written image has something to name: Date Created left as it was, or a notice.
+/// Whether a written image has something to name: Date Created left as it was, a notice, or
+/// another program's version of its sidecar.
 fn has_remark(outcome: &CaptureOutcome) -> bool {
     match outcome {
         CaptureOutcome::Answered(CaptureTimeReport::Written {
@@ -60,6 +62,7 @@ fn has_remark(outcome: &CaptureOutcome) -> bool {
             notices,
             ..
         }) => *date_created == DateCreatedChange::Left || !notices.is_empty(),
+        CaptureOutcome::Answered(CaptureTimeReport::WrittenAndKept { .. }) => true,
         _ => false,
     }
 }
@@ -89,15 +92,24 @@ fn image_lines(
         ) => vec![line(capture_report_text(&name, change, report), true)],
         CaptureOutcome::Failed(error) => vec![line(capture_error_text(&name, error), true)],
         CaptureOutcome::Answered(
-            report @ CaptureTimeReport::Written {
+            report @ (CaptureTimeReport::Written {
                 date_created,
                 notices,
                 ..
-            },
+            }
+            | CaptureTimeReport::WrittenAndKept {
+                date_created,
+                notices,
+                ..
+            }),
         ) => {
             let left = (*date_created == DateCreatedChange::Left)
                 .then(|| line(capture_report_text(&name, change, report), false));
-            left.into_iter()
+            let kept = report
+                .kept()
+                .map(|kept| line(version_kept_text(path, kept), false));
+            kept.into_iter()
+                .chain(left)
                 .chain(
                     notices
                         .iter()
@@ -288,6 +300,30 @@ mod tests {
             capture_end(done(vec![("a.jpg", plain_written())]), None),
             CaptureEnd::Changed("Capture time changed for 1 image".into())
         );
+    }
+
+    /// Counted as written and not sent again, with its line before the others of its image.
+    #[test]
+    fn a_kept_version_is_named_in_the_window() {
+        let outcome = CaptureOutcome::Answered(CaptureTimeReport::WrittenAndKept {
+            old: "2026:11:29 10:00:00".into(),
+            new: "2026:11:29 11:00:00".into(),
+            date_created: DateCreatedChange::Left,
+            notices: Vec::new(),
+            kept: path("a.pwbak-1.xmp"),
+        });
+        let (message, window) = summary(capture_end(done(vec![("a.ARW", outcome)]), None));
+        assert_eq!(message, "1 of 1 image changed");
+        assert_eq!(
+            texts(&window.lines),
+            [
+                "1 of 1 image changed",
+                "a.ARW: saved, but another program changed the file at the same moment; its \
+                 version is kept as a.pwbak-1.xmp",
+                "a.ARW: 2026-11-29 10:00:00 → 2026-11-29 11:00:00; Date Created was left as it was",
+            ]
+        );
+        assert_eq!(window.retry, []);
     }
 
     #[test]

@@ -110,7 +110,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::backend::{BackendFactory, ExifToolFactory, MetadataBackend};
 use crate::capture_time::{CaptureTimeChange, CaptureTimeReport};
-use crate::edit::{Edit, EditOptions, EditReport};
+use crate::edit::{Edit, EditError, EditOptions, EditReport};
 use crate::exiftool::{ProcessInterrupt, ToolVersion};
 use crate::fileops;
 #[cfg(windows)]
@@ -121,7 +121,7 @@ use crate::journal::Journal;
 use crate::read::MetadataRead;
 use crate::recycle::{self, DeleteError, DeleteRefusal};
 use crate::relocate::{self, FolderListing, Moved};
-use crate::safe_write::ImageCheck;
+use crate::safe_write::{ImageCheck, WriteReport};
 use crate::template_file::TemplateFile;
 use crate::write_pool::{
     JobAnswer, Running, Ticket, VersionResult, WritePool, start_backend, write_key,
@@ -305,6 +305,9 @@ pub enum Event {
         change: RatingChange,
         /// The kind of failure is kept, so the program can show its own text (T49).
         result: std::result::Result<(), WriteError>,
+        /// Another program's version of the sidecar, kept beside it by a write that succeeded
+        /// ([`WriteReport::WrittenAndKept`]).
+        kept: Option<PathBuf>,
     },
     /// The answer to [`MetadataWorker::write_orientation`] (ADR 0024 §2.5, T233), with `path` and
     /// `orientation` as they were sent. `Ok` also when the value was already in the file.
@@ -313,6 +316,8 @@ pub enum Event {
         path: PathBuf,
         orientation: u16,
         result: std::result::Result<(), WriteError>,
+        /// As [`Event::RatingWritten`]'s.
+        kept: Option<PathBuf>,
     },
     /// The answer to [`MetadataWorker::write_capture_time`] (ADR 0020 C3-Q13, T382), with `path`
     /// and `change` as they were sent. `Ok` also when nothing was written; the report says why.
@@ -1240,6 +1245,7 @@ impl WriteHeader {
                 path,
                 change,
                 result: Err(error),
+                kept: None,
             },
             WriteHeader::Orientation {
                 id,
@@ -1250,6 +1256,7 @@ impl WriteHeader {
                 path,
                 orientation,
                 result: Err(error),
+                kept: None,
             },
             WriteHeader::CaptureTime { id, path, change } => Event::CaptureTimeWritten {
                 id,
@@ -1372,15 +1379,14 @@ impl Write {
     ) -> Event {
         match self.header {
             WriteHeader::Rating { id, path, change } => {
-                let result = tool
-                    .write_rating_safely(&path, &change, options, checks, journal)
-                    .map(|_report| ())
-                    .map_err(WriteError::from);
+                let result = tool.write_rating_safely(&path, &change, options, checks, journal);
+                let (result, kept) = without_report(result);
                 Event::RatingWritten {
                     id,
                     path,
                     change,
                     result,
+                    kept,
                 }
             }
             WriteHeader::Orientation {
@@ -1388,15 +1394,14 @@ impl Write {
                 path,
                 orientation,
             } => {
-                let result = tool
-                    .write_orientation_safely(&path, orientation, checks, journal)
-                    .map(|_report| ())
-                    .map_err(WriteError::from);
+                let result = tool.write_orientation_safely(&path, orientation, checks, journal);
+                let (result, kept) = without_report(result);
                 Event::OrientationWritten {
                     id,
                     path,
                     orientation,
                     result,
+                    kept,
                 }
             }
             WriteHeader::CaptureTime { id, path, change } => {
@@ -1423,6 +1428,17 @@ impl Write {
                 Event::EditsWritten { id, path, result }
             }
         }
+    }
+}
+
+/// The answer of a rating's or an orientation's write: whether it succeeded, and the file with
+/// another program's version when it kept one.
+fn without_report(
+    result: std::result::Result<WriteReport, EditError>,
+) -> (std::result::Result<(), WriteError>, Option<PathBuf>) {
+    match result {
+        Ok(report) => (Ok(()), report.kept().map(Path::to_path_buf)),
+        Err(error) => (Err(error.into()), None),
     }
 }
 
@@ -2308,6 +2324,7 @@ mod tests {
                 path: event_path,
                 orientation: event_orientation,
                 result,
+                ..
             } => {
                 assert_eq!(event_id, id);
                 assert_eq!(event_path, path);
@@ -3544,6 +3561,39 @@ mod tests {
         );
         assert_eq!(starts.load(Ordering::Relaxed), 2);
         assert!(log.lock().unwrap().is_empty());
+    }
+
+    /// A rating and an orientation have no report of their own: the answer itself names the file
+    /// that keeps another program's version.
+    #[test]
+    fn a_kept_version_is_in_the_answer_of_a_rating_and_an_orientation() {
+        let journal = TempDir::new("kept-version-journal");
+        let kept = PathBuf::from("TN0001.pwbak-1.xmp");
+        let factory = FakeFactory::new(Ok(crate::MIN_EXIFTOOL_VERSION)).with_kept(kept.clone());
+        let mut worker =
+            MetadataWorker::start_with_backend(Arc::new(factory), Some(test_setup(journal.path())))
+                .expect("worker should start");
+        let raw = PathBuf::from("TN0001.ARW");
+        worker
+            .write_rating(raw.clone(), RatingChange::of_stars(Some(3)))
+            .expect("request should be accepted");
+        worker
+            .write_orientation(raw, 6)
+            .expect("request should be accepted");
+        for _ in 0..2 {
+            match next_event(&worker) {
+                Event::RatingWritten {
+                    result, kept: name, ..
+                }
+                | Event::OrientationWritten {
+                    result, kept: name, ..
+                } => {
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(name.as_ref(), Some(&kept));
+                }
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
     }
 
     /// A worker with a fake ExifTool that answers `-ver` with `answer`, and a journal in `journal`.

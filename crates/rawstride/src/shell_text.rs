@@ -344,7 +344,9 @@ const RECOVERY_HEADING: &str =
 
 /// The message about the writes [`Journal::recover`](rawstride_metadata::journal::Journal::recover) could not resolve (`NeedsUser`, `Failed`,
 /// `Unreadable`): one line per entry with the original and, when the backup file exists
-/// (`exists`), the backup. `Cleaned` and `Restored` are not shown; `None` when nothing is left.
+/// (`exists`), the backup. `BackupKept` is shown with both files: the backup may hold what another
+/// program saved (ADR 0032 Q-E36). `Cleaned` and `Restored` are not shown; `None` when nothing is
+/// left.
 pub fn recovery_text(recovered: &[Recovered], exists: impl Fn(&Path) -> bool) -> Option<String> {
     let lines: Vec<String> = recovered
         .iter()
@@ -361,6 +363,11 @@ pub fn recovery_text(recovered: &[Recovered], exists: impl Fn(&Path) -> bool) ->
                     entry.original.display().to_string()
                 })
             }
+            Recovered::BackupKept { entry, .. } => Some(format!(
+                "{} (backup: {})",
+                entry.original.display(),
+                entry.backup.display()
+            )),
             Recovered::Unreadable { file, .. } => Some(file.display().to_string()),
         })
         .collect();
@@ -2469,6 +2476,30 @@ mod tests {
                 "RawStride closed in the middle of a metadata write. Check these \
                  files:\n{} (backup: {})",
                 folder.join("bild.jpg").display(),
+                backup.display()
+            ))
+        );
+    }
+
+    /// The backup was seen when it was kept, so it is named without asking again.
+    #[test]
+    fn recovery_names_a_sidecar_and_its_kept_backup() {
+        let folder = std::env::temp_dir().join("rawstride-recovery");
+        let (original, backup) = (folder.join("bild.xmp"), folder.join("bild.pwbak-1.xmp"));
+        let recovered = [Recovered::BackupKept {
+            entry: Entry {
+                original: original.clone(),
+                backup: backup.clone(),
+                ..entry(&folder)
+            },
+            deleted: Vec::new(),
+        }];
+        assert_eq!(
+            recovery_text(&recovered, |_| false),
+            Some(format!(
+                "RawStride closed in the middle of a metadata write. Check these \
+                 files:\n{} (backup: {})",
+                original.display(),
                 backup.display()
             ))
         );

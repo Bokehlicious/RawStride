@@ -9,18 +9,17 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::{Field, FieldError, ImportForm, Preview};
-use rawstride_metadata::edit::EditOptions;
+use rawstride_metadata::edit::{EditOptions, EditReport};
 use rawstride_metadata::journal::Journal;
 use rawstride_metadata::safe_write::ImageCheck;
 use rawstride_metadata::template_file::TemplateFile;
-use rawstride_metadata::write_plan::WriteNotice;
 use rawstride_metadata::write_pool::{JobAnswer, Ticket, WritePool, write_key};
 use rawstride_metadata::{BackendFactory, ExifToolFactory, MIN_EXIFTOOL_VERSION, MetadataBackend};
 
 use crate::editor::{WriteReason, write_reason_text};
 use crate::import_text::{
     ImportText, exiftool_too_old_text, exiftool_unavailable_text, import_text, scan_error_text,
-    template_notice_text,
+    template_failure_reason, template_notice_text, template_version_kept_text,
 };
 
 const REQUEST_CAPACITY: usize = 8;
@@ -74,6 +73,12 @@ pub enum ImportEvent {
         id: RequestId,
         images: Vec<PathBuf>,
     },
+    /// Another program's version of an image's sidecar was kept beside it (ADR 0032 Q-E32). Sent
+    /// when the write has answered, so that it is told also when the program closes before the
+    /// import has ended; `text` is in [`ImportDone::kept_versions`] too.
+    VersionKept {
+        text: String,
+    },
     Ejecting {
         id: RequestId,
     },
@@ -98,6 +103,8 @@ pub struct ImportDone {
     /// qualifiers kept, a text cut in IIM, …), `"{file}: {notice}"`, in the order the writes
     /// answered.
     pub template_notices: Vec<String>,
+    /// One line for each template write that kept another program's version of the sidecar.
+    pub kept_versions: Vec<String>,
     pub eject: Option<String>,
     pub cancelled: bool,
     pub elapsed: Duration,
@@ -596,7 +603,7 @@ fn run_import(
             shot_writer.file_done(progress.files_done);
         },
     );
-    let (iptc_errors, template_notices, shot_cancelled) = shot_writer.finish();
+    let ended = shot_writer.finish();
     // The register's file is closed before the card may be ejected.
     drop(writer);
     let register_error = register_error.or_else(|| report.register_error.clone());
@@ -621,10 +628,11 @@ fn run_import(
                 format!("{name}: {error}")
             })
             .collect(),
-        iptc_errors,
-        template_notices,
+        iptc_errors: ended.iptc_errors,
+        template_notices: ended.template_notices,
+        kept_versions: ended.kept_versions,
         // A cancel seen after the last file's progress call is not in the report.
-        cancelled: report.cancelled || shot_cancelled,
+        cancelled: report.cancelled || ended.cancelled,
         elapsed: started.elapsed(),
         folders: rawstride_ingest::folder_summary(&destination_items, &validated.options.dest),
         new_folders: new_folders(&plan, &validated.options.dest),
@@ -763,9 +771,18 @@ fn shot_targets(
     targets
 }
 
-/// What one template write given to the pool answers: the write's notices, or `Err` with the
-/// safe write's error text.
-type TemplateAnswer = Result<Vec<WriteNotice>, String>;
+/// What one template write given to the pool answers: the write's report, or `Err` with the reason
+/// it failed.
+type TemplateAnswer = Result<EditReport, String>;
+
+/// What the template's writes of an import gave ([`ShotWriter::finish`]).
+struct TemplateWrites {
+    iptc_errors: Vec<String>,
+    template_notices: Vec<String>,
+    kept_versions: Vec<String>,
+    /// Whether a cancel was seen.
+    cancelled: bool,
+}
 
 /// A finished shot whose [`ImportEvent::Placed`] waits for its template writes, or for an earlier
 /// shot's (T268).
@@ -808,6 +825,8 @@ struct ShotWriter<'a> {
     iptc_errors: Vec<String>,
     /// One line for each notice of the template's writes, in the order they answered.
     template_notices: Vec<String>,
+    /// One line for each write that kept another program's version of the sidecar.
+    kept_versions: Vec<String>,
     /// With more than one write process: the pool, once the first write was given (T268).
     pool: Option<WritePool<TemplateAnswer>>,
     /// Each write given to the pool and not answered: its shot's number and its target.
@@ -840,6 +859,7 @@ impl<'a> ShotWriter<'a> {
             cancelled: false,
             iptc_errors: Vec::new(),
             template_notices: Vec::new(),
+            kept_versions: Vec::new(),
             pool: None,
             tickets: HashMap::new(),
             held: VecDeque::new(),
@@ -877,17 +897,22 @@ impl<'a> ShotWriter<'a> {
         }
     }
 
-    /// The template's failures, its notices and whether a cancel was seen. With a pool it first
-    /// waits until every write given has answered or was discarded (a cancel seen meanwhile
+    /// The template's failures, its notices, the versions it kept and whether a cancel was seen.
+    /// With a pool it first waits until every write given has answered or was discarded (a cancel seen meanwhile
     /// discards the writes not started), placing the shots that become ready unless a cancel was
     /// seen. When no pool was started (nothing was given to write), it does what it does with one
     /// process: a cancel after the last progress call is not counted, and the shots, which had no
     /// writes to wait for, were placed at the progress calls.
-    fn finish(mut self) -> (Vec<String>, Vec<String>, bool) {
+    fn finish(mut self) -> TemplateWrites {
         if self.pooled() && self.pool.is_some() {
             self.wait_for_writes();
         }
-        (self.iptc_errors, self.template_notices, self.cancelled)
+        TemplateWrites {
+            iptc_errors: self.iptc_errors,
+            template_notices: self.template_notices,
+            kept_versions: self.kept_versions,
+            cancelled: self.cancelled,
+        }
     }
 
     /// Whether a cancel was seen. When it is seen first, the pool's writes not started are
@@ -933,7 +958,7 @@ impl<'a> ShotWriter<'a> {
         };
         let file = file_name(&target);
         match answer {
-            JobAnswer::Done(Ok(notices)) => self.noticed(&file, &notices),
+            JobAnswer::Done(Ok(report)) => self.written(&file, &report),
             JobAnswer::Discarded => {}
             JobAnswer::Done(Err(text)) | JobAnswer::Lost(text) => {
                 self.iptc_errors.push(format!("{file}: {text}"));
@@ -950,10 +975,20 @@ impl<'a> ShotWriter<'a> {
         }
     }
 
-    /// Lists each of `notices` of a write to `file` (U13-Q19).
-    fn noticed(&mut self, file: &str, notices: &[WriteNotice]) {
+    /// Lists the version a write to `file` kept, which is also told at once, and each of its
+    /// notices (U13-Q19).
+    fn written(&mut self, file: &str, report: &EditReport) {
+        if let Some(kept) = report.report.kept() {
+            let text = template_version_kept_text(file, &file_name(kept));
+            let _ = self
+                .runtime
+                .events
+                .send(ImportEvent::VersionKept { text: text.clone() });
+            self.kept_versions.push(text);
+        }
         self.template_notices.extend(
-            notices
+            report
+                .notices
                 .iter()
                 .map(|notice| template_notice_text(file, notice)),
         );
@@ -1069,8 +1104,7 @@ impl<'a> ShotWriter<'a> {
             write_key(target),
             Box::new(move |tool: &mut dyn MetadataBackend| {
                 tool.apply_template_file_safely(&image, &template, &options, &*checks, &journal)
-                    .map(|report| report.notices)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| template_failure_reason(&error))
             }),
         );
         self.tickets.insert(ticket, (number, target.to_path_buf()));
@@ -1170,10 +1204,12 @@ impl<'a> ShotWriter<'a> {
             *self.runtime.backend_instance = None;
         }
         match written {
-            Ok(report) => self.noticed(&file_name(target), &report.notices),
-            Err(error) => self
-                .iptc_errors
-                .push(format!("{}: {error}", file_name(target))),
+            Ok(report) => self.written(&file_name(target), &report),
+            Err(error) => self.iptc_errors.push(format!(
+                "{}: {}",
+                file_name(target),
+                template_failure_reason(&error)
+            )),
         }
     }
 }
@@ -1189,10 +1225,12 @@ pub(crate) mod tests {
     use super::*;
     #[cfg(windows)]
     use rawstride_metadata::ExifTool;
-    use rawstride_metadata::edit::{Edit, EditError, EditReport};
+    use rawstride_metadata::edit::{Edit, EditError};
     use rawstride_metadata::iim::Fallback;
     use rawstride_metadata::read::MetadataRead;
-    use rawstride_metadata::safe_write::{NoImageCheck, WriteReport};
+    use rawstride_metadata::safe_write::{
+        Meanwhile, NoImageCheck, OriginalState, SafeWriteError, Stage, WriteReport,
+    };
     use rawstride_metadata::{
         CameraData, CaptureTimeChange, CaptureTimeReport, FocusPoint, FolderValues, RatingChange,
         ToolVersion,
@@ -1353,6 +1391,7 @@ pub(crate) mod tests {
                 }
                 ImportEvent::Previewed { .. } => panic!("unexpected preview event"),
                 ImportEvent::Cards { .. } => panic!("unexpected cards event"),
+                ImportEvent::VersionKept { text } => panic!("unexpected kept version: {text}"),
             }
         }
     }
@@ -1435,6 +1474,7 @@ pub(crate) mod tests {
                 }
                 ImportEvent::Previewed { .. } => panic!("unexpected preview event"),
                 ImportEvent::Cards { .. } => panic!("unexpected cards event"),
+                ImportEvent::VersionKept { text } => panic!("unexpected kept version: {text}"),
             }
         };
 
@@ -2252,7 +2292,11 @@ pub(crate) mod tests {
         );
 
         shot_writer.file_done(1);
-        let (iptc_errors, _template_notices, cancelled) = shot_writer.finish();
+        let TemplateWrites {
+            iptc_errors,
+            cancelled,
+            ..
+        } = shot_writer.finish();
 
         assert!(cancelled);
         assert!(iptc_errors.is_empty());
@@ -2921,7 +2965,11 @@ pub(crate) mod tests {
         for files_done in 1..=4 {
             shot_writer.file_done(files_done);
         }
-        let (iptc_errors, _template_notices, cancelled) = shot_writer.finish();
+        let TemplateWrites {
+            iptc_errors,
+            cancelled,
+            ..
+        } = shot_writer.finish();
 
         let placed: Vec<Vec<PathBuf>> = receiver
             .try_iter()
@@ -3252,6 +3300,9 @@ pub(crate) mod tests {
         starts: AtomicUsize,
         writes: Arc<Mutex<Vec<String>>>,
         break_first: bool,
+        /// A write of `A001.jpg` keeps another program's version, and the two after it are stopped
+        /// by one.
+        meanwhile: bool,
     }
 
     impl BackendFactory for FakeBackendFactory {
@@ -3261,6 +3312,7 @@ pub(crate) mod tests {
                 writes: Arc::clone(&self.writes),
                 break_after_write: self.break_first && start == 0,
                 broken: false,
+                meanwhile: self.meanwhile,
             }))
         }
     }
@@ -3269,6 +3321,7 @@ pub(crate) mod tests {
         writes: Arc<Mutex<Vec<String>>>,
         break_after_write: bool,
         broken: bool,
+        meanwhile: bool,
     }
 
     fn unexpected_backend_call() -> rawstride_metadata::Error {
@@ -3380,10 +3433,88 @@ pub(crate) mod tests {
             }
             self.writes.lock().unwrap().push(file_name(image));
             self.broken = self.break_after_write;
+            let report = match file_name(image).as_str() {
+                "A001.jpg" if self.meanwhile => WriteReport::WrittenAndKept {
+                    target: image.to_path_buf(),
+                    kept: image.with_file_name("A001.pwbak-1.xmp"),
+                },
+                "A002.jpg" if self.meanwhile => return Err(stopped(image, Meanwhile::Changed)),
+                "A003.jpg" if self.meanwhile => return Err(stopped(image, Meanwhile::Removed)),
+                _ => WriteReport::Unchanged,
+            };
             Ok(EditReport {
-                report: WriteReport::Unchanged,
+                report,
                 notices: Vec::new(),
             })
+        }
+    }
+
+    fn stopped(image: &Path, meanwhile: Meanwhile) -> EditError {
+        EditError::Write(SafeWriteError {
+            file: image.to_path_buf(),
+            stage: Stage::Replace,
+            original: OriginalState::Intact,
+            reason: "the reason".to_string(),
+            locked: false,
+            meanwhile: Some(meanwhile),
+            left_over: false,
+        })
+    }
+
+    /// With one process and with a pool: the kept version is told when its write has answered, and
+    /// again in the finished import; the other images are written all the same.
+    #[test]
+    fn a_kept_version_and_a_stopped_write_are_told_with_one_process_and_with_a_pool() {
+        for processes in [1, 2] {
+            let dirs = TempDirs::new(&format!("meanwhile-{processes}"));
+            for name in ["A001.jpg", "A002.jpg", "A003.jpg", "A004.jpg"] {
+                dirs.write_image(name, name.as_bytes());
+            }
+            let factory = Arc::new(FakeBackendFactory {
+                meanwhile: true,
+                ..FakeBackendFactory::default()
+            });
+            let mut worker = ImportWorker::start_with_backend(
+                factory.clone(),
+                Some(test_journal(&dirs)),
+                Arc::new(NoImageCheck),
+                processes,
+            )
+            .unwrap();
+            worker
+                .run(
+                    dirs.form(""),
+                    EditOptions::default(),
+                    Some(creator_template()),
+                )
+                .unwrap();
+            let mut told = Vec::new();
+            let mut done = loop {
+                match next_event(&worker) {
+                    ImportEvent::VersionKept { text } => told.push(text),
+                    ImportEvent::Done { done, .. } => break done,
+                    _ => {}
+                }
+            };
+            assert_eq!(
+                told,
+                [
+                    "A001.jpg: saved, but another program changed the file at the same moment; \
+                     its version is kept as A001.pwbak-1.xmp"
+                ]
+            );
+            assert_eq!(done.kept_versions, told, "{processes}");
+            done.iptc_errors.sort();
+            assert_eq!(
+                done.iptc_errors,
+                [
+                    "A002.jpg: another program was saving the file at the same time; nothing was \
+                     saved",
+                    "A003.jpg: another program removed the file while it was being saved; \
+                     nothing was saved",
+                ]
+            );
+            assert_eq!(factory.writes.lock().unwrap().len(), 4);
         }
     }
 
@@ -3532,7 +3663,11 @@ pub(crate) mod tests {
         assert_eq!(shot_writer.tickets.len(), 1);
 
         fs::write(&hold_until, b"").unwrap();
-        let (iptc_errors, _template_notices, cancelled) = shot_writer.finish();
+        let TemplateWrites {
+            iptc_errors,
+            cancelled,
+            ..
+        } = shot_writer.finish();
 
         assert_eq!(
             placed_events(&receiver),
@@ -3589,7 +3724,11 @@ pub(crate) mod tests {
         assert_eq!(placed_events(&receiver), Vec::<Vec<PathBuf>>::new());
 
         fs::write(&hold_until, b"").unwrap();
-        let (iptc_errors, _template_notices, cancelled) = shot_writer.finish();
+        let TemplateWrites {
+            iptc_errors,
+            cancelled,
+            ..
+        } = shot_writer.finish();
 
         assert_eq!(
             placed_events(&receiver),
@@ -3651,7 +3790,11 @@ pub(crate) mod tests {
         cancel.store(true, Ordering::Relaxed);
         shot_writer.file_done(5);
         fs::write(&hold_until, b"").unwrap();
-        let (iptc_errors, _template_notices, cancelled) = shot_writer.finish();
+        let TemplateWrites {
+            iptc_errors,
+            cancelled,
+            ..
+        } = shot_writer.finish();
 
         assert!(cancelled);
         assert_eq!(placed_events(&receiver), Vec::<Vec<PathBuf>>::new());
@@ -3742,7 +3885,11 @@ pub(crate) mod tests {
         shot_writer.file_done(2);
         cancel.store(true, Ordering::Relaxed);
         assert!(shot_writer.pool.is_none());
-        let (iptc_errors, _template_notices, cancelled) = shot_writer.finish();
+        let TemplateWrites {
+            iptc_errors,
+            cancelled,
+            ..
+        } = shot_writer.finish();
 
         assert!(!cancelled);
         assert!(iptc_errors.is_empty(), "{iptc_errors:?}");

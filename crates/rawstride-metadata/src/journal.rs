@@ -7,7 +7,10 @@
 //! never lost:
 //!
 //! - original present → the copy and the backup are deleted (the backup can only exist after a
-//!   completed replace or a completed second rename);
+//!   completed replace or a completed second rename). A **sidecar's** backup is deleted only when
+//!   the sidecar has the same bytes; else it is kept and reported as [`Recovered::BackupKept`],
+//!   because it may hold what another program saved in the moment before the replace, or the
+//!   original beside a sidecar that program made (ADR 0032 Q-E36);
 //! - no original had existed (a new sidecar) → the copy is deleted;
 //! - original missing and backup present → the backup is renamed back, the copy deleted;
 //! - anything else (original and backup missing) → nothing is deleted, the entry is kept and
@@ -22,6 +25,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::fileops;
+use crate::safe_write::backup_is_in;
 use crate::{Error, Result};
 
 /// One write transaction, as recorded before the copy is made.
@@ -47,6 +51,10 @@ pub enum Recovered {
     /// The original is in place (or there was none, for a new sidecar): the files listed were
     /// deleted (empty when there was nothing left over). The entry is removed.
     Cleaned { entry: Entry, deleted: Vec<PathBuf> },
+    /// A sidecar is in place and its backup, with other bytes, was left beside it for the user: it
+    /// may hold another program's version. The files listed (the copy, if it was there) were
+    /// deleted. The entry is removed.
+    BackupKept { entry: Entry, deleted: Vec<PathBuf> },
     /// The original was missing and its backup present: the backup was renamed back to the
     /// original's name and the files listed (the copy, if it was there) deleted. The entry is
     /// removed.
@@ -163,6 +171,12 @@ fn resolve(entry: &Entry) -> std::result::Result<Option<Recovered>, String> {
     if original_present {
         let mut deleted = Vec::new();
         delete_if_present(&entry.copy, &mut deleted)?;
+        if is_sidecar(&entry.original) && !backup_is_in(&entry.original, &entry.backup) {
+            return Ok(Some(Recovered::BackupKept {
+                entry: entry.clone(),
+                deleted,
+            }));
+        }
         delete_if_present(&entry.backup, &mut deleted)?;
         return Ok(Some(Recovered::Cleaned {
             entry: entry.clone(),
@@ -193,6 +207,13 @@ fn resolve(entry: &Entry) -> std::result::Result<Option<Recovered>, String> {
         }));
     }
     Ok(None)
+}
+
+/// Whether `original` is a RAW's sidecar and not an image: its extension, in any letter case.
+fn is_sidecar(original: &Path) -> bool {
+    original
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xmp"))
 }
 
 fn exists(path: &Path) -> std::result::Result<bool, String> {
@@ -473,6 +494,70 @@ mod tests {
         assert!(!entry.copy.exists());
         assert!(!entry.backup.exists());
         assert!(journal_files(&journal).is_empty());
+    }
+
+    /// ADR 0032 Q-E36: the backup may hold what another program saved in the last moment.
+    #[test]
+    fn recover_keeps_a_sidecars_backup_with_other_bytes() {
+        for extension in ["xmp", "XMP"] {
+            let folder = TempFolder::new("recover-sidecar");
+            let journal = Journal::open(&folder.path("journal")).unwrap();
+            let entry = Entry {
+                original: folder.file(&format!("a.{extension}"), b"ours"),
+                copy: folder.file(&format!("a.pwtmp-1.{extension}"), b"copy"),
+                backup: folder.file(&format!("a.pwbak-1.{extension}"), b"another"),
+                original_existed: true,
+            };
+            journal.begin(&entry).unwrap();
+
+            assert_eq!(
+                journal.recover().unwrap(),
+                vec![Recovered::BackupKept {
+                    entry: entry.clone(),
+                    deleted: vec![entry.copy.clone()],
+                }]
+            );
+            assert_eq!(std::fs::read(&entry.original).unwrap(), b"ours");
+            assert_eq!(std::fs::read(&entry.backup).unwrap(), b"another");
+            assert!(!entry.copy.exists());
+            assert!(journal_files(&journal).is_empty());
+            assert_eq!(journal.recover().unwrap(), vec![]);
+            assert!(entry.backup.exists());
+        }
+    }
+
+    #[test]
+    fn recover_deletes_a_sidecars_backup_only_with_the_same_bytes() {
+        let folder = TempFolder::new("recover-same-sidecar");
+        let journal = Journal::open(&folder.path("journal")).unwrap();
+        let entry = Entry {
+            original: folder.file("a.xmp", b"the same"),
+            copy: folder.path("a.pwtmp-1.xmp"),
+            backup: folder.file("a.pwbak-1.xmp", b"the same"),
+            original_existed: true,
+        };
+        journal.begin(&entry).unwrap();
+        assert_eq!(
+            journal.recover().unwrap(),
+            vec![Recovered::Cleaned {
+                entry: entry.clone(),
+                deleted: vec![entry.backup.clone()],
+            }]
+        );
+        assert!(!entry.backup.exists());
+
+        // One that cannot be read, here a folder, is not the same.
+        std::fs::create_dir(&entry.backup).unwrap();
+        journal.begin(&entry).unwrap();
+        assert_eq!(
+            journal.recover().unwrap(),
+            vec![Recovered::BackupKept {
+                entry: entry.clone(),
+                deleted: vec![],
+            }]
+        );
+        assert!(entry.backup.exists());
+        assert_eq!(std::fs::read(&entry.original).unwrap(), b"the same");
     }
 
     #[test]

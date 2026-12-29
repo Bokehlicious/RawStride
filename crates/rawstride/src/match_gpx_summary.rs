@@ -11,7 +11,9 @@ use rawstride::{
 };
 use rawstride_map::MapView;
 
-use crate::metadata::{FileAfterFailure, MatchedOutcome, StatusLine, matched_failure_text};
+use crate::metadata::{
+    FileAfterFailure, MatchedOutcome, StatusLine, matched_failure_text, version_kept_text,
+};
 use crate::resolve_path;
 
 /// How many failed images are named. Tasks' error list keeps as many lines.
@@ -292,9 +294,14 @@ impl MatchedSummary {
         let (mut got, mut kept, mut changed, mut not_reached) = (0, 0, 0, 0);
         let (mut failed, mut may_have) = (0_usize, 0);
         let mut named = Vec::new();
+        let mut versions = Vec::new();
         for (path, outcome) in &self.outcomes {
             match outcome {
-                MatchedOutcome::Written { .. } => got += 1,
+                MatchedOutcome::Written { kept, .. } => {
+                    got += 1;
+                    // Each is named: nothing else in the window tells of the file.
+                    versions.extend(kept.as_ref().map(|kept| version_kept_text(path, kept)));
+                }
                 MatchedOutcome::LeftAsItWas => kept += 1,
                 MatchedOutcome::ChangedInWindow => changed += 1,
                 MatchedOutcome::NotReached => not_reached += 1,
@@ -335,6 +342,7 @@ impl MatchedSummary {
         .chain(
             match_gpx_summary_line(Line::MayHavePosition, may_have)
                 .into_iter()
+                .chain(versions)
                 .map(line(false)),
         )
         .collect()
@@ -390,6 +398,7 @@ mod tests {
     fn written() -> MatchedOutcome {
         MatchedOutcome::Written {
             notices: Vec::new(),
+            kept: None,
         }
     }
 
@@ -464,11 +473,38 @@ mod tests {
     fn a_notice_is_not_in_the_summary() {
         let with_notice = MatchedOutcome::Written {
             notices: vec![WriteNotice::DigestNotWritten],
+            kept: None,
         };
         assert_eq!(
             lines(vec![with_notice]),
             [("1 image got a position.".to_owned(), false)]
         );
+    }
+
+    #[test]
+    fn every_kept_version_is_named_after_the_failures() {
+        let kept = || MatchedOutcome::Written {
+            notices: Vec::new(),
+            kept: Some("x.pwbak-1.xmp".into()),
+        };
+        let line = |index: usize| {
+            let text = format!(
+                "{index}.jpg: saved, but another program changed the file at the same moment; \
+                 its version is kept as x.pwbak-1.xmp"
+            );
+            (text, false)
+        };
+        assert_eq!(
+            lines(vec![kept(), failed(FileAfterFailure::Unchanged), kept()]),
+            [
+                ("2 images got a position.".to_owned(), false),
+                ("1 image failed:".to_owned(), true),
+                (read_only(1), true),
+                line(0),
+                line(2),
+            ]
+        );
+        assert!(summary(vec![kept()]).any_written());
     }
 
     #[test]

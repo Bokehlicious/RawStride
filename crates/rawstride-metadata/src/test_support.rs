@@ -198,6 +198,7 @@ pub(crate) struct FakeFactory {
     capture_times: HashMap<PathBuf, ImageTime>,
     failed_batch: Option<PathBuf>,
     before_read: Option<BeforeRead>,
+    kept: Option<PathBuf>,
 }
 
 impl FakeFactory {
@@ -212,7 +213,14 @@ impl FakeFactory {
             capture_times: HashMap::new(),
             failed_batch: None,
             before_read: None,
+            kept: None,
         }
+    }
+
+    /// Every rating and orientation is written, and keeps another program's version as `kept`.
+    pub(crate) fn with_kept(mut self, kept: PathBuf) -> Self {
+        self.kept = Some(kept);
+        self
     }
 
     pub(crate) fn with_start_error(mut self, text: impl Into<String>) -> Self {
@@ -274,6 +282,7 @@ impl BackendFactory for FakeFactory {
             capture_times: self.capture_times.clone(),
             failed_batch: self.failed_batch.clone(),
             before_read: self.before_read.clone(),
+            kept: self.kept.clone(),
         }))
     }
 }
@@ -287,6 +296,7 @@ pub(crate) struct FakeBackend {
     capture_times: HashMap<PathBuf, ImageTime>,
     failed_batch: Option<PathBuf>,
     before_read: Option<BeforeRead>,
+    kept: Option<PathBuf>,
 }
 
 impl FakeBackend {
@@ -302,6 +312,21 @@ impl FakeBackend {
     fn write_error(&mut self, method: &str, image: &Path) -> EditError {
         self.record(method, Some(image));
         EditError::Read(Error::ExifTool(format!("fake backend: {method}")))
+    }
+
+    fn written(
+        &mut self,
+        method: &str,
+        image: &Path,
+    ) -> std::result::Result<WriteReport, EditError> {
+        let error = self.write_error(method, image);
+        match self.kept.clone() {
+            Some(kept) => Ok(WriteReport::WrittenAndKept {
+                target: crate::sidecar_path(image),
+                kept,
+            }),
+            None => Err(error),
+        }
     }
 }
 
@@ -429,7 +454,7 @@ impl MetadataBackend for FakeBackend {
         _checks: &dyn ImageCheck,
         _journal: &Journal,
     ) -> std::result::Result<WriteReport, EditError> {
-        Err(self.write_error("write_rating_safely", image))
+        self.written("write_rating_safely", image)
     }
 
     fn write_orientation_safely(
@@ -439,7 +464,7 @@ impl MetadataBackend for FakeBackend {
         _checks: &dyn ImageCheck,
         _journal: &Journal,
     ) -> std::result::Result<WriteReport, EditError> {
-        Err(self.write_error("write_orientation_safely", image))
+        self.written("write_orientation_safely", image)
     }
 
     fn write_capture_time_safely(

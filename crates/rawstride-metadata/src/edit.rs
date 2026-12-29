@@ -132,6 +132,12 @@
 //! gives an empty plan and [`WriteReport::Unchanged`]. Nothing else is written, and
 //! `tiff:Orientation` is not a property of the table.
 //!
+//! **Another program saving the sidecar meanwhile** (ADR 0032 Q-E25): each of these writes, and the
+//! capture time's, takes the RAW's sidecar before it reads the values, and the safe write compares
+//! it before the replace. One that changed or appeared starts the whole write over once, so the
+//! change is made on the other program's values; after a second time nothing is written
+//! ([`ExifTool::start_over_once`]).
+//!
 //! The old in-place write of ratings and templates (without the plan, the safe write or the
 //! journal), kept for the Tauri app by owner decision D7, was removed after that app was retired
 //! (T207; owner, 2026-11-19; T211).
@@ -148,7 +154,7 @@ use crate::iim::Fallback;
 use crate::journal::Journal;
 use crate::properties::{self, Occurrence, ValueKind};
 use crate::reconcile::same_value;
-use crate::safe_write::{ImageCheck, SafeWriteError, WriteReport};
+use crate::safe_write::{Before, ImageCheck, SafeWriteError, WriteReport};
 use crate::template::{self, LOCATION_CREATED, TemplateError, has_content};
 use crate::template_file::TemplateFile;
 use crate::time_and_position::{ImagePosition, ImageTime, TimeAndPosition};
@@ -745,6 +751,38 @@ pub(crate) fn has_open_conflict(metadata: &Metadata, property: &str) -> bool {
 }
 
 impl ExifTool {
+    /// Runs one whole write of `image`, from the read of its values, with its sidecar as it was
+    /// before that. Runs it once more when another program changed the sidecar, or made one,
+    /// before the replace. A refusal of the values as they were read is not looked into.
+    pub(crate) fn start_over_once<T>(
+        &mut self,
+        image: &Path,
+        mut write: impl FnMut(&mut Self, &Before) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
+        let mut again = false;
+        loop {
+            let before = Before::take(image)
+                .map_err(EditError::Read)?
+                .map_err(EditError::Write)?;
+            // The changed sidecar was removed before it could be read: none is made (Q-E35).
+            if again && before == Before::NoSidecar {
+                return Err(EditError::Write(SafeWriteError::removed(image)));
+            }
+            let error = match write(self, &before) {
+                Err(EditError::Read(error)) => match before.unread(image, error.to_string()) {
+                    Some(changed) => changed,
+                    None => return Err(EditError::Read(error)),
+                },
+                Err(EditError::Write(error)) => error,
+                done => return done,
+            };
+            if again || !error.may_start_over() {
+                return Err(EditError::Write(error));
+            }
+            again = true;
+        }
+    }
+
     /// Writes what `change` changes of the stars and the label to `image` through the write plan
     /// and the safe write (see the module comment). `checks` are the caller's image checks;
     /// `journal` is the app's write journal.
@@ -769,16 +807,18 @@ impl ExifTool {
                 "rating {stars} is outside -1..5"
             )));
         }
-        let read = self
-            .read_metadata(image, options.fallback)
-            .map_err(EditError::Read)?;
-        let mut metadata = read.reconciled.metadata;
+        self.start_over_once(image, |tool, before| {
+            let read = tool
+                .read_metadata(image, options.fallback)
+                .map_err(EditError::Read)?;
+            let mut metadata = read.reconciled.metadata;
 
-        change_rating(&mut metadata, change)?;
-        let plan =
-            write_plan::plan(&metadata, &read.state, options.settings).map_err(EditError::Plan)?;
-        self.write_safely(image, &plan, checks, journal)
-            .map_err(EditError::Write)
+            change_rating(&mut metadata, change)?;
+            let plan = write_plan::plan(&metadata, &read.state, options.settings)
+                .map_err(EditError::Plan)?;
+            tool.write_from(before, image, &plan, checks, journal)
+                .map_err(EditError::Write)
+        })
     }
 
     /// Writes the editor's `edits` to `image` through the write plan and the safe write, and
@@ -802,6 +842,21 @@ impl ExifTool {
                 image.display()
             )));
         }
+        self.start_over_once(image, |tool, before| {
+            tool.write_edits_from(before, image, edits, options, checks, journal)
+        })
+    }
+
+    /// One attempt of [`ExifTool::write_edits_safely`].
+    fn write_edits_from(
+        &mut self,
+        before: &Before,
+        image: &Path,
+        edits: &[Edit],
+        options: &EditOptions,
+        checks: &dyn ImageCheck,
+        journal: &Journal,
+    ) -> Result<EditReport, EditError> {
         let matched = edits
             .iter()
             .any(|edit| matches!(edit, Edit::MatchedPosition { .. }));
@@ -826,11 +881,11 @@ impl ExifTool {
         let plan =
             write_plan::plan(&metadata, &read.state, options.settings).map_err(EditError::Plan)?;
         let report = self
-            .write_safely(image, &plan, checks, journal)
+            .write_from(before, image, &plan, checks, journal)
             .map_err(EditError::Write)?;
         let mut notices = match report {
             WriteReport::Unchanged => Vec::new(),
-            WriteReport::Written { .. } => plan.notices,
+            WriteReport::Written { .. } | WriteReport::WrittenAndKept { .. } => plan.notices,
         };
         for property in left_alone {
             let notice = WriteNotice::ConflictKept { property };
@@ -872,6 +927,21 @@ impl ExifTool {
                 image.display()
             )));
         }
+        self.start_over_once(image, |tool, before| {
+            tool.apply_template_from(before, image, template, options, checks, journal)
+        })
+    }
+
+    /// One attempt of [`ExifTool::apply_template_file_safely`].
+    fn apply_template_from(
+        &mut self,
+        before: &Before,
+        image: &Path,
+        template: &TemplateFile,
+        options: &EditOptions,
+        checks: &dyn ImageCheck,
+        journal: &Journal,
+    ) -> Result<EditReport, EditError> {
         let (read, values) = self
             .read_metadata_with_values(image, options.fallback)
             .map_err(EditError::Read)?;
@@ -892,11 +962,11 @@ impl ExifTool {
         let plan =
             write_plan::plan(&metadata, &read.state, options.settings).map_err(EditError::Plan)?;
         let report = self
-            .write_safely(image, &plan, checks, journal)
+            .write_from(before, image, &plan, checks, journal)
             .map_err(EditError::Write)?;
         let mut notices = match report {
             WriteReport::Unchanged => Vec::new(),
-            WriteReport::Written { .. } => plan.notices,
+            WriteReport::Written { .. } | WriteReport::WrittenAndKept { .. } => plan.notices,
         };
         for property in conflicts_kept {
             let notice = WriteNotice::ConflictKept { property };
@@ -936,18 +1006,16 @@ impl ExifTool {
             )));
         }
         let raw = supports_sidecar(image);
-        let holder = if raw {
-            crate::read::plain_sidecar(image).map_err(EditError::Read)?
-        } else {
-            Some(image.to_path_buf())
-        };
-        let current = match holder {
-            Some(file) => self.read_orientations(&file).map_err(EditError::Read)?,
-            None => CurrentOrientations::default(),
-        };
-        let plan = orientation_plan(raw, &current, orientation);
-        self.write_safely(image, &plan, checks, journal)
-            .map_err(EditError::Write)
+        self.start_over_once(image, |tool, before| {
+            let holder = if raw { before.sidecar() } else { Some(image) };
+            let current = match holder {
+                Some(file) => tool.read_orientations(file).map_err(EditError::Read)?,
+                None => CurrentOrientations::default(),
+            };
+            let plan = orientation_plan(raw, &current, orientation);
+            tool.write_from(before, image, &plan, checks, journal)
+                .map_err(EditError::Write)
+        })
     }
 
     /// Reads IFD0 Orientation and `XMP-tiff:Orientation` of `file` in one ExifTool call.
