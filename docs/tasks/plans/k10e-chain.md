@@ -46,7 +46,7 @@ by being read.
      groups that held each other.
 
    Protects the user's work: no collection is lost by a group, a failed save or an older version.
-2. **The images of several collections** (`rawstride-catalog`, `catalog_tab.rs`; a measurement). The user
+2. **The images of several collections** (T718; `rawstride-catalog`, `catalog_tab.rs`; a measurement). The user
    notices nothing yet. The catalog lists and counts the images that at least one of several sets of
    rules finds, each once, and a tab's own search, stars, labels and rows narrow the whole of it.
    - All, Any and None are mixed, and each set keeps its own meaning, also with missing values.
