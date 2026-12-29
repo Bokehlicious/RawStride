@@ -94,7 +94,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | [T712](T712-the-metadata-window-does-not-wait-for-the-folder.md) | The metadata window does not wait for the whole folder's read | Ready for review |
 | [T713](T713-a-cr3-is-read-without-its-image-data.md) | A CR3's metadata is read without its image data | Ready for review |
 | [T714](T714-the-catalog-gives-way-to-the-metadata-window.md) | The catalog gives way on the disk while the metadata window waits | Open |
-| [T715](T715-other-reads-wait-for-the-metadata-window.md) | RawStride's other reads wait while the metadata window waits | Blocked |
+| [T715](T715-other-reads-wait-for-the-metadata-window.md) | RawStride's other reads wait while the metadata window waits | Open |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
 ## Writing a task (owner and reviewer)
