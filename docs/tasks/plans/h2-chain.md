@@ -113,7 +113,10 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    **RawStride writes the copy** (`safe_write.rs`: the inner seam, a writer and a verifier; `settings.rs`).
    - The split: **4a** the comparison before the replace, for ExifTool's writing too; it
      needs no engine and closes a gap that is there today, so it comes first of what is left, before
-     ADR 0030 K10e (owner, 2026-12-26). **4b** the writer, its checks, the fallback and the switch. **4c** the line the user sees.
+     ADR 0030 K10e (owner, 2026-12-26). It is three tasks (owner, 2026-12-29): **T709** a rating key writes only its own half
+     (Q-E34); **T708** the comparison, the new start and the kept backup (Q-E35–Q-E37); then the shell reads the
+     values again after a collision. Proposed after them, not decided: the metadata window writes only what was added to
+     and removed from a list. **4b** the writer, its checks, the fallback and the switch. **4c** the line the user sees.
    - Chain review, 4a: the safe write gets a finished plan, so the comparison and the new start cannot be made there
      alone. The sidecar's bytes, or that there is none, are taken **before** the values are read, in each of
      the five writes; the plan and the engine build on those bytes; a new start does the whole write again.

@@ -57,3 +57,4 @@ Read again in the code by the reviewer: 1, 2 and the plain lists of 3; the rest 
 |---|---|---|
 | 2026-12-29 | Blocked | Written by the reviewer from the chain's list and the code. Waits for its cold read and the owner's answers on the texts, and on a rating key that also writes the label it was shown (`ratings.rs`, `apply`): a label another program has set since the folder was read is overwritten, and starting over does not help |
 | 2026-12-29 | Blocked | Cold read: the findings above. Waits for the owner's answers on the split, on 2 and 5, and on the texts |
+| 2026-12-29 | Blocked | The owner approved the split, 2 and 5 of the findings and the texts (ADR 0032 Q-E34–Q-E37). T709 comes first; then this task is rewritten against the code as it is |

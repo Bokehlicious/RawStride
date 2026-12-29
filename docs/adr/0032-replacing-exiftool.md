@@ -246,7 +246,7 @@ behaviour stays as it is, and the golden files are what shows it.
 
 ### 5.2 H2's questions
 
-Decided by the owner, 2026-12-23, every row as proposed; Q-E31 and Q-E32 were raised by the chain review. Q-E33 was added 2026-12-25.
+Decided by the owner, 2026-12-23, every row as proposed; Q-E31 and Q-E32 were raised by the chain review. Q-E33 was added 2026-12-25. Q-E34–Q-E37 were decided by the owner 2026-12-29, after T708's cold read.
 
 | # | Question | Decision |
 |---|---|---|
@@ -261,6 +261,10 @@ Decided by the owner, 2026-12-23, every row as proposed; Q-E31 and Q-E32 were ra
 | Q-E31 | **Details another program saved in a place or a person, which RawStride does not know.** Today they are lost when that place or person is written, for example Location Created when a position is set (read in the code, 2026-12-23; not tried) | RawStride's own writer keeps them. Embedded metadata, and a sidecar ExifTool writes instead (Q-E24), stay as today until H6 and H7; that goes to `known-limits.md` |
 | Q-E32 | **The moment that remains in Q-E25,** between the comparison and the replace | The backup, which is the file really replaced, is compared before it is deleted. If another program had changed it, it is kept beside the sidecar and the user is told its name |
 | Q-E33 | **A detail another program saved in a place, a person or an artwork, when the user changes that entry** (with Q-E31; raised by T706) | **Open.** The answer of 2026-12-25 (the detail goes when a text that was there is changed) was taken back the same day. The owner: information that is in the metadata must not risk being lost, and nothing about Umeå may be left in a hidden field when the place becomes Lund. The owner wants to understand the question better before deciding. Until then ExifTool writes structures, as today |
+| Q-E34 | **A rating key and the other half of the rating.** A star key also writes the label shown, and a label key the stars, so what another program has saved since the folder was read is overwritten (found by T708's cold read) | A key writes only what it changes. Done before Q-E25's comparison (T709) |
+| Q-E35 | **The sidecar disappears while RawStride writes it** (with Q-E25) | Nothing is saved and the user is told; no new sidecar is made in its place. The user presses again |
+| Q-E36 | **RawStride ends in the middle of a sidecar's write** (with Q-E32): the next start deletes the backup when the sidecar is there | For a sidecar the backup is kept and named in the message at the next start. The cost is a file the user removes, at times one that holds nothing new |
+| Q-E37 | **The texts of Q-E25, Q-E32 and Q-E35** | "another program was saving the file at the same time; nothing was saved", "another program removed the file while it was being saved; nothing was saved", and "saved, but another program changed the file at the same moment; its version is kept as [file name]" |
 
 ## 6. Risks and what is not decided
 

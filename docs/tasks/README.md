@@ -91,12 +91,13 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
+| [T709](T709-a-rating-key-writes-its-own-half.md) | H2: a rating key writes only the half it changes | Blocked |
 | [T708](T708-a-sidecar-changed-meanwhile.md) | H2: a sidecar another program saves meanwhile is not overwritten | Blocked |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T709 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T710 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
