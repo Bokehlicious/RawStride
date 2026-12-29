@@ -110,6 +110,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   saved as RawStride showed it, so what another program had set since the folder was read was lost.
 - Undoing a rejection (X) gives back the image's stars also when X was pressed before the folder had been
   read, and leaves a label that was set after it.
+- An XMP file that another program saves while RawStride writes it is no longer overwritten: RawStride starts
+  over from the new file, so both changes are in it. If the file changes again or is removed, nothing is
+  saved and a message says so. A version replaced in the very last moment is kept beside the XMP file,
+  and the message names it, also at the next start if RawStride was cut off in the middle.
 
 #### TIFF files
 
