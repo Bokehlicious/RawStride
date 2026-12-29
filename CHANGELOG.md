@@ -114,6 +114,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   over from the new file, so both changes are in it. If the file changes again or is removed, nothing is
   saved and a message says so. A version replaced in the very last moment is kept beside the XMP file,
   and the message names it, also at the next start if RawStride was cut off in the middle.
+- When another program has changed an XMP file during RawStride's write, the stars, the label, the turn and
+  the capture time shown are read again from the file.
 
 #### TIFF files
 

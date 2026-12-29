@@ -91,12 +91,11 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T710](T710-values-read-again-after-a-collision.md) | H2: the values are read again after another program changed the sidecar during a write | Ready for review |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
 ## Writing a task (owner and reviewer)
 
-- **Number:** the next free number after the highest in this folder and `done/` (T710 next).
+- **Number:** the next free number after the highest in this folder and `done/` (T711 next).
 - **Everything else** about writing, checking, finishing and committing tasks (among them "Edge
   cases before the tasks" and "Known limits after an ADR", and the task skeleton) is in
   [`reviewing.md`](reviewing.md) §6. A task agent does not need it.
