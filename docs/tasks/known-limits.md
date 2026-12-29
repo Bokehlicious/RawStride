@@ -35,6 +35,14 @@ dropped is removed; git history and `done/` keep it.
   `build_struct` (`read.rs`) leaves out fields that are not in the property table, and the whole structure is
   written back. Read in the code, not tried or seen in use. ADR 0032 H2 keeps them in sidecars; images with
   embedded metadata follow with H6 and H7 (Q-E31, owner, 2026-12-23; the chain review of H2).
+- **The metadata window can take long to fill the first time.** *You notice:* after a folder is opened, M gives the
+  form only after many seconds; the next image goes faster. A user saw about 15 seconds for a CR3 on an internal
+  hard disk and almost a minute for an ORF on an external one (reported to the owner, 2026-12-29; not reproduced).
+  *Details:* the window's read stands in the same queue as the folder's (`begin`, `Request::Read`), which reads all the
+  folder's files in one request that nothing can pass: every JPEG, TIFF and DNG is opened, a RAW file only by its
+  sidecar. In a folder with many JPEGs on a hard disk that can take this long. Also possible, not checked: the
+  first start of ExifTool from a slow disk or under a virus scan, and the catalog's reading of the same disk. To find
+  out: how many files and JPEGs the folder has, whether the catalog is on, and whether a second folder is as slow.
 - **A sidecar read while another program is saving it.** *You notice:* another program saves an image's
   `.xmp` in the same moment as RawStride does, and the image then shows no stars, label or turn although the file
   has them. *Details:* after such a collision RawStride reads the values again (T710); ExifTool answers a
