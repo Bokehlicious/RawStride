@@ -19,7 +19,8 @@ dropped is removed; git history and `done/` keep it.
   not shown in the contact sheet, the catalog or the filters, but the metadata window shows them;
   if you then give the image the same number of stars in RawStride, nothing is saved, and after
   the folder is read again it has no stars. Giving another number of stars, or a label, is saved
-  as usual. The contact sheet reads the sidecar only, while the metadata read lets the RAW file's
+  as usual. The key 0 on such an image without an XMP file fails with a message, and nothing is
+  changed (T709). The contact sheet reads the sidecar only, while the metadata read lets the RAW file's
   own XMP fill an empty rating (ADR 0007 §4.2; only a 0 is skipped), so the write sees no change.
   Found by T630's cold read (2026-12-20); showing the camera's stars is in `backlog.md` (owner,
   2026-12-20).

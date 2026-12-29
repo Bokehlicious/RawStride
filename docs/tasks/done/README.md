@@ -704,3 +704,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T705](T705-save-as-smart-collection.md) | Save as Smart Collection…, which fills in a new collection with what a tab is searched and filtered by |
 | [T706](T706-changes-as-values.md) | What a write changes in a sidecar also as values for RawStride's own writer, except structures |
 | [T707](T707-two-match-gpx-tests-wait.md) | Two tests of Match GPX Track wait for what they need, instead of failing now and then |
+| [T709](T709-a-rating-key-writes-its-own-half.md) | A rating key writes only the half it changes, so another program's label or stars stay |

@@ -1,4 +1,4 @@
-# T708. H2: a sidecar another program saves meanwhile is not overwritten — Blocked
+# T708. H2: a sidecar another program saves meanwhile is not overwritten — Open
 
 - **Why:** ADR 0032 H2, Q-E25, Q-E32 and Q-E35–Q-E37; task 4a of `plans/h2-chain.md`. The safe write replaces a RAW file's sidecar without looking at whether another program has saved it
   since RawStride read it, so that change is lost (`safe_write.rs`, `replace`).
@@ -43,3 +43,4 @@
 | 2026-12-29 | Blocked | Cold read: the findings above. Waits for the owner's answers on the split, on 2 and 5, and on the texts |
 | 2026-12-29 | Blocked | The owner approved the split, 2 and 5 of the findings and the texts (ADR 0032 Q-E34–Q-E37). T709 comes first; then this task is rewritten against the code as it is |
 | 2026-12-29 | Blocked | Rewritten with the owner's answers and the cold read's findings (they are in the commit before this one); reading the values again is a task of its own after it. Waits for T709 to be Done |
+| 2026-12-29 | Open | T709 is Done |
