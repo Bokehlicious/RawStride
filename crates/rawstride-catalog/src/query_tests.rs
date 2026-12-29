@@ -7,9 +7,9 @@ use rawstride_core::{
 };
 
 use crate::{
-    Change, EditorLink, HitFlags, HitKey, HitLink, HitList, HitVolume, Hits, ImageRecord,
-    LanguageField, LibrarySummary, Query, Reader, Scope, SortBy, Writer, export_location,
-    image_values,
+    CatalogError, Change, EditorLink, Hit, HitFlags, HitKey, HitLink, HitList, HitVolume, Hits,
+    ImageRecord, LanguageField, LibrarySummary, Query, Reader, Scope, SmartExport, SortBy, Writer,
+    export_location, image_values,
     query::{
         DETAILS_BY_PATH, EXPORT_BY_PATH, HIT_LIST_LINKS, LINKS_BY_ID, SMART_EXPORT_BESIDE,
         VALUE_COUNT_ROWS, VALUES_BY_ID, uncut_hit_list_sql,
@@ -3999,5 +3999,660 @@ mod smart {
             );
             assert_eq!(rest, in_folder(false), "{moving:?}");
         }
+    }
+
+    /// Overlapping sets of All, Any and None. In `catalog` they find: ÅSA.RAW and offline.raw;
+    /// lake.tif, ridge.jpg and åsa.raw; the images without a readable ISO; and offline.raw with
+    /// the red images.
+    fn group_sets() -> Vec<RuleSet> {
+        let iso = |condition| row(Field::Iso, condition);
+        [
+            (
+                Match::All,
+                vec![
+                    iso(Condition::Between(9.5, 10.5)),
+                    Rule::AnyText("raw ås".into()),
+                    row(Field::Camera, Condition::Is("åsa".into())),
+                ],
+            ),
+            (
+                Match::Any,
+                vec![
+                    Rule::AnyText("lake".into()),
+                    folder(VOLUME, "elsewhere"),
+                    iso(Condition::Between(11.0, 11.0)),
+                ],
+            ),
+            (
+                Match::None,
+                vec![iso(Condition::AtLeast(0.5)), folder(OTHER_VOLUME, "photos")],
+            ),
+            (Match::Any, vec![folder(OTHER_VOLUME, ""), red()]),
+        ]
+        .into_iter()
+        .map(|(mode, rules)| RuleSet::new(mode, rules).unwrap())
+        .collect()
+    }
+
+    /// The group's sets by their place in `group_sets`, some more than once.
+    const GROUPS: [&[usize]; 10] = [
+        &[0],
+        &[1],
+        &[2],
+        &[3],
+        &[0, 1],
+        &[1, 0],
+        &[2, 0, 3],
+        &[1, 3, 1],
+        &[0, 1, 2, 3],
+        &[3, 2, 1, 0],
+    ];
+
+    fn hit_key(hit: &Hit) -> (String, String, String) {
+        (
+            hit.volume_key.clone(),
+            hit.folder.clone(),
+            hit.file_name.clone(),
+        )
+    }
+
+    /// A tab's search text, stars, labels and rows.
+    fn tab_filters() -> [(Filter, rating_filter::Filter); 3] {
+        let mut rows = Filter::default();
+        rows.set_search("raw");
+        rows.push(Row::new(Field::Iso, Condition::AtMost(12.0)).unwrap());
+        let mut labels = LabelFilter::only(LabelChoice::Label("Red"));
+        labels.toggle(LabelChoice::NoLabel);
+        let rating = rating_filter::Filter {
+            stars: StarFilter::Stars(3),
+            condition: StarCondition::AtMost,
+            label: labels,
+        };
+        [
+            (Filter::default(), rating_filter::Filter::default()),
+            (rows, rating_filter::Filter::default()),
+            (Filter::default(), rating),
+        ]
+    }
+
+    #[test]
+    fn a_group_lists_and_counts_once_each_image_that_a_set_finds() {
+        let directory = TestDir::new("group-lists");
+        let reader = catalog(&directory);
+        let all_sets = group_sets();
+        let both = [VOLUME.to_owned(), OTHER_VOLUME.to_owned()];
+        for (filter, rating) in &tab_filters() {
+            for connected in [&both[..1], &both[..], &[]] {
+                let search = Query {
+                    scope: Scope::Search,
+                    filter,
+                    rating,
+                    sort: SortBy::Capture,
+                    descending: true,
+                    connected,
+                    limit: None,
+                };
+                let single: Vec<_> = all_sets
+                    .iter()
+                    .map(|set| {
+                        reader
+                            .query_with_offline(&Query {
+                                scope: Scope::Smart(set),
+                                ..search
+                            })
+                            .unwrap()
+                    })
+                    .collect();
+                for group in GROUPS {
+                    let sets: Vec<_> = group.iter().map(|&n| all_sets[n].clone()).collect();
+                    let scope = Scope::SmartGroup(&sets);
+                    let found: BTreeSet<_> = group
+                        .iter()
+                        .flat_map(|&n| single[n].hits.iter().map(hit_key))
+                        .collect();
+                    // The catalog has one Missing image.
+                    let missing = group.iter().map(|&n| single[n].missing).max().unwrap();
+                    let not_connected = found
+                        .iter()
+                        .filter(|(volume, ..)| !connected.contains(volume))
+                        .count() as u64;
+                    if filter.rows().is_empty() && rating.stars == StarFilter::All {
+                        let count = found.len() as u64;
+                        assert_eq!(reader.smart_group_count(&sets).unwrap(), count);
+                        let (with_exports, _) =
+                            reader.smart_group_count_with_exports(&sets).unwrap();
+                        assert_eq!(with_exports, count);
+                    }
+                    for offline in [false, true] {
+                        let shown = |query: &Query<'_>| -> Vec<_> {
+                            let hits = if offline {
+                                reader.query_with_offline(query)
+                            } else {
+                                reader.query(query)
+                            };
+                            let hits = hits.unwrap().hits;
+                            hits.iter()
+                                .map(hit_key)
+                                .filter(|key| found.contains(key))
+                                .collect()
+                        };
+                        let newest = shown(&search);
+                        for (sort, descending) in [
+                            (SortBy::Name, false),
+                            (SortBy::Capture, true),
+                            (SortBy::Rating, true),
+                        ] {
+                            let ordered = shown(&Query {
+                                sort,
+                                descending,
+                                ..search
+                            });
+                            for limit in [None, Some(2)] {
+                                let context = format!(
+                                    "{group:?} {connected:?} {offline} {sort:?} {limit:?} \
+                                     {filter:?} {rating:?}"
+                                );
+                                let query = Query {
+                                    scope,
+                                    sort,
+                                    descending,
+                                    limit,
+                                    ..search
+                                };
+                                let (hits, list) = if offline {
+                                    (
+                                        reader.query_with_offline(&query).unwrap(),
+                                        reader.hit_list_with_offline(&query).unwrap(),
+                                    )
+                                } else {
+                                    (
+                                        reader.query(&query).unwrap(),
+                                        reader.hit_list(&query).unwrap(),
+                                    )
+                                };
+                                assert_same_hits(&list, &hits, false, &context);
+                                let kept =
+                                    &newest[..limit.unwrap_or(newest.len()).min(newest.len())];
+                                let expected: Vec<_> = ordered
+                                    .iter()
+                                    .filter(|key| kept.contains(key))
+                                    .cloned()
+                                    .collect();
+                                let keys: Vec<_> = hits.hits.iter().map(hit_key).collect();
+                                assert_eq!(keys, expected, "{context}");
+                                assert_eq!(
+                                    (hits.total, hits.not_connected, hits.missing),
+                                    (newest.len() as u64, not_connected, missing),
+                                    "{context}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_groups_images_are_those_of_its_sets_also_without_a_value() {
+        let directory = TestDir::new("group-names");
+        let reader = catalog(&directory);
+        let sets = group_sets();
+        let found = |sets: &[RuleSet]| {
+            let hits = reader
+                .query_with_offline(&Query {
+                    scope: Scope::SmartGroup(sets),
+                    filter: &Filter::default(),
+                    rating: &rating_filter::Filter::default(),
+                    sort: SortBy::Capture,
+                    descending: false,
+                    connected: &[VOLUME.into()],
+                    limit: None,
+                })
+                .unwrap();
+            assert_eq!(hits.missing, u64::from(sets[0] == group_sets()[0]));
+            let mut names: Vec<_> = hits.hits.into_iter().map(|hit| hit.file_name).collect();
+            names.sort();
+            names
+        };
+        let no_iso = [
+            "bare.jpg",
+            "broken.raw",
+            "field.dng",
+            "slope.tif",
+            "unknown.raw",
+            "unreadable.raw",
+            "wave.raw",
+        ];
+        assert_eq!(found(&sets[..1]), ["offline.raw", "ÅSA.RAW"]);
+        assert_eq!(found(&sets[1..2]), ["lake.tif", "ridge.jpg", "åsa.raw"]);
+        assert_eq!(found(&sets[2..3]), no_iso);
+        assert_eq!(
+            found(&sets[3..]),
+            ["broken.raw", "offline.raw", "ridge.jpg", "ÅSA.RAW"]
+        );
+        let mut every: Vec<_> = ["lake.tif", "offline.raw", "ridge.jpg", "ÅSA.RAW", "åsa.raw"]
+            .into_iter()
+            .chain(no_iso)
+            .collect();
+        every.sort();
+        assert_eq!(found(&sets), every);
+    }
+
+    #[test]
+    fn a_group_of_no_sets_finds_no_image() {
+        let directory = TestDir::new("group-empty");
+        let reader = catalog(&directory);
+        assert_eq!(reader.smart_group_count(&[]).unwrap(), 0);
+        let (count, links) = reader.smart_group_count_with_exports(&[]).unwrap();
+        assert_eq!((count, links.len()), (0, 0));
+        for range in [None, Some((0, 200))] {
+            let values = reader.value_counts_in(Field::Camera, Scope::SmartGroup(&[]), range);
+            assert_eq!(values.unwrap(), []);
+        }
+        for (filter, rating) in &tab_filters() {
+            for connected in [&[VOLUME.to_owned()][..], &[]] {
+                for limit in [None, Some(2)] {
+                    let query = Query {
+                        scope: Scope::SmartGroup(&[]),
+                        filter,
+                        rating,
+                        sort: SortBy::Name,
+                        descending: false,
+                        connected,
+                        limit,
+                    };
+                    for hits in [reader.query(&query), reader.query_with_offline(&query)] {
+                        let hits = hits.unwrap();
+                        assert!(hits.hits.is_empty());
+                        assert_eq!((hits.total, hits.not_connected, hits.missing), (0, 0, 0));
+                    }
+                    for list in [
+                        reader.hit_list(&query),
+                        reader.hit_list_with_offline(&query),
+                    ] {
+                        let list = list.unwrap();
+                        assert!(list.hits.is_empty());
+                        assert_eq!((list.total, list.not_connected, list.missing), (0, 0, 0));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_of_one_set_once_or_twice_answers_as_the_set_alone() {
+        let directory = TestDir::new("group-one");
+        let reader = catalog(&directory);
+        let links = |found: (u64, Vec<SmartExport>)| {
+            let links: Vec<_> = found
+                .1
+                .into_iter()
+                .map(|link| (link.original, link.export, link.original_name, link.program))
+                .collect();
+            (found.0, links)
+        };
+        // The only set that finds both ends of a link.
+        let linked = RuleSet::new(
+            Match::Any,
+            vec![
+                red(),
+                row(Field::FileName, Condition::Is("bare.jpg".into())),
+            ],
+        )
+        .unwrap();
+        for set in group_sets().into_iter().chain([linked.clone()]) {
+            let alone = links(reader.smart_count_with_exports(&set).unwrap());
+            assert_eq!(alone.1.len(), usize::from(set == linked));
+            for group in [vec![set.clone()], vec![set.clone(); 2]] {
+                assert_eq!(
+                    reader.smart_group_count(&group).unwrap(),
+                    reader.smart_count(&set).unwrap()
+                );
+                assert_eq!(
+                    links(reader.smart_group_count_with_exports(&group).unwrap()),
+                    alone
+                );
+                for field in [Field::Camera, Field::Keywords] {
+                    for range in [None, Some((100, 101))] {
+                        assert_eq!(
+                            reader
+                                .value_counts_in(field, Scope::SmartGroup(&group), range)
+                                .unwrap(),
+                            reader
+                                .value_counts_in(field, Scope::Smart(&set), range)
+                                .unwrap()
+                        );
+                    }
+                }
+                for (filter, rating) in &tab_filters() {
+                    let query = Query {
+                        scope: Scope::Smart(&set),
+                        filter,
+                        rating,
+                        sort: SortBy::Name,
+                        descending: false,
+                        connected: &[VOLUME.into()],
+                        limit: None,
+                    };
+                    let list = reader.hit_list_with_offline(&Query {
+                        scope: Scope::SmartGroup(&group),
+                        ..query
+                    });
+                    assert_same_hits(
+                        &list.unwrap(),
+                        &reader.query_with_offline(&query).unwrap(),
+                        false,
+                        &format!("{group:?}"),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_groups_links_join_images_that_different_sets_find() {
+        let directory = TestDir::new("group-links");
+        let red = |name: &str| ImageRecord {
+            label: Some("Red".into()),
+            ..image(name)
+        };
+        let five = |name: &str| rated(VOLUME, "photos", name, true);
+        let chained = red("b.tif");
+        let mut changes = Vec::new();
+        for (original, export) in [
+            (five("a.raw"), red("a.jpg")),
+            (five("b.raw"), chained.clone()),
+            (chained, five("b.jpg")),
+            // No set finds this original.
+            (image("c.raw"), red("c.jpg")),
+        ] {
+            changes.extend([
+                Change::Upsert(original.clone()),
+                Change::Upsert(export.clone()),
+                set_links(&original, vec![export_link(0, &export.file_name)]),
+            ]);
+        }
+        let reader = directory.write(changes);
+        let label = Rule::Label(LabelFilter::only(LabelChoice::Label("Red")));
+        let sets = [
+            five_stars(),
+            RuleSet::new(Match::Any, vec![label.clone(), label]).unwrap(),
+        ];
+        let originals = |sets: &[RuleSet]| {
+            let (count, links) = reader.smart_group_count_with_exports(sets).unwrap();
+            assert_eq!(count, reader.smart_group_count(sets).unwrap());
+            let mut names: Vec<_> = links.into_iter().map(|link| link.original_name).collect();
+            names.sort();
+            (count, names)
+        };
+        assert_eq!(originals(&sets[..1]), (3, vec![]));
+        assert_eq!(originals(&sets[1..]), (3, vec![]));
+        assert_eq!(
+            originals(&sets),
+            (6, vec!["a.raw".into(), "b.raw".into(), "b.tif".into()])
+        );
+    }
+
+    #[test]
+    fn a_groups_value_lists_count_the_images_of_all_its_sets_once() {
+        let directory = TestDir::new("group-values");
+        let reader = catalog(&directory);
+        let sets = group_sets();
+        let mut reversed = sets.clone();
+        reversed.reverse();
+        for sets in [&sets, &reversed] {
+            let counts = |field, range| {
+                reader
+                    .value_counts_in(field, Scope::SmartGroup(sets), range)
+                    .unwrap()
+            };
+            assert_eq!(
+                counts(Field::Camera, None),
+                [("Lake".into(), 1), ("Ridge".into(), 1), ("ÅSA".into(), 3)]
+            );
+            assert_eq!(
+                counts(Field::Camera, Some((100, 101))),
+                [("Ridge".into(), 1), ("ÅSA".into(), 2)]
+            );
+            assert_eq!(
+                counts(Field::Keywords, None),
+                [
+                    ("Lake".into(), 1),
+                    ("Night".into(), 1),
+                    ("Ridge".into(), 1),
+                    ("ÅSA".into(), 3)
+                ]
+            );
+        }
+        // A Folder rule in a set after the first.
+        assert_eq!(
+            reader
+                .value_counts_in(Field::Camera, Scope::SmartGroup(&sets[..2]), None)
+                .unwrap(),
+            [("Lake".into(), 1), ("Ridge".into(), 1), ("ÅSA".into(), 3)]
+        );
+    }
+
+    /// The ways to search a group.
+    #[derive(Clone, Copy, Debug)]
+    enum Way {
+        Count,
+        CountWithExports,
+        List,
+        LimitedList,
+        ListWithOffline,
+        Query,
+        LimitedQueryWithOffline,
+        Values,
+    }
+
+    const WAYS: [Way; 8] = [
+        Way::Count,
+        Way::CountWithExports,
+        Way::List,
+        Way::LimitedList,
+        Way::ListWithOffline,
+        Way::Query,
+        Way::LimitedQueryWithOffline,
+        Way::Values,
+    ];
+
+    /// The number of images found.
+    fn found_in(way: Way, reader: &Reader, sets: &[RuleSet]) -> Result<u64, CatalogError> {
+        let limited = matches!(way, Way::LimitedList | Way::LimitedQueryWithOffline);
+        let query = Query {
+            scope: Scope::SmartGroup(sets),
+            filter: &Filter::default(),
+            rating: &rating_filter::Filter::default(),
+            sort: SortBy::Name,
+            descending: false,
+            connected: &[VOLUME.into()],
+            limit: limited.then_some(1000),
+        };
+        let listed = |list: HitList| {
+            assert_eq!(list.hits.len() as u64, list.total);
+            list.total
+        };
+        let hits = |hits: Hits| {
+            assert_eq!(hits.hits.len() as u64, hits.total);
+            hits.total
+        };
+        match way {
+            Way::Count => reader.smart_group_count(sets),
+            Way::CountWithExports => reader
+                .smart_group_count_with_exports(sets)
+                .map(|(count, _)| count),
+            Way::List | Way::LimitedList => reader.hit_list(&query).map(listed),
+            Way::ListWithOffline => reader.hit_list_with_offline(&query).map(listed),
+            Way::Query => reader.query(&query).map(hits),
+            Way::LimitedQueryWithOffline => reader.query_with_offline(&query).map(hits),
+            Way::Values => reader
+                .value_counts_in(Field::Camera, query.scope, None)
+                .map(|values| values.into_iter().map(|(_, count)| count).sum()),
+        }
+    }
+
+    #[test]
+    fn a_group_of_200_sets_of_ten_rules_finds_the_images_of_every_set() {
+        const SETS: u32 = 200;
+        let directory = TestDir::new("group-200");
+        let numbered = |n: u32| ImageRecord {
+            camera: Some(format!("Camera {n}")),
+            iso: Some(f64::from(n)),
+            ..image(&format!("{n:03}.raw"))
+        };
+        let mut changes: Vec<_> = (0..=SETS).map(|n| Change::Upsert(numbered(n))).collect();
+        changes.push(set_links(&numbered(0), vec![export_link(0, "001.raw")]));
+        let reader = directory.write(changes);
+        let sets: Vec<_> = (0..SETS)
+            .map(|n| {
+                let number = f64::from(n);
+                let between = |a, b| row(Field::Iso, Condition::Between(a, b));
+                let (mode, mut rules) = match n % 3 {
+                    0 => (
+                        Match::All,
+                        vec![
+                            between(number, number),
+                            folder(VOLUME, "photos"),
+                            Rule::AnyText(format!("{n:03} raw")),
+                        ],
+                    ),
+                    1 => (
+                        Match::Any,
+                        vec![
+                            folder(OTHER_VOLUME, "photos"),
+                            Rule::AnyText("absent".into()),
+                            between(number, number),
+                        ],
+                    ),
+                    _ => (
+                        Match::None,
+                        vec![
+                            between(-1.0, number - 0.5),
+                            folder(VOLUME, "elsewhere"),
+                            row(Field::Iso, Condition::AtLeast(number + 0.5)),
+                        ],
+                    ),
+                };
+                // The other rules change nothing in their set.
+                while rules.len() < 10 {
+                    let extra = 1000.0 + number + rules.len() as f64;
+                    rules.push(match mode {
+                        Match::All => row(Field::Iso, Condition::AtMost(extra)),
+                        _ => row(Field::Iso, Condition::AtLeast(extra)),
+                    });
+                }
+                RuleSet::new(mode, rules).unwrap()
+            })
+            .collect();
+        for way in WAYS {
+            assert_eq!(
+                found_in(way, &reader, &sets),
+                Ok(u64::from(SETS)),
+                "{way:?}"
+            );
+        }
+        let (_, links) = reader.smart_group_count_with_exports(&sets).unwrap();
+        assert_eq!(links.len(), 1);
+        let hits = reader
+            .query(&Query {
+                scope: Scope::SmartGroup(&sets),
+                filter: &Filter::default(),
+                rating: &rating_filter::Filter::default(),
+                sort: SortBy::Name,
+                descending: false,
+                connected: &[VOLUME.into()],
+                limit: None,
+            })
+            .unwrap();
+        // The last image is the one that no set finds.
+        let expected: Vec<_> = (0..SETS).map(|n| format!("{n:03}.raw")).collect();
+        assert_eq!(hit_names(&hits), expected);
+    }
+
+    /// Finds for each way to search the largest group that SQLite takes, between the two sizes.
+    /// Up to it the images of the first and the last rule are found; one more is an error.
+    fn check_size_limit(
+        test: &str,
+        (taken, refused): (usize, usize),
+        reason: &str,
+        sets: impl Fn(usize) -> Vec<RuleSet>,
+    ) {
+        let directory = TestDir::new(test);
+        let reader = directory.write(
+            ["first.jpg", "last.jpg", "other.jpg"]
+                .into_iter()
+                .map(|name| {
+                    Change::Upsert(ImageRecord {
+                        camera: Some(name.into()),
+                        ..image(name)
+                    })
+                })
+                .collect(),
+        );
+        for way in WAYS {
+            let answer = |size| found_in(way, &reader, &sets(size));
+            let (mut taken, mut refused) = (taken, refused);
+            assert_eq!(answer(taken), Ok(2), "{way:?}");
+            while refused - taken > 1 {
+                let middle = usize::midpoint(taken, refused);
+                match answer(middle) {
+                    Ok(found) => {
+                        assert_eq!(found, 2, "{way:?} with {middle}");
+                        taken = middle;
+                    }
+                    Err(_) => refused = middle,
+                }
+            }
+            let Err(CatalogError::Sqlite(message)) = answer(refused) else {
+                panic!("{way:?} with {refused}");
+            };
+            assert!(message.starts_with(reason), "{way:?}: {message}");
+            assert!(message.len() < 100, "{way:?}: {message}");
+        }
+    }
+
+    fn named(name: String) -> Rule {
+        row(Field::FileName, Condition::Is(name))
+    }
+
+    #[test]
+    fn a_group_of_too_many_sets_is_an_error_and_never_a_part_of_the_images() {
+        check_size_limit(
+            "group-depth",
+            (950, 1050),
+            "Expression tree is too large",
+            |size| {
+                (0..size)
+                    .map(|n| {
+                        let name = match n {
+                            0 => "first.jpg".into(),
+                            _ if n + 1 == size => "last.jpg".into(),
+                            _ => format!("{n}.jpg"),
+                        };
+                        RuleSet::new(Match::All, vec![named(name)]).unwrap()
+                    })
+                    .collect()
+            },
+        );
+    }
+
+    #[test]
+    fn a_group_with_too_many_values_is_an_error_without_the_sql() {
+        check_size_limit(
+            "group-values-limit",
+            (32_700, 32_800),
+            "too many SQL variables",
+            |size| {
+                let mut names: Vec<_> = (0..size).map(|n| format!("{n}.jpg")).collect();
+                names.push("last.jpg".into());
+                let list = Rule::Row(Row::new(Field::Camera, Condition::OneOf(names)).unwrap());
+                vec![
+                    RuleSet::new(Match::All, vec![named("first.jpg".into())]).unwrap(),
+                    RuleSet::new(Match::Any, vec![list]).unwrap(),
+                ]
+            },
+        );
     }
 }

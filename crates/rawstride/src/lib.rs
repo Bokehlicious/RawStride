@@ -141,7 +141,7 @@ pub use catalog_tab::{
     CATALOG_DETAILS_LIMIT, CatalogDetails, CatalogFiles, CatalogKind, CatalogSearch, OfflineKind,
     catalog_files, catalog_files_at_for_test, catalog_files_for_test, catalog_hidden_exports,
     catalog_hit_keys, folder_labels, month_capture_row, offline_image_path,
-    smart_collection_number, sort_by,
+    smart_collection_number, smart_group_number, sort_by,
 };
 pub use catalog_text::{
     CatalogText, catalog_being_updated_text, catalog_command_dropped_text, catalog_conflict_text,

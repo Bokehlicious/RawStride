@@ -992,7 +992,7 @@ mod smart {
     use super::*;
     use rawstride::{
         ExternalProgram, catalog_hidden_exports, dxo_photolab_profile, month_capture_row,
-        smart_collection_number,
+        smart_collection_number, smart_group_number,
     };
     use rawstride_catalog::EditorLink;
     use rawstride_core::{
@@ -1129,7 +1129,8 @@ mod smart {
             (Match::None, vec![rating(1), rating(2)]),
         ] {
             let set = RuleSet::new(mode, rules).unwrap();
-            let (found, hidden) = tab_counts(&reader, &set, &["volume-1".into()], &programs);
+            let (found, hidden) =
+                tab_counts(&reader, Scope::Smart(&set), &["volume-1".into()], &programs);
             assert_eq!((found, hidden), (18, 4), "{mode:?}");
             assert_eq!(
                 smart_collection_number(&reader, &set, &programs, false).unwrap(),
@@ -1149,6 +1150,124 @@ mod smart {
             smart_collection_number(&reader, &empty, &programs, false).unwrap(),
             0
         );
+    }
+
+    /// The first set finds five stars, the second red images and the third those with neither
+    /// stars nor a label.
+    #[test]
+    fn a_groups_number_matches_its_tab_with_exports_in_other_sets() {
+        let path = fresh_folder("smart-group-number").join("catalog.sqlite");
+        let mut random = Generator(42);
+        let words = vocabulary(&mut random);
+        let mut turns = Generator(1);
+        let mut changes = Vec::new();
+        let mut add = |disk, name: &str, stars: Option<i8>, label: Option<&str>| {
+            let mut record = image(&mut random, &mut turns, &words, disk, 0, "photos", 0);
+            record.file_name = name.into();
+            record.stars = stars;
+            record.label = label.map(str::to_owned);
+            let key = HitKey {
+                volume_key: record.volume_key.clone(),
+                folder: "photos".into(),
+                file_name: name.into(),
+            };
+            changes.push(Change::Upsert(record));
+            key
+        };
+        let (five, red) = ((Some(5), None), (None, Some("Red")));
+        let both = (Some(5), Some("Red"));
+        let mut exports = Vec::new();
+        for (disk, original, (stars, label), names, (export_stars, export_label)) in [
+            (0, "a.arw", five, vec!["a.jpg"], red),
+            // An export of an export: only the first is hidden.
+            (0, "b.arw", five, vec!["b.tif"], red),
+            (0, "b.tif", red, vec!["b.jpg"], five),
+            // No set finds the original.
+            (0, "c.arw", (Some(1), None), vec!["c.jpg"], red),
+            (0, "d.arw", both, vec!["d.jpg"], both),
+            (1, "a.arw", five, vec!["a.jpg"], red),
+            (
+                0,
+                "x.arw",
+                red,
+                vec!["1.jpg", "2.jpg", "3.jpg", "4.jpg"],
+                five,
+            ),
+        ] {
+            let original = add(disk, original, stars, label);
+            for name in names {
+                let export = add(disk, name, export_stars, export_label);
+                exports.push((original.clone(), export));
+            }
+        }
+        add(0, "plain.jpg", None, None);
+        let mut links: Vec<(HitKey, Vec<HitKey>)> = Vec::new();
+        for (original, export) in exports {
+            changes.push(preserved(&export, &original.file_name));
+            match links.last_mut() {
+                Some((last, exports)) if *last == original => exports.push(export),
+                _ => links.push((original, vec![export])),
+            }
+        }
+        for (original, exports) in links {
+            let Change::SetLinks { links: first, .. } = link(&original, "", "Editor") else {
+                unreachable!()
+            };
+            let links = (0..).zip(exports).map(|(position, export)| EditorLink {
+                position,
+                export_file: Some(export.file_name),
+                ..first[0].clone()
+            });
+            changes.push(Change::SetLinks {
+                links: links.collect(),
+                volume_key: original.volume_key,
+                folder: original.folder,
+                file_name: original.file_name,
+            });
+        }
+        let writer = Writer::start(&path).unwrap();
+        writer.write(changes).unwrap().recv().unwrap().unwrap();
+        writer.close().unwrap();
+
+        let reader = Reader::open(&path).unwrap();
+        let programs = [editor()];
+        let stars = |n, condition| Rule::Rating(StarFilter::Stars(n), condition);
+        let label = |name| Rule::Label(LabelFilter::only(LabelChoice::Label(name)));
+        let set = |mode, rules| RuleSet::new(mode, rules).unwrap();
+        let sets = [
+            set(Match::All, vec![stars(5, StarCondition::Exactly)]),
+            set(Match::Any, vec![label("Red"), label("Blue")]),
+            set(
+                Match::None,
+                vec![stars(1, StarCondition::AtLeast), label("Red")],
+            ),
+        ];
+        let many: Vec<_> = sets.iter().cycle().take(200).cloned().collect();
+        for (group, expected) in [
+            (&sets[..1], (10, 1)),
+            (&sets[1..2], (7, 1)),
+            (&sets[2..], (1, 0)),
+            (&sets[..2], (15, 8)),
+            (&sets[..], (16, 8)),
+            (&many[..], (16, 8)),
+            (&[], (0, 0)),
+        ] {
+            let scope = Scope::SmartGroup(group);
+            let (found, hidden) = tab_counts(&reader, scope, &["volume-1".into()], &programs);
+            assert_eq!((found, hidden), expected, "{} sets", group.len());
+            let number = |programs: &[ExternalProgram], show_exports| {
+                smart_group_number(&reader, group, programs, show_exports).unwrap()
+            };
+            assert_eq!(number(&programs, false), found - hidden);
+            assert_eq!(number(&programs, true), found);
+            assert_eq!(number(&[], false), found);
+            if let [rules] = group {
+                assert_eq!(
+                    smart_collection_number(&reader, rules, &programs, false).unwrap(),
+                    found - hidden
+                );
+            }
+        }
     }
 
     fn add_exports(path: &Path) {
@@ -1184,13 +1303,13 @@ mod smart {
 
     fn tab_counts(
         reader: &Reader,
-        rules: &RuleSet,
+        scope: Scope<'_>,
         connected: &[String],
         programs: &[ExternalProgram],
     ) -> (u64, u64) {
         let list = reader
             .hit_list_with_offline(&Query {
-                scope: Scope::Smart(rules),
+                scope,
                 filter: &MetaFilter::default(),
                 rating: &Filter::default(),
                 sort: SortBy::Capture,
@@ -1343,7 +1462,7 @@ mod smart {
         let mut slowest = (0, 0.0);
         println!("Two connected disks, median/longest of five in seconds");
         for (index, (name, rules)) in sets.iter().enumerate() {
-            let (found, hidden) = tab_counts(&reader, rules, &connected, &programs);
+            let (found, hidden) = tab_counts(&reader, Scope::Smart(rules), &connected, &programs);
             if index == 0 {
                 let (_, links) = reader.smart_count_with_exports(rules).unwrap();
                 assert_eq!(found, HALF_MILLION as u64);
@@ -1387,6 +1506,71 @@ mod smart {
         });
         report("All 20", plain, number, 5.0);
         let (name, rules) = &sets[slowest.0];
+        let single_list = five_times(|| {
+            let (found, hidden) = tab_counts(&reader, Scope::Smart(rules), &connected, &programs);
+            assert_eq!((found, found - hidden), expected[slowest.0], "{name}");
+        });
+        println!(
+            "Slowest single, {name}: number {:.4} s; list {:.4}/{:.4} s",
+            slowest.1, single_list.0, single_list.1
+        );
+
+        // The first set finds every image, so the groups without it start at the second. The
+        // last three are in each other. A smaller group can take longer: an image that no set
+        // finds is tried against all of them.
+        let group: Vec<_> = sets.iter().map(|(_, rules)| rules.clone()).collect();
+        let groups = [&group[..], &group[1..], &group[1..=12], &group[1..=5]].map(|group| {
+            let name = format!("Group of {}", group.len());
+            let scope = Scope::SmartGroup(group);
+            let (found, hidden) = tab_counts(&reader, scope, &connected, &programs);
+            let shown = found - hidden;
+            let plain = five_times(|| assert_eq!(reader.smart_group_count(group).unwrap(), found));
+            let number = five_times(|| {
+                assert_eq!(
+                    smart_group_number(&reader, group, &programs, false).unwrap(),
+                    shown,
+                    "{name}"
+                )
+            });
+            let list = five_times(|| {
+                assert_eq!(
+                    tab_counts(&reader, scope, &connected, &programs),
+                    (found, hidden),
+                    "{name}"
+                )
+            });
+            println!(
+                "{name} ({found} found, {hidden} hidden, {shown} shown): \
+                 count {:.4}/{:.4} s, number {:.4}/{:.4} s, list {:.4}/{:.4} s; \
+                 number {:.2} times the slowest single one",
+                plain.0,
+                plain.1,
+                number.0,
+                number.1,
+                list.0,
+                list.1,
+                number.0 / slowest.1
+            );
+            (name, group, shown, number.0)
+        });
+        let [_, nested @ ..] = &groups;
+        let number = five_times(|| {
+            for (name, group, shown, _) in nested {
+                assert_eq!(
+                    smart_group_number(&reader, group, &programs, false).unwrap(),
+                    *shown,
+                    "{name}"
+                );
+            }
+        });
+        println!(
+            "Three groups in each other, of 19, 12 and 5: numbers {:.4}/{:.4} s",
+            number.0, number.1
+        );
+        let (group_name, group, group_shown, _) = groups
+            .iter()
+            .max_by(|left, right| left.3.total_cmp(&right.3))
+            .unwrap();
         for kind in [
             CatalogKind::AllPhotos,
             CatalogKind::Month {
@@ -1404,6 +1588,18 @@ mod smart {
             println!(
                 "{kind:?} alone {:.4}/{:.4} s, including {name} first {:.4}/{:.4} s",
                 alone.0, alone.1, queued.0, queued.1
+            );
+            let behind_group = tab_wait(&path, kind.clone(), || {
+                assert_eq!(
+                    smart_group_number(&reader, group, &programs, false).unwrap(),
+                    *group_shown
+                );
+            });
+            println!(
+                "{kind:?} including {group_name} first {:.4}/{:.4} s, {:.4} s more than alone",
+                behind_group.0,
+                behind_group.1,
+                behind_group.0 - alone.0
             );
         }
     }

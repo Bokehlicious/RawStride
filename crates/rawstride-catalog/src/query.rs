@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    slice::from_ref,
+};
 
 use rawstride_core::{
     filter::{Condition, Field, Filter, ImageValues, Row, Value},
@@ -28,6 +31,9 @@ pub enum Scope<'a> {
     Search,
     /// The collection before applying the tab's own filters.
     Smart(&'a RuleSet),
+    /// The images that at least one of the sets finds, each once, before applying the tab's
+    /// own filters. No set finds no image.
+    SmartGroup(&'a [RuleSet]),
     /// The folder and its descendants on this volume, using exact path spelling.
     /// An empty folder covers the whole volume.
     Folder {
@@ -373,9 +379,20 @@ pub struct SmartExport {
     pub preserved: Option<String>,
 }
 
-fn smart_sql(rules: &RuleSet, projection: &str) -> (String, Vec<SqlValue>) {
+/// Leaves out the SQL that rusqlite adds to a refused statement's message, which for many
+/// rules is too long to show.
+fn search_error(error: rusqlite::Error) -> CatalogError {
+    from_sqlite(match error {
+        rusqlite::Error::SqlInputError { error, msg, .. } => {
+            rusqlite::Error::SqliteFailure(error, Some(msg))
+        }
+        error => error,
+    })
+}
+
+fn smart_sql(sets: &[RuleSet], projection: &str) -> (String, Vec<SqlValue>) {
     let mut conditions = Conditions::default();
-    conditions.push_rules(rules);
+    conditions.push_sets(sets);
     let predicate = conditions.clauses.join(" AND ");
     (
         format!(
@@ -456,10 +473,15 @@ fn smart_exports(connection: &Connection, ids: &[i64]) -> rusqlite::Result<Vec<S
 impl Reader {
     /// Counts all matching non-Missing images, including disconnected volumes.
     pub fn smart_count(&self, rules: &RuleSet) -> Result<u64, CatalogError> {
-        let (sql, params) = smart_sql(rules, "COUNT(*)");
+        self.smart_group_count(from_ref(rules))
+    }
+
+    /// Counts as `smart_count` the images that at least one of the sets finds, each once.
+    pub fn smart_group_count(&self, sets: &[RuleSet]) -> Result<u64, CatalogError> {
+        let (sql, params) = smart_sql(sets, "COUNT(*)");
         self.connection
             .query_row(&sql, params_from_iter(params), |row| read_count(row, 0))
-            .map_err(from_sqlite)
+            .map_err(search_error)
     }
 
     /// Counts the matches and finds links between them in the same read snapshot.
@@ -467,14 +489,23 @@ impl Reader {
         &self,
         rules: &RuleSet,
     ) -> Result<(u64, Vec<SmartExport>), CatalogError> {
+        self.smart_group_count_with_exports(from_ref(rules))
+    }
+
+    /// Counts as `smart_count_with_exports` the images that at least one of the sets finds.
+    /// The two ends of a link can be found by different sets.
+    pub fn smart_group_count_with_exports(
+        &self,
+        sets: &[RuleSet],
+    ) -> Result<(u64, Vec<SmartExport>), CatalogError> {
         let transaction = self
             .connection
             .unchecked_transaction()
             .map_err(from_sqlite)?;
-        let (sql, params) = smart_sql(rules, "i.id");
+        let (sql, params) = smart_sql(sets, "i.id");
         let mut ids = transaction
             .prepare(&sql)
-            .map_err(from_sqlite)?
+            .map_err(search_error)?
             .query_map(params_from_iter(params), |row| row.get::<_, i64>(0))
             .map_err(from_sqlite)?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -504,7 +535,7 @@ impl Reader {
             .connection
             .unchecked_transaction()
             .map_err(from_sqlite)?;
-        let hits = read_hits(&transaction, query, offline).map_err(from_sqlite)?;
+        let hits = read_hits(&transaction, query, offline).map_err(search_error)?;
         transaction.commit().map_err(from_sqlite)?;
         Ok(hits)
     }
@@ -530,7 +561,7 @@ impl Reader {
             .unchecked_transaction()
             .map_err(from_sqlite)?;
         let list = read_hit_list(&transaction, query, offline).map_err(|error| match error {
-            ListError::Sqlite(error) => from_sqlite(error),
+            ListError::Sqlite(error) => search_error(error),
             ListError::TooLarge => CatalogError::InvalidRecord("hit list index".into()),
         })?;
         transaction.commit().map_err(from_sqlite)?;
@@ -571,7 +602,7 @@ impl Reader {
         else {
             return Ok(Vec::new());
         };
-        read_value_counts(&self.connection, name, scope, captured).map_err(from_sqlite)
+        read_value_counts(&self.connection, name, scope, captured).map_err(search_error)
     }
 }
 
@@ -632,7 +663,10 @@ fn read_value_counts(
                 .params
                 .extend([SqlValue::Integer(first), SqlValue::Integer(last)]);
         }
-        let joins = if matches!(scope, Scope::Folder { .. } | Scope::Smart(_)) {
+        let joins = if matches!(
+            scope,
+            Scope::Folder { .. } | Scope::Smart(_) | Scope::SmartGroup(_)
+        ) {
             FOLDER_JOINS
         } else {
             ""
@@ -1331,7 +1365,8 @@ impl Conditions {
     fn push_scope(&mut self, scope: Scope<'_>) {
         let clause = match scope {
             Scope::Search => return,
-            Scope::Smart(rules) => return self.push_rules(rules),
+            Scope::Smart(rules) => return self.push_sets(from_ref(rules)),
+            Scope::SmartGroup(sets) => return self.push_sets(sets),
             Scope::Folder { volume_key, folder } => {
                 self.params.extend(
                     [volume_key, folder, folder, folder, folder]
@@ -1350,7 +1385,18 @@ impl Conditions {
         self.clauses.push(clause.into());
     }
 
-    fn push_rules(&mut self, rules: &RuleSet) {
+    /// One clause that holds for an image that at least one of the sets finds.
+    fn push_sets(&mut self, sets: &[RuleSet]) {
+        let predicates: Vec<_> = sets.iter().map(|rules| self.set_predicate(rules)).collect();
+        self.clauses.push(if predicates.is_empty() {
+            "0".into()
+        } else {
+            format!("({})", predicates.join(" OR "))
+        });
+    }
+
+    /// The set's own predicate. Its parameters are added, so it must be used in this order.
+    fn set_predicate(&mut self, rules: &RuleSet) -> String {
         let mut predicates = Vec::new();
         for rule in rules.rules() {
             let mut part = Conditions::default();
@@ -1376,13 +1422,12 @@ impl Conditions {
             predicates.push(format!("({})", part.clauses.join(" AND ")));
             self.params.extend(part.params);
         }
-        let predicate = match rules.mode() {
+        match rules.mode() {
             Match::All => format!("({})", predicates.join(" AND ")),
             Match::Any => format!("({})", predicates.join(" OR ")),
             // A NULL comparison is also a non-match.
             Match::None => format!("(({}) IS NOT TRUE)", predicates.join(" OR ")),
-        };
-        self.clauses.push(predicate);
+        }
     }
 
     fn push_filter(&mut self, filter: &Filter, join_search: bool) -> bool {

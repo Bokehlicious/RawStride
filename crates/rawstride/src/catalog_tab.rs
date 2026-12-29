@@ -563,11 +563,22 @@ pub fn smart_collection_number(
     programs: &[ExternalProgram],
     show_exports: bool,
 ) -> Result<u64, CatalogError> {
+    smart_group_number(reader, std::slice::from_ref(rules), programs, show_exports)
+}
+
+/// Number shown by a newly opened tab with the images of several smart collections, each image
+/// once (K-Q189). An export is hidden when any of the collections finds its original.
+pub fn smart_group_number(
+    reader: &rawstride_catalog::Reader,
+    sets: &[RuleSet],
+    programs: &[ExternalProgram],
+    show_exports: bool,
+) -> Result<u64, CatalogError> {
     let mut candidates = ExportCandidates::new(programs);
     if show_exports || candidates.active.is_empty() {
-        return reader.smart_count(rules);
+        return reader.smart_group_count(sets);
     }
-    let (count, links) = reader.smart_count_with_exports(rules)?;
+    let (count, links) = reader.smart_group_count_with_exports(sets)?;
     for link in links {
         candidates.consider(
             &link.original,
