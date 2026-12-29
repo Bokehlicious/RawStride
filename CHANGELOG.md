@@ -100,6 +100,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   the window for seconds.
 - A filter with File Name as its only row now shows every image whose name matches. Images that the
   program had not read anything from yet were left out.
+- The metadata window and the info panel no longer wait until a whole folder has been read, which could
+  take long in a large folder of JPEG, TIFF or DNG files.
 
 #### Saving
 
