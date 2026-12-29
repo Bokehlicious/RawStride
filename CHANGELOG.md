@@ -80,6 +80,11 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ### Changed
 
+#### Interface
+
+- The metadata of Canon CR3 files is read faster, most on a hard disk: only a few megabytes of each file are
+  read instead of most of it. It shows in the metadata window, the info panel, the filter and the catalog.
+
 #### Map and location
 
 - A right-click on a pin or a circle on the map no longer changes the marking when other images are
