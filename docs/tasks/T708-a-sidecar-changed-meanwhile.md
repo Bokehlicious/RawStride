@@ -29,8 +29,31 @@
 - **Rules:** `AGENTS.md` §3, §4 (nothing from ExifTool's source, which is not to be opened), §5, §7. No new dependency. The branch is `h2/sidecar-changed-meanwhile`.
 - **Done when:** `.\tools\check.ps1` is all OK, and `git status` shows only the files above and this task's file.
 
+## The cold read's findings (2026-12-29)
+
+Read again in the code by the reviewer: 1, 2 and the plain lists of 3; the rest is the cold read's. The task's text is changed when the owner has answered.
+
+1. **A rating key writes both halves.** `apply` and `set_many` (`ratings.rs`) copy the whole shown rating, and `write_rating_safely` writes stars and label. A label another program has set since the folder was
+   read is cleared by a star key, and a star by a label key. So it is while the folder's read has not come: the key starts from an empty rating. Starting over repeats the loss.
+   Proposed: a task of its own before this one; the key sends only what it changes, merged in the queue, and the write answers with the whole rating. X's undo still gives both.
+2. **The next start deletes a backup** when the original exists (`journal.rs`, `resolve`), also another program's version: when the program ended between the replace and the comparison, and when the original
+   could not be put back and another program made a new sidecar. Proposed: for a sidecar with both files present the backup is kept, the entry ended, and the file named in the message at the start.
+   Needs `journal.rs` and `shell_text.rs`. A backup that only could not be deleted is then also kept.
+3. **The metadata window** sends a changed list of the window's own image whole (`editor.rs`, `field_edit` and the structure lists), so a keyword another program has added since is dropped. The other marked images get
+   added and removed entries only. Not in this task.
+4. A backup that cannot be read counts as different: kept, the entry ended.
+5. A sidecar that has disappeared: making a new one with our change alone can stand in the way of a program that saves by deleting and renaming. Proposed: nothing is saved and the user is told.
+6. After any failure that left the sidecar as it was, the bytes are compared too; a difference counts as point 3's. Otherwise a change during ExifTool's copy is an ordinary failure.
+7. The values are read again also after `Replaced`, `Lost` and the new refusal. The capture time's reread (`send_capture_rereads`) already gets stars, label and rotation; an answer that failed changes nothing. Catalog tabs need the reread value too.
+8. The message about a kept file must be shown also when the program is closing.
+9. A new `WriteReport` variant, used only when a write started over or kept a backup, leaves the golden answers as they are; `write_safely` keeps its signature. `RatingWritten` and `OrientationWritten` need a report, which means mechanical changes in tests.
+   `backend.rs`, `test_support.rs` and the fakes in `import_worker.rs` and `catalog_index.rs` change if the trait does.
+10. Tests: `ImageCheck::release` runs once in each attempt, after the values are read, so it can make the other program's change; between the comparison and the replace a hook in the tests only is needed.
+11. **Size:** too large for one task. Proposed: the rating key; the metadata crate with the texts; the shell's reading again.
+
 ## Log
 
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-29 | Blocked | Written by the reviewer from the chain's list and the code. Waits for its cold read and the owner's answers on the texts, and on a rating key that also writes the label it was shown (`ratings.rs`, `apply`): a label another program has set since the folder was read is overwritten, and starting over does not help |
+| 2026-12-29 | Blocked | Cold read: the findings above. Waits for the owner's answers on the split, on 2 and 5, and on the texts |
