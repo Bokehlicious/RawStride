@@ -708,3 +708,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T709](T709-a-rating-key-writes-its-own-half.md) | A rating key writes only the half it changes, so another program's label or stars stay |
 | [T710](T710-values-read-again-after-a-collision.md) | The image's values are read again after a write that met another program's change of the sidecar |
 | [T711](T711-the-window-keeps-another-programs-list-entries.md) | The metadata window keeps list entries that another program has added |
+| [T712](T712-the-metadata-window-does-not-wait-for-the-folder.md) | The metadata window does not wait for the whole folder's read |
