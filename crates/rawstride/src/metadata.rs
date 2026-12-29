@@ -2043,6 +2043,15 @@ impl MetadataCache {
         self.window.image.is_some() && (self.window.needs_read || self.window.in_flight.is_some())
     }
 
+    /// The window's own image while `window_waiting`, also while the read in flight is an earlier
+    /// image's: the catalog's index gives way on its disk (ADR 0030 K-Q43, T714).
+    pub(crate) fn window_waiting_image(&self) -> Option<&Path> {
+        self.window
+            .image
+            .as_deref()
+            .filter(|_| self.window_waiting())
+    }
+
     /// The newest result for the window's image, once: the window keeps it.
     pub fn take_window_read(&mut self) -> Option<Result<MetadataRead, String>> {
         self.window.result.take()
@@ -3830,6 +3839,8 @@ pub(crate) mod tests {
         pub(crate) write_kept: Option<PathBuf>,
         /// The images of every `read_metadata` call, with the id each was given.
         metadata_reads: Vec<(RequestId, PathBuf)>,
+        /// Why the next `read_metadata` calls are refused, in order (T714).
+        pub(crate) metadata_refusals: VecDeque<SubmitError>,
         focus_reads: Vec<PathBuf>,
         focus_responses: VecDeque<Result<RequestId, SubmitError>>,
         crop_reads: Vec<PathBuf>,
@@ -4578,6 +4589,7 @@ pub(crate) mod tests {
                 position_reads: Vec::new(),
                 times_reads: Vec::new(),
                 times_refusals: VecDeque::new(),
+                metadata_refusals: VecDeque::new(),
                 next_metadata_id: 500,
                 edits_writes: Vec::new(),
                 next_edits_id: 900,
@@ -4709,6 +4721,9 @@ pub(crate) mod tests {
 
         fn read_metadata(&mut self, image: PathBuf) -> Result<RequestId, SubmitError> {
             self.operations.push("read_metadata");
+            if let Some(refusal) = self.metadata_refusals.pop_front() {
+                return Err(refusal);
+            }
             let id = self.next_metadata_id;
             self.next_metadata_id += 1;
             self.metadata_reads.push((id, image));
@@ -6146,7 +6161,7 @@ pub(crate) mod tests {
     // --- the metadata window's read (ADR 0007 I10n, D16, T107) ---
 
     /// An empty read of a JPEG without IIM, as the worker could answer it.
-    fn empty_read() -> MetadataRead {
+    pub(crate) fn empty_read() -> MetadataRead {
         use rawstride_metadata::iim::CodedCharset;
         use rawstride_metadata::reconcile::{FileKind, IimDigest, Reconciled};
         use rawstride_metadata::value::Metadata;
@@ -6288,6 +6303,46 @@ pub(crate) mod tests {
 
         assert_eq!(cache.take_window_read(), None);
         assert_eq!(worker.metadata_reads.len(), 1, "nothing is read again");
+    }
+
+    #[test]
+    fn the_windows_own_image_waits_until_its_answer_and_never_as_a_write() {
+        let mut worker = FakeSubmit::new([]);
+        worker.metadata_refusals.push_back(SubmitError::QueueFull);
+        let mut cache = MetadataCache::default();
+        let first = image_path("rawstride-window-waits-first.ARW");
+        let second = image_path("rawstride-window-waits-second.ARW");
+        assert_eq!(cache.window_waiting_image(), None, "no window");
+
+        // The queue is full: it waits before its read is sent, and after.
+        assert!(cache.open_window(&first, &mut worker));
+        assert!(worker.metadata_reads.is_empty());
+        assert_eq!(cache.window_waiting_image(), Some(first.as_path()));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(worker.metadata_reads, [(500, first.clone())]);
+        assert_eq!(cache.window_waiting_image(), Some(first.as_path()));
+        assert!(for_each_pending(&cache).is_empty(), "a read is no write");
+
+        // Moved while the first image's read is in flight: the window's own image waits.
+        assert!(cache.move_window(&second, &mut worker));
+        assert_eq!(worker.metadata_reads.len(), 1);
+        assert_eq!(cache.window_waiting_image(), Some(second.as_path()));
+        worker
+            .events
+            .push_back(metadata_read(500, &first, Ok(empty_read())));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(cache.window_waiting_image(), Some(second.as_path()));
+        worker
+            .events
+            .push_back(metadata_read(501, &second, Err("filen saknas".to_owned())));
+        assert!(cache.poll(&mut worker).is_empty());
+        assert_eq!(cache.window_waiting_image(), None, "a failed read answers");
+
+        // Closed with the read in flight: nothing waits.
+        assert!(cache.move_window(&first, &mut worker));
+        assert_eq!(cache.window_waiting_image(), Some(first.as_path()));
+        cache.close_window();
+        assert_eq!(cache.window_waiting_image(), None);
     }
 
     #[test]

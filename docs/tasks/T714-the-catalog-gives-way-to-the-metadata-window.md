@@ -1,4 +1,4 @@
-# T714. The catalog gives way on the disk while the metadata window waits — Open
+# T714. The catalog gives way on the disk while the metadata window waits — Ready for review
 
 - **Why:** the owner, 2026-12-29. The catalog's reading gives way on the window's disk (ADR 0030 K-Q43): for 5 seconds after a key, a click or the wheel, and while a preview or a visible thumbnail is waited for. It does not while the metadata window waits for its values. So in a folder tab it begins to read again 5 seconds after M, up to 20 images at a time, and competes with the window. In a catalog tab it does not give way for M at all, since that rule takes its disk from the tab's folder.
   Found while a user's slow M was looked into; that user did not use the catalog, so this does not explain their case.
@@ -24,3 +24,4 @@
 |---|---|---|
 | 2026-12-29 | Blocked | Written by the reviewer from the code. Waits for its cold read |
 | 2026-12-29 | Open | Cold read: it can be built. Corrected in the text: the call at the frame's end did nothing for a read without a write, catalog tabs, what the info panel's reads do, whose disk counts, minimised, the tests' models. Nothing needs the owner. `known-limits.md` is changed by the reviewer when the task is done |
+| 2026-12-29 | Ready for review | Points 1–3 built: `MetadataCache::window_waiting_image`, noted in `DiskUse::note_writes`; the call at the frame's end is now `give_way_to_writes_and_window_read`. Ten tests added, none changed but for that name in two helpers. Run on Linux: `cargo fmt`, clippy and the documentation for the Windows target, and the crate's tests (only the failures known there). The nine tests with drive letters ran in a copy that understands them, and each of 15 faults put in failed a test. `.\tools\check.ps1` is not run: it needs Windows |

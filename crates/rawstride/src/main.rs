@@ -3008,13 +3008,20 @@ struct DiskUse {
 }
 
 impl DiskUse {
+    /// Notes the disks of the images being written and, while the metadata window waits for its
+    /// values, the disk of the window's image (T714). Whether any of them waits, also one
+    /// without a drive letter.
     fn note_writes(&mut self, metadata: &MetadataCache, now: Instant) -> bool {
-        let mut pending = false;
-        metadata.for_each_pending_write(|path| {
-            pending = true;
+        let mut waiting = false;
+        let mut note = |path: &Path| {
+            waiting = true;
             self.note(window_disk(Some(path), None, true), now);
-        });
-        pending
+        };
+        metadata.for_each_pending_write(&mut note);
+        if let Some(image) = metadata.window_waiting_image() {
+            note(image);
+        }
+        waiting
     }
 
     fn note(&mut self, letter: Option<char>, now: Instant) {
@@ -24307,8 +24314,9 @@ impl Loupe {
         self.exif_arrived |= self.tabs.note_capture_written(cwd, path, &time) && new;
     }
 
-    // Cover writes started by this frame, including commands after drawing.
-    fn give_way_to_new_writes(&mut self, ctx: &egui::Context) {
+    // Cover the writes started by this frame and the read of a metadata window that it opened or
+    // moved, including commands after drawing.
+    fn give_way_to_writes_and_window_read(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         if self.disk_use.note_writes(&self.metadata, now) {
             self.catalog_index.give_way(self.disk_use.until(now));
@@ -30609,7 +30617,7 @@ impl eframe::App for Loupe {
         // A template batch's end, also while the metadata window is open, and its progress moved
         // without a mouse move (T303).
         self.finish_template_batch();
-        self.give_way_to_new_writes(&ctx);
+        self.give_way_to_writes_and_window_read(&ctx);
         if self.metadata.template_batch_progress().is_some() {
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
@@ -59733,6 +59741,319 @@ mod tests {
                     );
                 }
 
+                /// The index gives way on the disk of the metadata window's image while the window
+                /// waits for its values (ADR 0030 K-Q43, T714). The paths and their drives are made
+                /// up, so nothing is read from them.
+                mod metadata_window_read {
+                    use super::*;
+                    use crate::metadata::tests::{FakeSubmit, empty_read};
+                    use crate::{DiskUse, GIVE_WAY_QUIET, MetadataCache, WINDOW_POLL_INTERVAL};
+                    use rawstride_metadata::read::MetadataRead;
+                    use rawstride_metadata::{RequestId, SubmitError, WorkerEvent, WriteError};
+                    use std::collections::HashMap;
+
+                    const ON_Q: &str = r"Q:\Trip\one.arw";
+                    const ON_R: &str = r"R:\Trip\two.arw";
+                    const FRAME: Duration = Duration::from_millis(100);
+
+                    fn answer(
+                        id: RequestId,
+                        path: &str,
+                        result: Result<MetadataRead, String>,
+                    ) -> WorkerEvent {
+                        WorkerEvent::MetadataRead {
+                            id,
+                            path: path.into(),
+                            result,
+                        }
+                    }
+
+                    /// A cache whose window has opened on `path`, its read sent as number 500.
+                    fn opened(path: &str) -> (MetadataCache, FakeSubmit) {
+                        let mut worker = FakeSubmit::new([]);
+                        let mut cache = MetadataCache::default();
+                        assert!(cache.open_window(Path::new(path), &mut worker));
+                        (cache, worker)
+                    }
+
+                    #[test]
+                    fn the_windows_disk_gives_way_until_five_seconds_after_the_wait() {
+                        type End = fn(&mut MetadataCache, &mut FakeSubmit);
+                        let ends: [(&str, End); 3] = [
+                            ("the values", |cache, worker| {
+                                worker.events.push_back(answer(500, ON_Q, Ok(empty_read())));
+                                cache.poll(worker);
+                            }),
+                            ("a failed read", |cache, worker| {
+                                worker.events.push_back(answer(500, ON_Q, Err("no".into())));
+                                cache.poll(worker);
+                            }),
+                            ("a closed window", |cache, _| cache.close_window()),
+                        ];
+                        for (what, end) in ends {
+                            let (mut cache, mut worker) = opened(ON_Q);
+                            let mut disks = DiskUse::default();
+                            let start = Instant::now();
+                            // The key's note of the tab's folder, on another disk.
+                            disks.note(Some('G'), start);
+                            assert!(disks.note_writes(&cache, start), "{what}");
+                            let later = start + 3 * GIVE_WAY_QUIET;
+                            assert!(disks.note_writes(&cache, later), "{what}");
+                            let quiet = later + GIVE_WAY_QUIET;
+                            assert_eq!(disks.until(later), HashMap::from([('Q', quiet)]), "{what}");
+
+                            end(&mut cache, &mut worker);
+                            assert!(!disks.note_writes(&cache, later + FRAME), "{what}");
+                            assert_eq!(
+                                disks.until(quiet - Duration::from_millis(1)),
+                                HashMap::from([('Q', quiet)]),
+                                "{what}"
+                            );
+                            assert!(disks.until(quiet).is_empty(), "{what}");
+                        }
+                    }
+
+                    #[test]
+                    fn the_windows_own_image_counts_while_an_earlier_read_is_in_flight() {
+                        let (mut cache, mut worker) = opened(ON_Q);
+                        let mut disks = DiskUse::default();
+                        let start = Instant::now();
+                        assert!(disks.note_writes(&cache, start));
+
+                        assert!(cache.move_window(Path::new(ON_R), &mut worker));
+                        let moved = start + FRAME;
+                        assert!(disks.note_writes(&cache, moved));
+                        let both = HashMap::from([
+                            ('Q', start + GIVE_WAY_QUIET),
+                            ('R', moved + GIVE_WAY_QUIET),
+                        ]);
+                        assert_eq!(disks.until(moved), both, "the first disk is not renewed");
+
+                        // The first answer is dropped and the window's own read is sent.
+                        worker.events.push_back(answer(500, ON_Q, Ok(empty_read())));
+                        cache.poll(&mut worker);
+                        let later = moved + GIVE_WAY_QUIET;
+                        assert!(disks.note_writes(&cache, later));
+                        let own = HashMap::from([('R', later + GIVE_WAY_QUIET)]);
+                        assert_eq!(disks.until(later), own);
+
+                        // Closed with its read in flight: it counts for nothing.
+                        cache.close_window();
+                        assert!(!disks.note_writes(&cache, later + FRAME));
+                        assert_eq!(disks.until(later + FRAME), own);
+                    }
+
+                    #[test]
+                    fn a_read_that_a_full_queue_refuses_counts_and_a_stopped_worker_does_not() {
+                        for (refusal, waits) in [
+                            (SubmitError::QueueFull, true),
+                            (SubmitError::Stopped, false),
+                        ] {
+                            let mut worker = FakeSubmit::new([]);
+                            worker.metadata_refusals.push_back(refusal);
+                            let mut cache = MetadataCache::default();
+                            assert!(cache.open_window(Path::new(ON_Q), &mut worker));
+                            let mut disks = DiskUse::default();
+                            let now = Instant::now();
+                            assert_eq!(disks.note_writes(&cache, now), waits);
+                            assert_eq!(disks.until(now).contains_key(&'Q'), waits);
+                        }
+                    }
+
+                    #[test]
+                    fn an_image_on_a_network_path_holds_no_disk() {
+                        let (cache, _worker) = opened(r"\\server\share\one.arw");
+                        let mut disks = DiskUse::default();
+                        let now = Instant::now();
+                        assert!(disks.note_writes(&cache, now), "the read waits");
+                        assert!(disks.until(now).is_empty());
+                    }
+
+                    #[test]
+                    fn a_write_and_the_windows_read_hold_both_disks() {
+                        let (mut cache, mut worker) = opened(ON_Q);
+                        assert!(cache.start_batch(Path::new(ON_R), vec![], vec![], &mut worker));
+                        let mut disks = DiskUse::default();
+                        let now = Instant::now();
+                        assert!(disks.note_writes(&cache, now));
+                        let quiet = now + GIVE_WAY_QUIET;
+                        assert_eq!(
+                            disks.until(now),
+                            HashMap::from([('Q', quiet), ('R', quiet)])
+                        );
+
+                        // The write has answered; the window's read still waits.
+                        worker.events.push_back(WorkerEvent::EditsWritten {
+                            id: 900,
+                            path: ON_R.into(),
+                            met_other: false,
+                            result: Err(WriteError::ReadOnly),
+                        });
+                        cache.poll(&mut worker);
+                        let later = now + GIVE_WAY_QUIET;
+                        assert!(disks.note_writes(&cache, later));
+                        assert_eq!(
+                            disks.until(later),
+                            HashMap::from([('Q', later + GIVE_WAY_QUIET)])
+                        );
+                    }
+
+                    #[test]
+                    fn the_windows_read_after_a_rating_counts() {
+                        let (mut cache, mut worker) = opened(ON_Q);
+                        worker.events.push_back(answer(500, ON_Q, Ok(empty_read())));
+                        cache.poll(&mut worker);
+                        let mut disks = DiskUse::default();
+                        let now = Instant::now();
+                        assert!(!disks.note_writes(&cache, now));
+
+                        worker.write_result = Some(Ok(()));
+                        cache
+                            .set_rating(Path::new(ON_Q), rawstride::RatingKey::Stars(4))
+                            .unwrap();
+                        cache.poll(&mut worker);
+                        cache.poll(&mut worker);
+                        assert_eq!(cache.pending_writes(), 0, "the write has answered");
+                        assert!(disks.note_writes(&cache, now));
+                        assert!(disks.until(now).contains_key(&'Q'));
+                    }
+
+                    #[test]
+                    fn the_info_panels_and_the_positions_reads_hold_no_disk() {
+                        let mut worker = FakeSubmit::new([]);
+                        let mut cache = MetadataCache::default();
+                        let start = Instant::now();
+                        let image = Some(Path::new(ON_Q));
+                        cache.inspector_request(image, true, false, start, &mut worker);
+                        let now = start + GIVE_WAY_QUIET;
+                        cache.inspector_request(image, true, false, now, &mut worker);
+                        cache
+                            .request_positions(&mut worker, vec![ON_R.into()])
+                            .unwrap();
+                        assert_eq!(worker.position_reads.len(), 1);
+                        // The panel's read took number 500: a refusal would still be in the queue.
+                        assert_eq!(worker.position_reads[0].0, 501, "the panel's read is sent");
+                        let mut disks = DiskUse::default();
+                        assert!(!disks.note_writes(&cache, now));
+                        assert!(disks.until(now).is_empty());
+                    }
+
+                    /// The window's tab becomes a catalog tab, which has no folder, with `paths`.
+                    fn show_catalog_tab(window: &mut Window, paths: &[&str]) {
+                        let rows = paths
+                            .iter()
+                            .map(|path| (path.into(), "disk", "Trip", true, Default::default()));
+                        let hits = rawstride::CatalogFiles {
+                            files: rawstride::catalog_files_at_for_test(rows),
+                            ..Default::default()
+                        };
+                        window
+                            .loupe
+                            .tabs
+                            .open_catalog(
+                                CatalogKind::AllPhotos,
+                                crate::Filter::default(),
+                                crate::MetaFilter::default(),
+                                rawstride::SortOrder::default(),
+                                hits,
+                                (0, 0),
+                            )
+                            .unwrap();
+                        assert_eq!(window.loupe.tabs.active().unwrap().folder, None);
+                    }
+
+                    /// The call at the frame's end, in a context of its own, which nothing else
+                    /// wakes: when it asks for the next frame, and what holds each disk now.
+                    fn end_frame(window: &mut Window) -> (Duration, HashMap<char, Instant>) {
+                        let ctx = egui::Context::default();
+                        // A new context asks for frames of its own at first.
+                        until_named("a frame that asks for no other", || {
+                            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+                            output.textures_delta.clear();
+                            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                                == Duration::MAX
+                        });
+                        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                            window.loupe.give_way_to_writes_and_window_read(ui.ctx());
+                        });
+                        output.textures_delta.clear();
+                        let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                        (delay, window.loupe.disk_use.last.clone())
+                    }
+
+                    /// No catalog is open in this window.
+                    #[test]
+                    fn a_catalog_tabs_window_is_covered_in_the_frame_that_opens_or_moves_it() {
+                        let mut window = Window::new("window-read-catalog-tab");
+                        show_catalog_tab(&mut window, &[ON_Q, ON_R]);
+                        assert_eq!(end_frame(&mut window), (Duration::MAX, HashMap::new()));
+
+                        let before = Instant::now();
+                        window.loupe.run_command(&window.ctx, Command::Metadata);
+                        // No answer is taken here, so the read waits whatever the worker does.
+                        let (delay, opened) = end_frame(&mut window);
+                        assert!(delay <= WINDOW_POLL_INTERVAL, "{delay:?}");
+                        assert_eq!(opened.keys().collect::<Vec<_>>(), [&'Q']);
+                        let now = Instant::now();
+                        let until = window.loupe.disk_use.until(now);
+                        assert!(until[&'Q'] >= before + GIVE_WAY_QUIET, "{until:?}");
+
+                        // Next, with the first image's read still in flight.
+                        let shown = window.loupe.metadata_window.take().unwrap();
+                        window.loupe.leave_metadata_window(
+                            &window.ctx,
+                            shown,
+                            crate::WindowLeave::Move { forward: true },
+                        );
+                        let shown = window.loupe.metadata_window.as_ref().unwrap();
+                        assert_eq!(shown.path, Path::new(ON_R));
+                        let (delay, moved) = end_frame(&mut window);
+                        assert!(delay <= WINDOW_POLL_INTERVAL, "{delay:?}");
+                        assert_eq!(moved.len(), 2);
+                        assert_eq!(moved[&'Q'], opened[&'Q'], "not renewed");
+                        assert!(moved[&'R'] >= now);
+
+                        window.loupe.close_metadata_window();
+                        assert_eq!(end_frame(&mut window), (Duration::MAX, moved));
+                    }
+
+                    /// The index stands still on its disk until the frame's end passes on the disks
+                    /// of now, which hold only the window's image; a pause stays a pause.
+                    #[test]
+                    fn the_frames_end_passes_the_windows_disk_on_and_leaves_the_others() {
+                        let mut window = Window::new("window-read-passed-on");
+                        let Some(place) = window.photos() else { return };
+                        window.open();
+                        window.store(&place);
+                        let path = [ON_Q, ON_R]
+                            .into_iter()
+                            .find(|path| !path.starts_with(place.letter))
+                            .unwrap();
+                        show_catalog_tab(&mut window, &[path]);
+                        let far = Instant::now() + Duration::from_secs(3600);
+                        let held = HashMap::from([(place.letter, far)]);
+                        window.loupe.catalog_index.give_way(held);
+                        window
+                            .loupe
+                            .run_command(&window.ctx, Command::UpdateCatalog);
+                        assert!(window.loupe.catalog_index.running());
+                        window.loupe.catalog_index.pause();
+                        assert!(window.loupe.catalog_index.paused());
+
+                        window.loupe.run_command(&window.ctx, Command::Metadata);
+                        let (_, disks) = end_frame(&mut window);
+                        assert!(!disks.contains_key(&place.letter), "{disks:?}");
+                        assert_eq!(disks.len(), 1);
+                        assert!(window.loupe.catalog_index.paused());
+                        assert_eq!(window.reads.calls.load(Relaxed), 0);
+
+                        // The window still waits, on another disk: the index finishes.
+                        window.loupe.catalog_index.resume();
+                        window.finish();
+                        assert_eq!(window.reads.calls.load(Relaxed), 1);
+                    }
+                }
+
                 mod search {
                     use super::{Window, shown_details_settled, until, until_named};
                     use crate::inspector::ExifSubmit;
@@ -70878,7 +71199,7 @@ mod tests {
                             loupe.send_catalog_details(ctx);
                             loupe.repaint_for_held_answers(ctx);
                             loupe.finish_template_batch();
-                            loupe.give_way_to_new_writes(ctx);
+                            loupe.give_way_to_writes_and_window_read(ctx);
                             if loupe.metadata.template_batch_progress().is_some()
                                 || loupe.metadata.capture_batch_progress().is_some()
                                 || loupe.capture_rereads_in_flight()
@@ -71205,7 +71526,7 @@ mod tests {
                                 .metadata
                                 .start_batch(&first, vec![], others, &mut worker)
                         );
-                        loupe.give_way_to_new_writes(&window.ctx);
+                        loupe.give_way_to_writes_and_window_read(&window.ctx);
                         loupe.run_command(&window.ctx, Command::UpdateCatalog);
                         assert!(loupe.catalog_index.running());
                         let answer = |id, path| rawstride_metadata::WorkerEvent::EditsWritten {
@@ -71241,7 +71562,7 @@ mod tests {
                                 break now;
                             }
                             let mut output = window.ctx.run_ui(Default::default(), |ui| {
-                                loupe.give_way_to_new_writes(ui.ctx());
+                                loupe.give_way_to_writes_and_window_read(ui.ctx());
                             });
                             output.textures_delta.clear();
                             let delay =
