@@ -2,8 +2,8 @@
 
 Groups of smart collections in the list (ADR 0030 §5.10, the walkthrough, K-Q188–K-Q192). Written by
 the reviewer, 2026-12-29, the last task's lines first. No task number is given until the task before
-it is Done (`reviewing.md` §6 point 5). **The split is not approved yet**, and the questions at the
-end are not answered.
+it is Done (`reviewing.md` §6 point 5). **The split and the proposals approved by the owner,
+2026-12-29** (K-Q223–K-Q229), with two agents for each task: a cold read and a task agent.
 
 **Chain review (2026-12-29, a fresh agent; the reviewer checked the code its main findings rest on):** the
 order holds; no task needs a later one. Its findings are written below as requirements ("Chain
@@ -20,7 +20,7 @@ rows (`library_catalog.rs`, `draw_collection_rows`); a collection's tab (`Catalo
 Five tasks (four until task 3 was split), one hand check after the last. No collection file from before is converted or changed
 by being read.
 
-1. **The groups in the file** (`rawstride`, `smart_collections.rs`). The user notices nothing yet.
+1. **The groups in the file** (T717; `rawstride`, `smart_collections.rs`). The user notices nothing yet.
    Groups with a name, an identity and a place; a collection's place; making, renaming, moving and
    removing a group; moving a collection.
    - One save writes the whole of a change: removing a group and moving its content up is never
@@ -35,7 +35,7 @@ by being read.
      the four known is not opened (`decode_set`), while unknown data beside the list is kept. When
      that version has removed a collection, its place in a group is ignored here.
    - Identities are never used again, for groups too, and a group is never taken for a collection.
-   - The names' rules (K-Q184) are within one group.
+   - The names' rules (K-Q184) are within one group, with K-Q224 and K-Q229.
    - Folder rules follow a renamed folder in every group (K-Q207).
    - Chain review: groups are stored flat, each naming its parent, since the reader stops at a depth that
      the writer may pass, and an unreadable file blocks every collection (K-Q208). Reading a very deep
@@ -90,8 +90,8 @@ by being read.
      selected collection is in a folded group, nothing is unfolded by itself.
    - Save as Smart Collection…: every kind of tab is named in `tab_rules`, so the group's tab gets
      an answer of its own.
-   - What the owner decides below for a collection that cannot be opened, an empty group and saving
-     from the tab.
+   - K-Q225–K-Q227: a collection that cannot be opened, an empty group, saving from the tab, and the
+     tab of a removed group.
 
    **3b. The groups' numbers** (`rawstride`: `collection_numbers.rs`, the catalog's worker). The user notices: the
    number in brackets after a group's name, the same as its tab's.
@@ -102,7 +102,7 @@ by being read.
    - "Start a New Catalog…" is greyed while a count runs, as today; the counting still leaves gaps for it.
 4. **Making, moving, renaming and removing** (`rawstride`: the library, the windows). The user notices: the
    plus sign offers New Smart Collection… and New Group…; Group in the collection's window; Move to Group…
-   on a collection and on a group; Rename… and Remove… on a group (K-Q190, K-Q192).
+   on a collection and on a group; Rename… and Remove… on a group (K-Q190, K-Q192, K-Q223, K-Q224, K-Q228).
    - Looks like: the menu of a heading's "…"; the collection's window; the question of Remove… on a
      collection. Chain review: the heading keeps its plus sign, which today has no menu and turns into
      "…" with a second item (`draw_library_band`).
@@ -119,22 +119,6 @@ by being read.
    - The window of a collection keeps its group when only the rules are changed.
    - While a window or a question is open, another change of the same group is noticed before saving.
    - The glossary, the change log and the hand check's list.
-
-## Questions to the owner (not answered)
-
-- **A:** Rename… on a group: K-Q188–K-Q192 do not name it. *Proposed:* yes.
-- **B:** Equal names. When a removed group's content moves up, *proposed:* both keep their names; the
-  cost: two rows can look alike until one is renamed. With Move to Group…, *proposed:* refused with
-  the reason when the name is taken there. Before task 1.
-- **C:** A group with a collection that cannot be opened: *proposed:* the tab shows the others' images and
-  says what is left out, and the row has no number. An empty group: its tab says so, and the number is 0.
-- **D:** Save as Smart Collection… in a group's tab: *proposed:* greyed with the reason, since no list
-  of rules describes several collections (as K-Q183's Any and None).
-- **E:** The open tab of a removed group: *proposed:* closed, as K-Q210.
-- **F:** Where a new group or collection lands: *proposed:* a Group field in both windows, filled in with the
-  group whose tab is shown, otherwise the top.
-- **G:** A group and a collection in the same place with one name: *proposed:* allowed, since the
-  triangle tells them apart. Before task 1.
 
 ## The owner's hand check
 

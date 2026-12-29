@@ -898,6 +898,13 @@ Ordinary named collections of picked images are not part of K10 (K-Q7).
 | K-Q190 | Making and moving | The plus sign offers New Smart Collection… and New Group…. The group is chosen in the collection's window, or later with Move to Group… in the right-click menu. No dragging for now |
 | K-Q191 | Order and names | Groups first, then collections, each in alphabetical order. The same name may be used in different groups. The unfolded groups are kept over a restart |
 | K-Q192 | Removing a group | RawStride asks first. What the group held moves up one level, so no search is lost |
+| K-Q223 | Renaming a group | **Rename…** in its right-click menu (owner, 2026-12-29, writing K10e's chain) |
+| K-Q224 | Equal names when something is moved (**with K-Q184 and K-Q192**) | When a removed group's content moves up, both keep their names; the cost: two rows can look alike until one is renamed. Move to Group… is refused with the reason when the name is taken there (owner, 2026-12-29, writing K10e's chain) |
+| K-Q225 | A group with a collection that cannot be opened, or with none | The tab shows the other collections' images and says what is left out; the row has no number. An empty group's tab says that it is empty, and its number is 0 (owner, 2026-12-29, writing K10e's chain) |
+| K-Q226 | Save as Smart Collection… in a group's tab (**with K-Q183**) | Greyed, with the reason: no list of rules describes several collections. The cost: a search within a group cannot be saved (owner, 2026-12-29, writing K10e's chain) |
+| K-Q227 | The open tab of a removed group (**with K-Q210**) | It is closed (owner, 2026-12-29, writing K10e's chain) |
+| K-Q228 | Where a new group or collection lands (**with K-Q190**) | A Group field in both windows, filled in with the group whose tab is shown, otherwise the top level (owner, 2026-12-29, writing K10e's chain) |
+| K-Q229 | A group and a collection with one name in the same place (**with K-Q184**) | Allowed; the triangle tells them apart (owner, 2026-12-29, writing K10e's chain) |
 
 **New conditions (K10d), both as rows of "Filter…" and as rules:**
 
