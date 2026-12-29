@@ -31,8 +31,8 @@
 
 use rawstride_metadata::date::IptcDate;
 use rawstride_metadata::edit::{
-    Edit, PositionEdit, apply_edits, locations_without_position, put_location_position,
-    same_locations_without_position,
+    Edit, PositionEdit, apply_edits, list_entries, locations_without_position,
+    put_location_position, same_locations_without_position,
 };
 use rawstride_metadata::properties::{self, Occurrence, ValueKind};
 use rawstride_metadata::read::MetadataRead;
@@ -637,6 +637,9 @@ struct FieldState {
     text: String,
     /// The text `from_read` gave.
     original: String,
+    /// The entries of a list field as they were read, which its text cannot tell when one holds a
+    /// comma; empty without a value and for every other field.
+    read_entries: Vec<String>,
     /// The language of a Lang Alt shown without `x-default`.
     language: Option<String>,
 }
@@ -1515,11 +1518,12 @@ impl BatchEdits {
                     list == LOCATION_CREATED
                         && locations_without_position(entries).is_empty() == clear
                 }
-                // `Entries` is never sent for a structure list (`ALL_LISTS`); the list fields are
-                // counted through `list_changes`.
-                Edit::Entries { .. } | Edit::Position { .. } | Edit::MatchedPosition { .. } => {
-                    false
-                }
+                // `Entries` and `ChangedList` are never sent for a structure list (`ALL_LISTS`);
+                // the list fields are counted through `list_changes`.
+                Edit::Entries { .. }
+                | Edit::ChangedList { .. }
+                | Edit::Position { .. }
+                | Edit::MatchedPosition { .. } => false,
             })
         };
         for list in EditorForm::ALL_LISTS {
@@ -1676,10 +1680,15 @@ impl EditorForm {
                     None => value.and_then(lang_alt_language),
                     Some(_) => None,
                 };
+                let read_entries = match value {
+                    Some(Value::List(entries)) if field.is_list() => entries.clone(),
+                    _ => Vec::new(),
+                };
                 FieldState {
                     field,
                     text: text.clone(),
                     original: text,
+                    read_entries,
                     language,
                 }
             })
@@ -2695,7 +2704,7 @@ impl EditorForm {
             let start_text = self.start_text(state);
             if !read_only && state.text != start_text {
                 match field_edit(state.field, &start_text, &state.text) {
-                    Ok(edit) => edits.push(edit),
+                    Ok(edit) => edits.push(self.window_edit(state, edit)),
                     Err(error) => errors.push((state.field, error)),
                 }
             }
@@ -2704,7 +2713,36 @@ impl EditorForm {
         (edits, errors)
     }
 
-    /// The edits of the form: a `Set` or `Clear` for each changed field (in field order, after
+    /// `edit`, the [`field_edit`] of the changed field `state`, as the window's own image gets it: a
+    /// list field's is sent with the entries read, so that what another program has changed in the
+    /// file since is kept (U12d-Q11). A property with an open conflict in the read, chosen or not,
+    /// keeps its `Set` or `Clear`: the user has decided it (ADR 0007 Q1).
+    fn window_edit(&self, state: &FieldState, edit: Edit) -> Edit {
+        let had_conflict = self
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.property == state.field.property());
+        if !state.field.is_list() || state.field.struct_field().is_some() || had_conflict {
+            return edit;
+        }
+        let (property, wanted) = match edit {
+            Edit::Set {
+                property,
+                value: Value::List(wanted),
+                ..
+            } => (property, wanted),
+            Edit::Clear { property, .. } => (property, Vec::new()),
+            other => return other,
+        };
+        Edit::ChangedList {
+            property,
+            read: state.read_entries.clone(),
+            wanted,
+        }
+    }
+
+    /// The edits of the form: a `Set` or `Clear` for each changed field, or an
+    /// `Edit::ChangedList` for a list field without an open conflict (in field order, after
     /// the chosen conflict values; a changed structure list in its place among the fields, as one
     /// `Set` of the whole list, or a `Clear` when no entry is left, U11a-Q3), or every field error
     /// together (a wrong date, or a text with an unknown variable or a brace that is not closed,
@@ -2914,6 +2952,7 @@ impl EditorForm {
                     field,
                     text: String::new(),
                     original: String::new(),
+                    read_entries: Vec::new(),
                     language: None,
                 })
                 .collect(),
@@ -3352,16 +3391,6 @@ fn entries_not_in(entries: &[String], other: &[String]) -> Vec<String> {
         }
     }
     found
-}
-
-/// The entries of a list field's text: split at `,`, each part trimmed, empty parts dropped
-/// (T108). An entry cannot hold a comma.
-fn list_entries(text: &str) -> Vec<String> {
-    text.split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 /// The values of `text` in `field` (U12a, T141): a list field's entries, else the text itself;
@@ -4344,6 +4373,15 @@ mod tests {
         }
     }
 
+    /// The edit of a list field of the window's image: the entries read, and those wanted.
+    fn changed(property: &str, read: &[&str], wanted: &[&str]) -> Edit {
+        Edit::ChangedList {
+            property: property.to_string(),
+            read: read.iter().map(|entry| entry.to_string()).collect(),
+            wanted: wanted.iter().map(|entry| entry.to_string()).collect(),
+        }
+    }
+
     fn form_with(metadata: Metadata) -> EditorForm {
         EditorForm::from_read(&read_of(metadata))
     }
@@ -4804,7 +4842,7 @@ mod tests {
         type_into(&mut form, EditorField::Keywords, "sol, hav ,, ");
         assert_eq!(
             form.edits(),
-            Ok(vec![set("dc:subject", list(&["sol", "hav"]))])
+            Ok(vec![changed("dc:subject", &[], &["sol", "hav"])])
         );
     }
 
@@ -4814,7 +4852,7 @@ mod tests {
         type_into(&mut form, EditorField::Creator, " Anna Berg,Per ");
         assert_eq!(
             form.edits(),
-            Ok(vec![set("dc:creator", list(&["Anna Berg", "Per"]))])
+            Ok(vec![changed("dc:creator", &[], &["Anna Berg", "Per"])])
         );
     }
 
@@ -4826,10 +4864,7 @@ mod tests {
         type_into(&mut form, EditorField::Keywords, " , ,, ");
         assert_eq!(
             form.edits(),
-            Ok(vec![Edit::Clear {
-                property: "dc:subject".into(),
-                field: None,
-            }])
+            Ok(vec![changed("dc:subject", &["sol", "hav"], &[])])
         );
     }
 
@@ -4869,7 +4904,11 @@ mod tests {
         type_into(&mut form, EditorField::Keywords, "Umeå, Sverige, sol");
         assert_eq!(
             form.edits(),
-            Ok(vec![set("dc:subject", list(&["Umeå", "Sverige", "sol"]))])
+            Ok(vec![changed(
+                "dc:subject",
+                &["Umeå, Sverige"],
+                &["Umeå", "Sverige", "sol"]
+            )])
         );
     }
 
@@ -5025,16 +5064,13 @@ mod tests {
             type_into(&mut form, field, "a1, b2,c3 ,");
             assert_eq!(
                 form.edits(),
-                Ok(vec![set(property, list(&["a1", "b2", "c3"]))]),
+                Ok(vec![changed(property, &["a1", "b2"], &["a1", "b2", "c3"])]),
                 "{field:?}"
             );
             type_into(&mut form, field, "");
             assert_eq!(
                 form.edits(),
-                Ok(vec![Edit::Clear {
-                    property: property.into(),
-                    field: None,
-                }]),
+                Ok(vec![changed(property, &["a1", "b2"], &[])]),
                 "{field:?}"
             );
         }
@@ -5570,7 +5606,7 @@ mod tests {
         target.paste(&copied);
         assert_eq!(
             target.edits(),
-            Ok(vec![set("dc:subject", list(&["hav", "kväll", "sol"]))])
+            Ok(vec![changed("dc:subject", &[], &["hav", "kväll", "sol"])])
         );
     }
 
@@ -5658,6 +5694,29 @@ mod tests {
         // A manufacturer RAW never gets IIM created.
         read.state = state(FileKind::Raw, false);
         assert!(form.warnings(&read, true).is_empty());
+    }
+
+    /// A changed list's own entries are looked at, not those read (T711).
+    #[test]
+    fn the_warnings_follow_a_changed_list() {
+        let long = "a".repeat(70);
+        let expected = ["Keywords is truncated in IIM (at most 64 bytes); XMP gets the whole text"];
+        for (read, typed, warned) in [
+            (vec!["sol"], long.as_str(), true),
+            (vec![], long.as_str(), true),
+            (vec![long.as_str()], "sol", false),
+            (vec![long.as_str()], "", false),
+        ] {
+            let mut metadata = Metadata::new();
+            if !read.is_empty() {
+                insert(&mut metadata, "dc:subject", list(&read));
+            }
+            let read = read_of(metadata);
+            let mut form = EditorForm::from_read(&read);
+            type_into(&mut form, EditorField::Keywords, typed);
+            let warnings = form.warnings(&read, true);
+            assert_eq!(warnings, &expected[..usize::from(warned)], "{typed}");
+        }
     }
 
     /// The byte limit of the IIM warning in singular and plural (T117).
@@ -6198,7 +6257,7 @@ mod tests {
         let expected = vec![
             set("dc:title", lang_alt(&[("x-default", "Kväll")])),
             set("photoshop:Headline", text("Hav")),
-            set("dc:subject", list(&["sol", "hav"])),
+            changed("dc:subject", &[], &["sol", "hav"]),
             set("xmpRights:Marked", text("True")),
         ];
         assert_eq!(batch.this_image, expected);
@@ -6299,7 +6358,7 @@ mod tests {
         assert_eq!(
             batch.this_image,
             [
-                clear("dc:creator"),
+                changed("dc:creator", &["Anna"], &[]),
                 clear("dc:rights"),
                 clear("photoshop:Credit"),
                 clear("xmpRights:UsageTerms"),
@@ -6374,7 +6433,11 @@ mod tests {
         assert_eq!(batch.others, [entries("dc:subject", &["vinter"], &[])]);
         assert_eq!(
             batch.this_image,
-            [set("dc:subject", list(&["sol", "hav", "vinter"]))]
+            [changed(
+                "dc:subject",
+                &["sol", "hav"],
+                &["sol", "hav", "vinter"]
+            )]
         );
         assert_eq!(
             batch.list_changes,
@@ -6397,7 +6460,10 @@ mod tests {
         let batch = batch_of(&form);
 
         assert_eq!(batch.others, [entries("dc:subject", &[], &["sol"])]);
-        assert_eq!(batch.this_image, [set("dc:subject", list(&["hav"]))]);
+        assert_eq!(
+            batch.this_image,
+            [changed("dc:subject", &["sol", "hav"], &["hav"])]
+        );
         assert_eq!(
             batch.list_changes,
             [ListChange {
@@ -6417,7 +6483,10 @@ mod tests {
         let batch = batch_of(&form);
 
         assert_eq!(batch.others, [entries("dc:subject", &["is"], &["sol"])]);
-        assert_eq!(batch.this_image, [set("dc:subject", list(&["hav", "is"]))]);
+        assert_eq!(
+            batch.this_image,
+            [changed("dc:subject", &["sol", "hav"], &["hav", "is"])]
+        );
         assert_eq!(
             batch.list_changes,
             [ListChange {
@@ -6439,7 +6508,10 @@ mod tests {
 
         // Not a `Clear`: the other images keep their own other keywords.
         assert_eq!(batch.others, [entries("dc:subject", &[], &["sol", "hav"])]);
-        assert_eq!(batch.this_image, [clear("dc:subject")]);
+        assert_eq!(
+            batch.this_image,
+            [changed("dc:subject", &["sol", "hav"], &[])]
+        );
         assert!(batch.emptied.is_empty());
         assert_eq!(
             batch.list_changes,
@@ -6462,7 +6534,10 @@ mod tests {
         assert!(batch.others.is_empty());
         assert!(batch.list_changes.is_empty());
         assert_eq!(batch.field_count(), 0);
-        assert_eq!(batch.this_image, [set("dc:subject", list(&["hav", "sol"]))]);
+        assert_eq!(
+            batch.this_image,
+            [changed("dc:subject", &["sol", "hav"], &["hav", "sol"])]
+        );
     }
 
     #[test]
@@ -6477,7 +6552,7 @@ mod tests {
         assert_eq!(batch.others, [entries("dc:creator", &["Cecilia"], &[])]);
         assert_eq!(
             batch.this_image,
-            [set("dc:creator", list(&["Anna", "Cecilia"]))]
+            [changed("dc:creator", &["Anna", "Bo"], &["Anna", "Cecilia"])]
         );
         assert_eq!(
             batch.list_changes,
@@ -6490,6 +6565,167 @@ mod tests {
         );
         assert!(batch.emptied_here_only.is_empty());
         assert_eq!(batch.field_count(), 1);
+    }
+
+    /// Keywords with an open conflict between XMP (`sol, hav`) and IIM (`sol`).
+    fn keywords_conflict() -> Metadata {
+        let mut metadata = Metadata::new();
+        insert(&mut metadata, "dc:subject", list(&["sol", "hav"]));
+        metadata.add_conflict(Conflict {
+            property: "dc:subject".into(),
+            values: vec![
+                (Origin::XmpEmbedded, list(&["sol", "hav"])),
+                (Origin::Iim, list(&["sol"])),
+            ],
+            rule: ConflictRule::Open,
+        });
+        metadata
+    }
+
+    /// A conflict the window shows is decided by what the user does in it, so the list is written
+    /// whole: a text typed at once, a chosen value, a text changed after the choice, and an emptied
+    /// one, for OK and for a batch (T711 point 4). Another list is not concerned.
+    #[test]
+    fn a_list_with_an_open_conflict_in_the_read_is_set_or_cleared() {
+        for (choice, typed, expected) in [
+            (
+                None,
+                Some("sol, is"),
+                set("dc:subject", list(&["sol", "is"])),
+            ),
+            (None, Some(""), clear("dc:subject")),
+            (Some(1), None, set("dc:subject", list(&["sol"]))),
+            (
+                Some(1),
+                Some("sol, is"),
+                set("dc:subject", list(&["sol", "is"])),
+            ),
+            (Some(1), Some(""), clear("dc:subject")),
+        ] {
+            let mut form = form_with(keywords_conflict());
+            if let Some(value) = choice {
+                assert!(form.choose(0, value));
+            }
+            if let Some(typed) = typed {
+                type_into(&mut form, EditorField::Keywords, typed);
+            }
+            type_into(&mut form, EditorField::Creator, "Anna");
+            let edits = form.edits().unwrap();
+            assert_eq!(edits.len(), 2, "{edits:?}");
+            assert!(edits.contains(&expected), "{edits:?}");
+            assert!(edits.contains(&changed("dc:creator", &[], &["Anna"])));
+            assert_eq!(batch_of(&form).this_image, edits);
+        }
+    }
+
+    /// A conflict another rule has settled is none for the user to decide.
+    #[test]
+    fn a_list_with_a_settled_conflict_is_sent_with_the_entries_read() {
+        let mut metadata = Metadata::new();
+        insert(&mut metadata, "dc:subject", list(&["sol"]));
+        metadata.add_conflict(Conflict {
+            property: "dc:subject".into(),
+            values: vec![
+                (Origin::XmpEmbedded, list(&["sol"])),
+                (Origin::Iim, list(&["hav"])),
+            ],
+            rule: ConflictRule::Xmp,
+        });
+        let mut form = form_with(metadata);
+        type_into(&mut form, EditorField::Keywords, "sol, is");
+        assert_eq!(
+            form.edits(),
+            Ok(vec![changed("dc:subject", &["sol"], &["sol", "is"])])
+        );
+    }
+
+    /// From the window's read to a file another program has changed since: what it added stays,
+    /// what it removed stays away, and both names of a creator changed by both are kept, the
+    /// file's first (U12d-Q11). The batch's part for the window's image does the same.
+    #[test]
+    fn the_windows_lists_keep_what_another_program_has_changed() {
+        let mut metadata = Metadata::new();
+        insert(&mut metadata, "dc:subject", list(&["Lund, Sweden", "sol"]));
+        insert(&mut metadata, "dc:creator", list(&["Anna"]));
+        let mut form = form_with(metadata);
+        type_into(&mut form, EditorField::Keywords, "Lund, Sweden, {{is}}");
+        type_into(&mut form, EditorField::Creator, "Anna Ek");
+        type_into(&mut form, EditorField::PersonShown, "Bo");
+        for edits in [form.edits().unwrap(), batch_of(&form).this_image] {
+            assert_eq!(
+                edits,
+                [
+                    changed(
+                        "dc:subject",
+                        &["Lund, Sweden", "sol"],
+                        &["Lund", "Sweden", "{{is}}"]
+                    ),
+                    changed("Iptc4xmpExt:PersonInImage", &[], &["Bo"]),
+                    changed("dc:creator", &["Anna"], &["Anna Ek"]),
+                ]
+            );
+            let mut file = Metadata::new();
+            insert(
+                &mut file,
+                "dc:subject",
+                list(&["sol", "Lund, Sweden", "hav"]),
+            );
+            insert(&mut file, "dc:creator", list(&["Anna Berg"]));
+            insert(&mut file, "Iptc4xmpExt:PersonInImage", list(&["Per"]));
+            apply_edits(&mut file, &edits).unwrap();
+            for (property, expected) in [
+                ("dc:subject", &["Lund, Sweden", "hav", "{{is}}"][..]),
+                ("dc:creator", &["Anna Berg", "Anna Ek"]),
+                ("Iptc4xmpExt:PersonInImage", &["Per", "Bo"]),
+            ] {
+                assert_eq!(
+                    file.get(property).map(|stored| &stored.value),
+                    Some(&list(expected)),
+                    "{property}"
+                );
+            }
+        }
+    }
+
+    /// Load Template… without + replaces the entries read, with + adds after them; what another
+    /// program added since stays in both (T711).
+    #[test]
+    fn a_loaded_list_keeps_what_another_program_added() {
+        let keywords = || vec![("dc:subject", list(&["c", "a"]))];
+        for (add, wanted, expected) in [
+            (&[][..], &["c", "a"][..], &["a", "theirs", "c"][..]),
+            (
+                &["dc:subject"],
+                &["a", "b", "c"],
+                &["a", "b", "theirs", "c"],
+            ),
+        ] {
+            let mut form = keywords_form(&["a", "b"]);
+            form.load_template(&template_of(keywords(), add), &EditorLayout::default());
+            let edits = form.edits().unwrap();
+            assert_eq!(edits, [changed("dc:subject", &["a", "b"], wanted)]);
+            let mut file = Metadata::new();
+            insert(&mut file, "dc:subject", list(&["a", "b", "theirs"]));
+            apply_edits(&mut file, &edits).unwrap();
+            assert_eq!(
+                file.get("dc:subject").map(|stored| &stored.value),
+                Some(&list(expected))
+            );
+        }
+    }
+
+    /// The template window and Save as Template… still give a list's whole value (T711).
+    #[test]
+    fn a_templates_list_is_its_whole_value() {
+        let mut form = keywords_form(&["sol", "hav"]);
+        type_into(&mut form, EditorField::Keywords, "sol, is");
+        let value = Ok(Some(list(&["sol", "is"])));
+        for values in [
+            form.template_values(),
+            form.window_template_values(&EditorLayout::default()),
+        ] {
+            assert_eq!(values.field(EditorField::Keywords), Some(&value));
+        }
     }
 
     #[test]
@@ -7101,11 +7337,8 @@ mod tests {
         assert_eq!(
             form.edits(),
             Ok(vec![
-                set("plus:ModelReleaseID", list(&["MR-1", "MR-3"])),
-                Edit::Clear {
-                    property: "plus:PropertyReleaseID".into(),
-                    field: None,
-                },
+                changed("plus:ModelReleaseID", &["MR-1", "MR-2"], &["MR-1", "MR-3"]),
+                changed("plus:PropertyReleaseID", &["PR-1"], &[]),
             ])
         );
         let mut metadata = licence_metadata();
@@ -7185,7 +7418,7 @@ mod tests {
             target.edits(),
             Ok(vec![
                 set("plus:ModelReleaseStatus", text("MR-UMR")),
-                set("plus:ModelReleaseID", list(&["MR-7"])),
+                changed("plus:ModelReleaseID", &[], &["MR-7"]),
                 set("plus:MinorModelAgeDisclosure", text("AG-A25")),
                 set("plus:PropertyReleaseStatus", text("PR-NON")),
                 set("plus:DataMining", text("DMI-UNSPECIFIED")),
@@ -9737,7 +9970,7 @@ mod tests {
         assert_eq!(
             edits,
             vec![
-                set("dc:subject", list(&["sky"])),
+                changed("dc:subject", &[], &["sky"]),
                 set(PERSON_LIST, places(vec![person])),
                 set(PRODUCT_LIST, places(vec![product])),
                 set(ARTWORK_LIST, places(vec![artwork])),
@@ -10364,7 +10597,11 @@ mod tests {
         type_into(&mut form, EditorField::Keywords, "{draft}, a, {year}");
         assert_eq!(
             form.edits(),
-            Ok(vec![set("dc:subject", list(&["{{draft}}", "a", "{year}"]))])
+            Ok(vec![changed(
+                "dc:subject",
+                &["{draft}", "a"],
+                &["{{draft}}", "a", "{year}"]
+            )])
         );
         // The other images get only the typed entry, as typed.
         assert_eq!(

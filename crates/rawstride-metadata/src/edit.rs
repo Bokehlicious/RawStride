@@ -30,9 +30,9 @@
 //! in order, and the plan is made and written as above. The result is an [`EditReport`]: the safe write's report
 //! and the plan's [`WriteNotice`]s, which the user is told about (§5.2: an IIM value cut to its
 //! byte limit; §5.4: IIM converted to UTF-8; Q1: a conflict kept and no checksum written). They are
-//! empty when nothing was written, except that an **Entries** edit left alone because of an `Open`
-//! conflict (below) is always named in a [`WriteNotice::ConflictKept`], also when nothing was
-//! written, and only once (ADR 0017 U12d-Q6).
+//! empty when nothing was written, except that an **Entries** or **ChangedList** edit left alone
+//! because of an `Open` conflict (below) is always named in a [`WriteNotice::ConflictKept`], also
+//! when nothing was written, and only once (ADR 0017 U12d-Q6, U12d-Q12).
 //!
 //! **Variables** (ADR 0017 U13-Q9, [`crate::variables`]): [`ExifTool::write_edits_safely`] reads
 //! the image with its capture time, make and model, and fills each edit with the image's values
@@ -45,7 +45,9 @@
 //! kept, and a text or a Lang Alt is not cleaned. A value without content after that is **no
 //! change**: the edit is left out and the property keeps its value (as a template's empty field,
 //! §10). An **Entries** edit fills the entries it adds (a blank one is ignored) but not those it
-//! removes, which name the file's own entries; a **Clear** is as it is. The first variable that
+//! removes, which name the file's own entries; a **ChangedList** edit fills its wanted entries as a
+//! **Set** of them, but not those read (an empty wanted list is kept: it empties the property); a
+//! **Clear** is as it is. The first variable that
 //! cannot be filled (an unknown name, a lone `{` or `}`, a date variable on an image without a
 //! capture time) is [`EditError::Variable`], returned before the plan is made, so nothing is
 //! written to that image.
@@ -93,6 +95,17 @@
 //!   conflict that no earlier edit of the same call has decided (changed), or a result equal to
 //!   the file's entries, is no change (the conflict is kept, U12d-Q6); an empty result, or one of
 //!   only blank entries, clears the property; any other property is [`EditError::Unsupported`].
+//! - **ChangedList** writes a list the user changed in the metadata window, with the entries that
+//!   were read and those wanted now (ADR 0017 U12d-Q11). An `Open` conflict is looked at first and
+//!   leaves the property alone as for **Entries** (U12d-Q12). While the file's entries are those
+//!   read (the same texts in the same order; no value is an empty list), it is a **Set** of the
+//!   wanted list, or a **Clear** when that is empty. Otherwise another program has changed the
+//!   list, and only what the user changed is applied to the file's entries. The window shows an
+//!   entry with a comma as several ([`list_entries`]), so an entry read is compared by these pieces:
+//!   it is taken out of the file's when one of them is no longer wanted. Then each wanted entry
+//!   the list lacks is appended once, in order, but not a piece of an entry read: that one is
+//!   still there, or the other program has removed it. Only the wanted pieces left of an entry
+//!   taken out here are appended. The result clears or is no change as for **Entries**.
 //! - **Locations** replaces the places in Location Created and carries over its first position
 //!   from XMP or Location Created. Equal places keep the current list unless deciding an open
 //!   conflict, in which case a camera-filled position is left out of the write.
@@ -262,6 +275,16 @@ pub enum Edit {
         /// The entries to remove.
         remove: Vec<String>,
     },
+    /// Writes a list `property` (as for [`Edit::Entries`]) that the user changed after it was read,
+    /// and keeps what another program has changed in the file since (ADR 0017 U12d-Q11).
+    ChangedList {
+        /// The XMP id of a property of the table.
+        property: String,
+        /// The entries as they were read, exactly; empty when there was no value.
+        read: Vec<String>,
+        /// All entries the list is to have, in order, with their variables; empty to clear it.
+        wanted: Vec<String>,
+    },
     /// Replaces the places in Location Created, keeping the image's own position.
     Locations { entries: Vec<StructValue> },
     /// Sets or removes the position in Location Created and the top-level XMP GPS tags.
@@ -298,8 +321,9 @@ pub struct EditReport {
     /// What the safe write did.
     pub report: WriteReport,
     /// What the user is told about the write (§5.2, §5.4, Q1); empty when nothing was written,
-    /// except for a [`WriteNotice::ConflictKept`] of each [`Edit::Entries`] (edits) or + list
-    /// (a template's `add`) left alone because of an `Open` conflict (U12d-Q6, U13-Q28) and a
+    /// except for a [`WriteNotice::ConflictKept`] of each [`Edit::Entries`] and
+    /// [`Edit::ChangedList`] (edits) or + list (a template's `add`) left alone because of an `Open`
+    /// conflict (U12d-Q6, U12d-Q12, U13-Q28) and a
     /// [`WriteNotice::QualifiersKept`] of each changed list with qualifiers that was put back
     /// (ADR 0007 §8).
     pub notices: Vec<WriteNotice>,
@@ -328,6 +352,11 @@ fn apply_edit(metadata: &mut Metadata, edit: &Edit) -> Result<(), EditError> {
             add,
             remove,
         } => return apply_entries(metadata, property, add, remove),
+        Edit::ChangedList {
+            property,
+            read,
+            wanted,
+        } => return apply_changed_list(metadata, property, read, wanted),
         Edit::Locations { entries } => return apply_locations(metadata, entries),
         Edit::Position {
             position,
@@ -434,22 +463,8 @@ fn apply_entries(
     add: &[String],
     remove: &[String],
 ) -> Result<(), EditError> {
-    let def = properties::property(property)
-        .ok_or_else(|| EditError::Value(ValueError::UnknownProperty(property.to_string())))?;
-    if def.occurrence != Occurrence::Multi || matches!(def.kind, ValueKind::Struct(_)) {
-        return Err(EditError::Unsupported(format!(
-            "{property} is not a list of entries"
-        )));
-    }
-    // The file's XMP and IIM entries differ and the user has not decided them: left alone
-    // (ADR 0017 U12d-Q6). An earlier edit of the same call that changed the property has decided
-    // the conflict, so the entries are applied to its value.
-    if has_open_conflict(metadata, property) && !is_changed(metadata, property) {
+    let Some(current) = entries_to_change(metadata, property)? else {
         return Ok(());
-    }
-    let current = match metadata.get(property).map(|stored| &stored.value) {
-        Some(Value::List(entries)) => entries.clone(),
-        _ => Vec::new(),
     };
     let mut result: Vec<String> = current
         .iter()
@@ -461,6 +476,100 @@ fn apply_entries(
             result.push(entry.clone());
         }
     }
+    set_entries(metadata, property, &current, result)
+}
+
+/// Applies [`Edit::ChangedList`]: the `wanted` entries while the list `property` still has the
+/// entries that were `read`, else [`changed_entries`] (see the module comment).
+fn apply_changed_list(
+    metadata: &mut Metadata,
+    property: &str,
+    read: &[String],
+    wanted: &[String],
+) -> Result<(), EditError> {
+    // The conflict comes before the comparison: when only IIM was changed, the value is still the
+    // one read, and setting the list would remove the new IIM entry.
+    let Some(current) = entries_to_change(metadata, property)? else {
+        return Ok(());
+    };
+    if current != read {
+        let result = changed_entries(&current, read, wanted);
+        return set_entries(metadata, property, &current, result);
+    }
+    if wanted.is_empty() {
+        clear_if_present(metadata, property)
+    } else {
+        set_if_changed(metadata, property, Value::List(wanted.to_vec()))
+    }
+}
+
+/// The file's entries `current` with only what the user changed from `read` to `wanted`. An entry
+/// read is compared by its pieces ([`list_entries`]), as the user saw it.
+fn changed_entries(current: &[String], read: &[String], wanted: &[String]) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
+    // The pieces of the entries taken out here: those still wanted are not lost with the others.
+    let mut taken_out: Vec<String> = Vec::new();
+    for entry in current {
+        let pieces = list_entries(entry);
+        if read.contains(entry) && pieces.iter().any(|piece| !wanted.contains(piece)) {
+            taken_out.extend(pieces);
+        } else {
+            result.push(entry.clone());
+        }
+    }
+    let shown: Vec<String> = read.iter().flat_map(|entry| list_entries(entry)).collect();
+    for entry in wanted {
+        let added = !shown.contains(entry) || taken_out.contains(entry);
+        if added && !entry.trim().is_empty() && !result.contains(entry) {
+            result.push(entry.clone());
+        }
+    }
+    result
+}
+
+/// The entries of a list's text as the metadata window shows it: split at `,`, each part trimmed,
+/// empty parts dropped (T108). So an entry with a comma gives several.
+pub fn list_entries(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The file's entries of the list `property`; `None` when its XMP and IIM entries differ and the
+/// user has not decided them, so it is left alone (ADR 0017 U12d-Q6). An earlier edit of the same
+/// call that changed the property has decided the conflict, so its value is given.
+fn entries_to_change(
+    metadata: &Metadata,
+    property: &str,
+) -> Result<Option<Vec<String>>, EditError> {
+    let def = properties::property(property)
+        .ok_or_else(|| EditError::Value(ValueError::UnknownProperty(property.to_string())))?;
+    if def.occurrence != Occurrence::Multi || matches!(def.kind, ValueKind::Struct(_)) {
+        return Err(EditError::Unsupported(format!(
+            "{property} is not a list of entries"
+        )));
+    }
+    if has_open_conflict(metadata, property) && !is_changed(metadata, property) {
+        return Ok(None);
+    }
+    Ok(Some(
+        match metadata.get(property).map(|stored| &stored.value) {
+            Some(Value::List(entries)) => entries.clone(),
+            _ => Vec::new(),
+        },
+    ))
+}
+
+/// Writes `result` over the `current` entries of the list `property`; no change when they are the
+/// same, and a clear when nothing is left.
+fn set_entries(
+    metadata: &mut Metadata,
+    property: &str,
+    current: &[String],
+    result: Vec<String>,
+) -> Result<(), EditError> {
     if result == current {
         return Ok(());
     }
@@ -827,7 +936,7 @@ impl ExifTool {
 
     /// Writes the editor's `edits` to `image` through the write plan and the safe write, and
     /// returns the report with the plan's notices (see the module comment). An [`Edit::Entries`]
-    /// left alone because its property has an `Open` conflict adds a
+    /// or [`Edit::ChangedList`] left alone because its property has an `Open` conflict adds a
     /// [`WriteNotice::ConflictKept`] for that property, also when the report is
     /// [`WriteReport::Unchanged`], never twice (U12d-Q6). A changed list with qualifiers is put
     /// back and not written, and adds a [`WriteNotice::QualifiersKept`] the same way (§8).
@@ -1144,8 +1253,10 @@ pub(crate) fn matched_edits(
 /// see the module comment), in order. A **Set** whose value is the same after filling is kept as
 /// it is; otherwise its value is cleaned ([`clean_filled`]) and, when it has no content left, the
 /// edit is left out (no change). The entries an **Entries** adds are filled, those it removes are
-/// not. A **Locations** strips positions before filling and cleaning by the **Set** rules, and
-/// keeps a list already empty before filling. A **Clear** is kept. The first error is returned.
+/// not. The wanted entries of a **ChangedList** are filled by the **Set** rules, those read are
+/// not, and an empty wanted list is kept. A **Locations** strips positions before filling and
+/// cleaning by the **Set** rules, and keeps a list already empty before filling. A **Clear** is
+/// kept. The first error is returned.
 fn fill_edits(edits: &[Edit], values: &VariableValues) -> Result<Vec<Edit>, EditError> {
     let mut filled = Vec::with_capacity(edits.len());
     for edit in edits {
@@ -1178,6 +1289,22 @@ fn fill_edits(edits: &[Edit], values: &VariableValues) -> Result<Vec<Edit>, Edit
                     add,
                     remove: remove.clone(),
                 });
+            }
+            Edit::ChangedList {
+                property,
+                read,
+                wanted,
+            } => {
+                // An empty list is the same after filling, so it is kept.
+                if let Some(Value::List(wanted)) =
+                    fill_set_value(&Value::List(wanted.clone()), values)?
+                {
+                    filled.push(Edit::ChangedList {
+                        property: property.clone(),
+                        read: read.clone(),
+                        wanted,
+                    });
+                }
             }
             Edit::Locations { entries } => {
                 let entries = locations_without_position(entries);
@@ -1256,13 +1383,13 @@ fn clean_filled_struct(given: &StructValue, filled: StructValue) -> StructValue 
     StructValue { fields }
 }
 
-/// The properties of the [`Edit::Entries`] in `edits` that were left alone because of an `Open`
-/// conflict (U12d-Q6): those that still have one and are not changed after [`apply_edits`]. In the
-/// order of `edits`, each once.
+/// The properties of the [`Edit::Entries`] and [`Edit::ChangedList`] in `edits` that were left
+/// alone because of an `Open` conflict (U12d-Q6, U12d-Q12): those that still have one and are not
+/// changed after [`apply_edits`]. In the order of `edits`, each once.
 fn entries_left_alone(metadata: &Metadata, edits: &[Edit]) -> Vec<String> {
     let mut left_alone: Vec<String> = Vec::new();
     for edit in edits {
-        let Edit::Entries { property, .. } = edit else {
+        let (Edit::Entries { property, .. } | Edit::ChangedList { property, .. }) = edit else {
             continue;
         };
         if has_open_conflict(metadata, property)
@@ -2010,6 +2137,350 @@ pub(crate) mod tests {
             other => panic!("expected a Value error, got {other:?}"),
         }
         assert_eq!(changes(&metadata), []);
+    }
+
+    fn changed_list(property: &str, read: &[&str], wanted: &[&str]) -> Edit {
+        Edit::ChangedList {
+            property: property.to_string(),
+            read: read.iter().map(|entry| entry.to_string()).collect(),
+            wanted: wanted.iter().map(|entry| entry.to_string()).collect(),
+        }
+    }
+
+    /// Metadata whose `dc:subject` has `entries`, or no value for none.
+    fn subject(entries: &[&str]) -> Metadata {
+        if entries.is_empty() {
+            Metadata::new()
+        } else {
+            read(&[(SUBJECT, list(entries))])
+        }
+    }
+
+    /// While the file has the entries read, the edit is a `Set` of the wanted list, or a `Clear`
+    /// of an empty one: order, repeats and the pieces of an entry with a comma included (T711).
+    #[test]
+    fn a_changed_list_of_an_unchanged_file_is_a_set_or_a_clear() {
+        for (read, wanted) in [
+            (&["sol", "hav"][..], &["sol", "hav", "is"][..]),
+            (&["sol", "hav"], &["is", "sol", "hav"]),
+            (&["sol", "hav"], &["hav", "sol"]),
+            (&["sol", "hav", "sol"], &["sol", "hav"]),
+            (&["sol"], &["sol", "sol"]),
+            (&["Lund, Sweden"], &["Lund", "Sweden", "hav"]),
+            (&["Lund, Sweden", "hav"], &["Lund", "hav"]),
+            (&[" sol ", ""], &["sol", "hav"]),
+            (&["{a}"], &["{a}", "hav"]),
+            (&["sol", "hav"], &["sol", "hav"]),
+            (&[], &["sol"]),
+            (&["sol", "hav"], &[]),
+            (&[], &[]),
+        ] {
+            let as_today = if wanted.is_empty() {
+                clear(SUBJECT)
+            } else {
+                set(SUBJECT, list(wanted))
+            };
+            let mut expected = subject(read);
+            edited(&mut expected, &[as_today]);
+            let mut metadata = subject(read);
+            edited(&mut metadata, &[changed_list(SUBJECT, read, wanted)]);
+            assert_eq!(metadata, expected, "{read:?} to {wanted:?}");
+        }
+    }
+
+    /// When another program has changed the file's entries since they were read, only what the user
+    /// added and removed is applied to them (T711).
+    #[test]
+    fn a_changed_list_keeps_what_another_program_has_changed_since_the_read() {
+        for (what, read, wanted, file, expected) in [
+            (
+                "added",
+                &["sol", "hav"][..],
+                &["sol", "is"][..],
+                &["sol", "hav", "skog"][..],
+                &["sol", "skog", "is"][..],
+            ),
+            (
+                "removed",
+                &["sol", "hav"],
+                &["sol", "hav", "is"],
+                &["hav"],
+                &["hav", "is"],
+            ),
+            (
+                "reordered",
+                &["sol", "hav", "is"],
+                &["sol", "is", "skog"],
+                &["is", "hav", "sol"],
+                &["is", "sol", "skog"],
+            ),
+            (
+                "emptied",
+                &["sol", "hav"],
+                &["sol", "hav", "is"],
+                &[],
+                &["is"],
+            ),
+            ("the first ones", &[], &["is"], &["sol"], &["sol", "is"]),
+            (
+                "both added the same",
+                &["sol"],
+                &["sol", "is"],
+                &["is", "sol"],
+                &["is", "sol"],
+            ),
+            (
+                "both removed the same",
+                &["sol", "hav", "is"],
+                &["sol", "is"],
+                &["is", "sol", "skog"],
+                &["is", "sol", "skog"],
+            ),
+            (
+                "only reordered by the user",
+                &["sol", "hav"],
+                &["hav", "sol"],
+                &["sol", "hav", "is"],
+                &["sol", "hav", "is"],
+            ),
+            (
+                "emptied by the user",
+                &["sol", "hav"],
+                &[],
+                &["sol", "hav", "is"],
+                &["is"],
+            ),
+            ("both emptied", &["sol", "hav"], &[], &["sol"], &[]),
+            ("all gone already", &["sol"], &[], &[], &[]),
+            (
+                "repeats in the file, one removed",
+                &["sol", "sol", "hav"],
+                &["sol", "hav"],
+                &["sol", "sol", "hav", "is"],
+                &["sol", "sol", "hav", "is"],
+            ),
+            (
+                "repeats in the file, both removed",
+                &["sol", "sol", "hav"],
+                &["hav"],
+                &["sol", "sol", "hav", "is"],
+                &["hav", "is"],
+            ),
+            (
+                "added twice by the user",
+                &["sol"],
+                &["sol", "is", "is"],
+                &["sol", "hav"],
+                &["sol", "hav", "is"],
+            ),
+            (
+                "upper and lower case are two entries",
+                &["sol"],
+                &["Sol"],
+                &["Sol", "sol", "SOL"],
+                &["Sol", "SOL"],
+            ),
+            (
+                "the same but for the case",
+                &["sol"],
+                &["sol", "is"],
+                &["Sol"],
+                &["Sol", "is"],
+            ),
+        ] {
+            let mut metadata = subject(file);
+            edited(&mut metadata, &[changed_list(SUBJECT, read, wanted)]);
+            assert_eq!(metadata, after(file, expected), "{what}");
+        }
+    }
+
+    /// The metadata of a file with the entries `file` after a change to `expected`; not changed
+    /// when they are the same.
+    fn after(file: &[&str], expected: &[&str]) -> Metadata {
+        let mut metadata = subject(file);
+        if file != expected {
+            let result = if expected.is_empty() {
+                metadata.clear(SUBJECT)
+            } else {
+                metadata.set(SUBJECT, list(expected))
+            };
+            assert!(result.is_ok(), "{result:?}");
+        }
+        metadata
+    }
+
+    /// An entry with a comma, which the window shows as several, in a file that another program has
+    /// changed (T711).
+    #[test]
+    fn a_changed_list_compares_an_entry_with_a_comma_by_its_pieces() {
+        for (what, wanted, file, expected) in [
+            (
+                "kept by both",
+                &["Lund", "Sweden", "is"][..],
+                &["Lund, Sweden", "hav"][..],
+                &["Lund, Sweden", "hav", "is"][..],
+            ),
+            (
+                "removed by the other program",
+                &["Lund", "Sweden", "is"],
+                &["hav"],
+                &["hav", "is"],
+            ),
+            (
+                "removed by the user",
+                &["is"],
+                &["Lund, Sweden", "hav"],
+                &["hav", "is"],
+            ),
+            (
+                "the last piece removed by the user",
+                &["Lund"],
+                &["Lund, Sweden", "hav"],
+                &["hav", "Lund"],
+            ),
+            (
+                "the first piece removed by the user",
+                &["Sweden", "is"],
+                &["Lund, Sweden", "hav"],
+                &["hav", "Sweden", "is"],
+            ),
+            (
+                "a piece left that the file already holds",
+                &["Lund"],
+                &["Lund, Sweden", "Lund", "hav"],
+                &["Lund", "hav"],
+            ),
+            (
+                "a piece left, twice",
+                &["Lund", "Lund"],
+                &["Lund, Sweden", "hav"],
+                &["hav", "Lund"],
+            ),
+            (
+                "a piece left of one the other program removed",
+                &["Lund"],
+                &["hav"],
+                &["hav"],
+            ),
+            (
+                "another entry of the other program with a comma",
+                &["Lund", "Sweden", "Oslo"],
+                &["Lund, Sweden", "Oslo, Norway"],
+                &["Lund, Sweden", "Oslo, Norway", "Oslo"],
+            ),
+        ] {
+            let mut metadata = subject(file);
+            edited(
+                &mut metadata,
+                &[changed_list(SUBJECT, &["Lund, Sweden"], wanted)],
+            );
+            assert_eq!(metadata, after(file, expected), "{what}");
+        }
+    }
+
+    /// Entries without anything to compare are the file's: they stay, and alone they count as none.
+    #[test]
+    fn a_changed_list_with_blank_entries_in_the_file() {
+        let mut metadata = subject(&["", "sol", "is"]);
+        edited(&mut metadata, &[changed_list(SUBJECT, &["", "sol"], &[])]);
+        assert_eq!(
+            changes(&metadata),
+            [(SUBJECT.to_string(), Some(list(&["", "is"])))]
+        );
+
+        let mut metadata = subject(&["", "sol"]);
+        edited(&mut metadata, &[changed_list(SUBJECT, &["sol"], &[])]);
+        assert_eq!(changes(&metadata), [(SUBJECT.to_string(), None)]);
+    }
+
+    /// An open conflict the window did not have leaves the list alone and is told, whether or not
+    /// the value is the one read (T711, U12d-Q12).
+    #[test]
+    fn a_changed_list_leaves_a_new_open_conflict_alone() {
+        for (read, wanted) in [
+            (&["sol", "hav"][..], &["sol", "hav", "is"][..]),
+            (&["sol", "hav"], &[]),
+            (&["sol"], &["sol", "is"]),
+            (&[], &["is"]),
+        ] {
+            let edits = [
+                changed_list(SUBJECT, read, wanted),
+                changed_list(SUBJECT, read, wanted),
+            ];
+            let mut metadata = subject_with_an_open_conflict();
+            edited(&mut metadata, &edits);
+            assert_eq!(metadata, subject_with_an_open_conflict(), "{read:?}");
+            assert_eq!(entries_left_alone(&metadata, &edits), [SUBJECT]);
+        }
+
+        // Another property's conflict is nothing to this one.
+        let mut metadata = subject_with_an_open_conflict();
+        let edits = [changed_list("dc:creator", &[], &["Anna"])];
+        edited(&mut metadata, &edits);
+        assert_eq!(
+            changes(&metadata),
+            [("dc:creator".to_string(), Some(list(&["Anna"])))]
+        );
+        assert!(entries_left_alone(&metadata, &edits).is_empty());
+    }
+
+    #[test]
+    fn a_changed_list_of_a_text_or_a_structure_list_is_unsupported() {
+        for property in ["photoshop:City", "Iptc4xmpExt:LocationCreated"] {
+            match apply_edits(&mut Metadata::new(), &[changed_list(property, &[], &["A"])]) {
+                Err(EditError::Unsupported(reason)) => {
+                    assert_eq!(reason, format!("{property} is not a list of entries"))
+                }
+                other => panic!("{property}: expected Unsupported, got {other:?}"),
+            }
+        }
+    }
+
+    /// The wanted entries are filled and cleaned as a `Set`'s before they are compared; those read
+    /// are given as they are (T711).
+    #[test]
+    fn a_changed_list_is_filled_before_it_is_compared() {
+        let values = VariableValues {
+            folder: "sol".to_string(),
+            ..Default::default()
+        };
+        let filled = |read: &[&str], wanted: &[&str]| {
+            fill_edits(&[changed_list(SUBJECT, read, wanted)], &values).unwrap()
+        };
+        // To an entry already there, to nothing beside others, and braces that are not variables.
+        assert_eq!(
+            filled(&["sol", "{a}"], &["sol", "{{a}}", "{folder}", "{make}"]),
+            [changed_list(SUBJECT, &["sol", "{a}"], &["sol", "{a}"])]
+        );
+        // Nothing filled: kept as given, repeats too.
+        assert_eq!(
+            filled(&["{x"], &["a", "a"]),
+            [changed_list(SUBJECT, &["{x"], &["a", "a"])]
+        );
+        // Emptied by the filling is no change; empty from the start empties the list.
+        assert_eq!(filled(&["sol"], &["{make}"]), []);
+        assert_eq!(
+            filled(&["sol"], &[]),
+            [changed_list(SUBJECT, &["sol"], &[])]
+        );
+        assert!(matches!(
+            fill_edits(&[changed_list(SUBJECT, &[], &["{nope}"])], &values),
+            Err(EditError::Variable(_))
+        ));
+
+        // The filled entry stands for the one read, which the other program has kept.
+        let mut metadata = subject(&["{a}", "sol", "hav"]);
+        edited(
+            &mut metadata,
+            &filled(&["sol", "{a}"], &["{folder}", "{{a}}", "is"]),
+        );
+        assert_eq!(
+            changes(&metadata),
+            [(
+                SUBJECT.to_string(),
+                Some(list(&["{a}", "sol", "hav", "is"]))
+            )]
+        );
     }
 
     const CITY: &str = "Iptc4xmpExt:City";

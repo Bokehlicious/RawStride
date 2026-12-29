@@ -9,13 +9,14 @@
 //! safe write uses Windows file operations, so the file is built on Windows only.
 #![cfg(windows)]
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use rawstride_metadata::edit::{Edit, EditError, EditOptions, EditReport, PositionEdit};
 use rawstride_metadata::iim::Fallback;
 use rawstride_metadata::journal::Journal;
-use rawstride_metadata::reconcile::IimDigest;
-use rawstride_metadata::safe_write::{NoImageCheck, WriteReport};
+use rawstride_metadata::reconcile::{FileKind, IimDigest};
+use rawstride_metadata::safe_write::{ImageCheck, NoImageCheck, WriteReport};
 use rawstride_metadata::value::{ConflictRule, LangAlt, PositionSource, StructValue, Value};
 use rawstride_metadata::variables::VariableError;
 use rawstride_metadata::write_plan::WriteNotice;
@@ -665,6 +666,271 @@ fn hierarchical_keywords_in_a_jpeg_are_kept_when_the_keywords_are_edited() {
     s.remove();
 }
 
+fn changed_list(property: &str, read: &[&str], wanted: &[&str]) -> Edit {
+    Edit::ChangedList {
+        property: property.to_string(),
+        read: read.iter().map(|entry| entry.to_string()).collect(),
+        wanted: wanted.iter().map(|entry| entry.to_string()).collect(),
+    }
+}
+
+/// A JPEG and a RAW, each in a folder of its own under `name`, with the target of its metadata.
+fn jpeg_and_raw(name: &str) -> [(Scratch, PathBuf, PathBuf); 2] {
+    let jpeg = Scratch::new(&format!("{name}-jpeg"));
+    let file = jpeg.jpeg();
+    let raw = Scratch::new(&format!("{name}-raw"));
+    let image = raw.raw();
+    let sidecar = raw.dir.join("TN0001.xmp");
+    [(jpeg, file.clone(), file), (raw, image, sidecar)]
+}
+
+/// Keywords and a creator that another program added after the read are kept beside what the user
+/// changed, and what it removed does not come back (T711, U12d-Q11).
+#[test]
+fn a_changed_list_keeps_the_entries_another_program_added_after_the_read() {
+    let mut et = exiftool();
+    for (s, image, target) in jpeg_and_raw("list-kept") {
+        write(
+            &mut et,
+            &target,
+            &[
+                "-XMP-dc:Subject=sol",
+                "-XMP-dc:Subject=hav",
+                "-XMP-dc:Creator=Anna",
+            ],
+        );
+        let Some(Value::List(read)) = read_value(&mut et, &image, "dc:subject") else {
+            panic!("precondition: a list of keywords");
+        };
+        // The other program: "hav" removed, "skog" added, Anna's name changed.
+        write(
+            &mut et,
+            &target,
+            &[
+                "-XMP-dc:Subject=sol",
+                "-XMP-dc:Subject=skog",
+                "-XMP-dc:Creator=Anna Berg",
+            ],
+        );
+        let read: Vec<&str> = read.iter().map(String::as_str).collect();
+        let edits = [
+            changed_list("dc:subject", &read, &["sol", "hav", "is"]),
+            changed_list("dc:creator", &["Anna"], &["Anna Ek"]),
+        ];
+        assert_edit(s.edit(&mut et, &image, &edits), written(&target), &[]);
+        assert_eq!(
+            read_value(&mut et, &image, "dc:subject"),
+            Some(list(&["sol", "skog", "is"])),
+            "{}",
+            image.display()
+        );
+        assert_eq!(
+            read_value(&mut et, &image, "dc:creator"),
+            Some(list(&["Anna Berg", "Anna Ek"]))
+        );
+        s.assert_clean();
+        s.remove();
+    }
+}
+
+/// While nobody else has changed the file, the write of a changed or an emptied list gives the
+/// same bytes as the `Set` or `Clear` did, with and without IIM, also from no value (T711).
+#[test]
+fn a_changed_list_of_an_unchanged_file_is_written_as_a_set_or_a_clear() {
+    let mut et = exiftool();
+    let xmp = ["-XMP-dc:Subject=Lund, Sweden", "-XMP-dc:Subject=hav"];
+    let both = [
+        "-XMP-dc:Subject=Lund, Sweden",
+        "-XMP-dc:Subject=hav",
+        "-IPTC:CodedCharacterSet=UTF8",
+        "-IPTC:Keywords=Lund, Sweden",
+        "-IPTC:Keywords=hav",
+    ];
+    let filled = &["Lund, Sweden", "hav"][..];
+    for (s, image, target) in jpeg_and_raw("list-bytes") {
+        for (tags, read) in [(&xmp[..], filled), (&both, filled), (&[], &[])] {
+            if tags.len() > 2 && image != target {
+                continue; // A sidecar has no IIM.
+            }
+            for wanted in [&["hav", "Lund", "Sweden", "is"][..], &[]] {
+                let as_today = if wanted.is_empty() {
+                    clear("dc:subject")
+                } else {
+                    set("dc:subject", list(wanted))
+                };
+                let what = format!("{} {tags:?} {wanted:?}", image.display());
+                // The same start for both: made once and put back.
+                let _ = std::fs::remove_file(&target);
+                if image == target {
+                    s.jpeg();
+                }
+                if !tags.is_empty() {
+                    write(&mut et, &target, tags);
+                }
+                let start = std::fs::read(&target).ok();
+                let first = s.edit(&mut et, &image, &[as_today]).unwrap();
+                let expected = std::fs::read(&target).ok();
+                match &start {
+                    Some(bytes) => std::fs::write(&target, bytes).unwrap(),
+                    None => {
+                        let _ = std::fs::remove_file(&target);
+                    }
+                }
+                let edits = [changed_list("dc:subject", read, wanted)];
+                let second = s.edit(&mut et, &image, &edits).unwrap();
+                assert_eq!(second, first, "{what}");
+                assert!(std::fs::read(&target).ok() == expected, "{what}");
+                assert_eq!(
+                    first.report == WriteReport::Unchanged,
+                    read.is_empty() && wanted.is_empty(),
+                    "{what}"
+                );
+            }
+        }
+        s.assert_clean();
+        s.remove();
+    }
+}
+
+/// A program that knows only IIM has added a keyword after the read. Without a checksum that is an
+/// open conflict, although the value is still the one read: nothing is written and it is told
+/// (U12d-Q12). With one, IIM is the newer and its keyword is kept (T711).
+#[test]
+fn a_keyword_added_only_in_iim_after_the_read_is_not_lost() {
+    let mut et = exiftool();
+    let s = Scratch::new("list-iim");
+    let file = s.jpeg();
+    let start = [
+        "-XMP-dc:Subject=sol",
+        "-IPTC:CodedCharacterSet=UTF8",
+        "-IPTC:Keywords=sol",
+    ];
+    let edits = [changed_list("dc:subject", &["sol"], &["sol", "is"])];
+
+    write(&mut et, &file, &start);
+    assert_eq!(
+        read_value(&mut et, &file, "dc:subject"),
+        Some(list(&["sol"]))
+    );
+    write(&mut et, &file, &["-IPTC:Keywords+=skog"]);
+    let before = std::fs::read(&file).unwrap();
+    let kept = WriteNotice::ConflictKept {
+        property: "dc:subject".to_string(),
+    };
+    assert_edit(
+        s.edit(&mut et, &file, &edits),
+        WriteReport::Unchanged,
+        std::slice::from_ref(&kept),
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+
+    // Beside another edit, which is written: told once, both sides as they were.
+    let beside = [set("photoshop:Headline", text("Rubrik")), edits[0].clone()];
+    let report = s.edit(&mut et, &file, &beside).unwrap();
+    assert_eq!(report.report, written(&file));
+    assert_eq!(
+        report.notices.iter().filter(|n| **n == kept).count(),
+        1,
+        "{:?}",
+        report.notices
+    );
+    assert_eq!(tag(&mut et, &file, "XMP-dc:Subject"), "sol");
+    assert_eq!(tag(&mut et, &file, "IPTC:Keywords"), "sol, skog");
+
+    // With a checksum.
+    s.jpeg();
+    write(&mut et, &file, &start);
+    write(&mut et, &file, &["-IPTCDigest=new"]);
+    write(&mut et, &file, &["-IPTC:Keywords+=skog"]);
+    let read = et.read_metadata(&file, Fallback::Windows1252).unwrap();
+    assert_eq!(read.state.digest, IimDigest::Differs, "precondition");
+    assert_edit(s.edit(&mut et, &file, &edits), written(&file), &[]);
+    assert_eq!(tag(&mut et, &file, "XMP-dc:Subject"), "sol, skog, is");
+    assert_eq!(tag(&mut et, &file, "IPTC:Keywords"), "sol, skog, is");
+    s.assert_clean();
+    s.remove();
+}
+
+/// Another program that saves `text` as the sidecar once, after the write has read its values.
+struct SavesOnce {
+    sidecar: PathBuf,
+    text: String,
+    attempts: Cell<usize>,
+}
+
+impl ImageCheck for SavesOnce {
+    fn release(&self, _image: &Path) {
+        self.attempts.set(self.attempts.get() + 1);
+        if self.attempts.get() == 1 {
+            std::fs::write(&self.sidecar, &self.text).unwrap();
+        }
+    }
+
+    fn release_for_move(&self, _image: &Path) {}
+
+    fn check_copy(&self, _: &Path, _: &Path, _: FileKind) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A keyword another program saves while the window's list is written is kept: the write starts
+/// over, and the list is compared again with the new values (T708, T711). Without a sidecar at the
+/// read, and with one from whose two keywords the user removes "hav".
+#[test]
+fn a_changed_list_written_from_a_new_start_keeps_the_other_programs_keyword() {
+    let packet = |keywords: &[&str]| {
+        let entries: String = keywords
+            .iter()
+            .map(|keyword| format!("<rdf:li>{keyword}</rdf:li>"))
+            .collect();
+        format!(
+            "<x:xmpmeta xmlns:x='adobe:ns:meta/'>\n\
+             <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n\
+             <rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/'>\n\
+             <dc:subject><rdf:Bag>{entries}</rdf:Bag></dc:subject>\n\
+             </rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n"
+        )
+    };
+    let mut et = exiftool();
+    let s = Scratch::new("list-new-start");
+    let raw = s.raw();
+    let sidecar = s.dir.join("TN0001.xmp");
+    for (read, wanted, theirs, expected) in [
+        (&[][..], &["is"][..], &["skog"][..], &["skog", "is"][..]),
+        (
+            &["sol", "hav"],
+            &["sol", "is"],
+            &["sol", "hav", "skog"],
+            &["sol", "skog", "is"],
+        ),
+    ] {
+        let _ = std::fs::remove_file(&sidecar);
+        if !read.is_empty() {
+            std::fs::write(&sidecar, packet(read)).unwrap();
+        }
+        let other = SavesOnce {
+            sidecar: sidecar.clone(),
+            text: packet(theirs),
+            attempts: Cell::new(0),
+        };
+        let result = et.write_edits_safely(
+            &raw,
+            &[changed_list("dc:subject", read, wanted)],
+            &EditOptions::default(),
+            &other,
+            &s.journal,
+        );
+        assert_edit(result, written(&sidecar), &[]);
+        assert_eq!(other.attempts.get(), 2, "the write starts over once");
+        assert_eq!(
+            read_value(&mut et, &raw, "dc:subject"),
+            Some(list(expected))
+        );
+        s.assert_clean();
+    }
+    s.remove();
+}
+
 /// Removes `p0test4` from the keywords of `file` and adds `p0test6`, with an Entries edit.
 fn rename_keyword(et: &mut ExifTool, s: &Scratch, file: &Path) {
     assert_edit(
@@ -907,6 +1173,27 @@ fn a_keyword_edit_of_a_qualified_list_is_not_written_and_says_so() {
     );
     assert_eq!(std::fs::read(&sidecar).unwrap(), before);
     assert_eq!(std::fs::read(&raw).unwrap(), FAKE_RAW);
+    s.assert_clean();
+    s.remove();
+}
+
+/// The same for the window's edit of the list, with the entries read and with others (T711).
+#[test]
+fn a_changed_list_with_qualifiers_is_not_written_and_says_so() {
+    let mut et = exiftool();
+    let s = Scratch::new("qualified-changed");
+    let (raw, sidecar) = raw_with_qualified_subject(&s);
+    let before = std::fs::read(&sidecar).unwrap();
+    for read in [&["San Francisco", "cat"][..], &["cat"]] {
+        for wanted in [&["cat", "dog"][..], &[]] {
+            assert_edit(
+                s.edit(&mut et, &raw, &[changed_list("dc:subject", read, wanted)]),
+                WriteReport::Unchanged,
+                &[qualifiers_kept()],
+            );
+            assert_eq!(std::fs::read(&sidecar).unwrap(), before);
+        }
+    }
     s.assert_clean();
     s.remove();
 }
