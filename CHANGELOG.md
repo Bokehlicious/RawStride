@@ -106,7 +106,7 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - Two changes to one image are saved one after the other also when its folder is spelled with
   different upper and lower case, such as `D:\Photos` and `d:\photos`; before, one of them could be
   lost.
-- A star key saves only the stars, and a color label key only the label. Before, the other of the two was
+- A star key saves only the stars, and a colour label key only the label. Before, the other of the two was
   saved as RawStride showed it, so what another program had set since the folder was read was lost.
 - Undoing a rejection (X) gives back the image's stars also when X was pressed before the folder had been
   read, and leaves a label that was set after it.
