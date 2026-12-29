@@ -830,9 +830,10 @@ Items a user cannot notice. Read when a task in the area is written.
   while the index's own batches succeed, image records can be left under a folder the catalog
   does not list, and nothing removes them. (T464's review, 2026-12-06.) A task only if seen in
   use.
-- *The window's own reads count only through input:* the window's metadata, sort and filter reads
-  on the disk make the index give way only through the key, click or scroll that started them and
-  the 5 s after (K-Q43). (T466's review, 2026-12-06.) A task only if seen in use.
+- *RawStride's other reads count only through input:* the info panel's, sort and filter reads on the
+  disk make the index give way only through the key, click or scroll that started them and the 5 s
+  after (K-Q43). The metadata window's read counts until it is answered (T714). (T466's review,
+  2026-12-06.) A task only if seen in use.
 - *A folder opened during a long Update Catalog:* its folder check reads the folder's new images
   between the change check's chunks, and the change check reads them again later (it listed
   before, and its own reads are not filtered). Costs time only. (T469's review, 2026-12-07.) A
