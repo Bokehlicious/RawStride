@@ -40,10 +40,10 @@ dropped is removed; git history and `done/` keep it.
   hard disk and almost a minute for an ORF on an external one (reported to the owner, 2026-12-29; not reproduced).
   The folders held about 2000 CR3 and about 300 ORF, and the user did not use the catalog. *Details:* no single cause
   was found. Since then the window does not wait for the folder's read (T712), and a CR3 is read without its image
-  data, 3 MB instead of 23 (T713); an ORF was about 3 MB before too. Still possible: other readers of the same hard
-  disk at the time (T715: visible thumbnails, the loupe's whole RAW files, the histogram, every file of the folder when
-  it is sorted by capture time), a sleeping disk, and ExifTool's first real read under a virus scan. To find out: open
-  the folder, wait for the thumbnails, press M; then the same in another folder on that disk.
+  data, 3 MB instead of 23 (T713); an ORF was about 3 MB before too. RawStride's other reads (the catalog's,
+  thumbnails, the loupe's neighbours, the histogram, capture times) wait for the window (T714, T715); one already
+  under way is finished first. Still possible: a sleeping disk, and ExifTool's first real read under a virus scan. To
+  find out: open the folder, wait for the thumbnails, press M; then the same in another folder on that disk.
 - **A CR3's fast read is not yet compared on the owner's own files.** *You notice:* nothing, unless a value were
   missing in a CR3. *Details:* three public samples gave every tag the same (T713). To be run once at the PC, with
   `PW_TESTDATA`: `real_cr3_files_give_the_same_tags_without_their_image_data`. This item goes when it has passed.
@@ -888,6 +888,10 @@ Items a user cannot notice. Read when a task in the area is written.
 
 ### Tests that fail now and then
 
+- `every_view_is_converted_to_the_display_after_its_reduction_and_the_focus_map_is_not` (`rawstride-viewcore`,
+  `core.rs`) waits 200 ms and then compares counts that the workers still change. With 24 copies at once on Linux it
+  failed in 33 of 288 runs without T715 and 21 of 288 with it; not seen on GitHub. To be corrected with the next
+  change of these tests.
 - `a_folder_being_changed_refuses_the_write_until_something_is_changed` (`main.rs`, T686) failed
   once on GitHub (Windows, run 51644625015): "expected painted text The 2 marked", in its last
   change. It passed in the two runs before. The cause is not known: 72 runs on Linux under load
