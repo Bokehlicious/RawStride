@@ -20,7 +20,7 @@ rows (`library_catalog.rs`, `draw_collection_rows`); a collection's tab (`Catalo
 Five tasks (four until task 3 was split), one hand check after the last. No collection file from before is converted or changed
 by being read.
 
-1. **The groups in the file** (T717; `rawstride`, `smart_collections.rs`). The user notices nothing yet.
+1. **The groups in the file** (T717, done; `rawstride`, `smart_collections.rs`). The user notices nothing yet.
    Groups with a name, an identity and a place; a collection's place; making, renaming, moving and
    removing a group; moving a collection.
    - One save writes the whole of a change: removing a group and moving its content up is never
@@ -112,6 +112,7 @@ by being read.
      collections with one name are named as two (`save_followed_folders` joins them today).
    - Chain review: Move to Group… works for a collection that cannot be opened and leaves its rules as
      they are in the file.
+   - The texts of T717's refusals: a group's name taken, the place gone, a group moved into itself.
    - Every refusal says why, as K-Q184, K-Q208, K-Q217 and K-Q210 do for a collection: the file changed by
      another program, the catalog closed, the group gone while the window was open.
    - A new collection's row is seen: the groups above it are unfolded. A new group opens no tab.
