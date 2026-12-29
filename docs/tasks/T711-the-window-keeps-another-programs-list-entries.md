@@ -1,4 +1,4 @@
-# T711. The metadata window keeps list entries another program has added — Blocked
+# T711. The metadata window keeps list entries another program has added — Open
 
 - **Why:** the owner wants no information already in the metadata to be lost (2026-12-25), and approved this task 2026-12-29; found by T708's cold read. A changed list field, such as Keywords, is written as the
   whole list the window shows (`field_edit`, `Edit::Set`). What another program added to the file after the window read it is then lost. T708 does not help: the programs need not save at the same time.
@@ -13,10 +13,10 @@
        The other wanted ones that are missing come last, in order, each once. Exact text, as `Edit::Entries` (U12d-Q1). An empty result clears.
   2. **Variables** are filled in the wanted entries before anything is compared, and the list is cleaned as a `Set`'s. The entries the user did not type are escaped, as today; those read are given as they are. A wanted list that was not empty and that the
      filling empties is no change, as today.
-  3. **The window sends it** for a changed list field of the window's image, also when it is emptied, Creator too (`collect`). The form keeps the read list beside its text (`FieldState`). **The owner is asked about Creator: two programs that change the same name give two names.** `field_edit` still gives a `Set` to the template window and Save as Template….
+  3. **The window sends it** for a changed list field of the window's image, also when it is emptied, Creator too (`collect`). The form keeps the read list beside its text (`FieldState`). When both programs have changed the same creator, both names are kept, the file's first (ADR 0017 U12d-Q11). `field_edit` still gives a `Set` to the template window and Save as Template….
   4. **A property with an open conflict in what the window read** is sent as `Set` or `Clear`, as today: the user has decided it (Q1).
   5. **An open conflict that is new at the write** (the window had none; another program changed only one of XMP and IIM in a file without an IIM checksum) leaves the property alone and gives `ConflictKept`, as U12d-Q6 does for a marked image, also when nothing
-     else is written (`entries_left_alone`). This holds also when the value read is unchanged: with only IIM changed it is still XMP's, and setting the list would remove the new IIM entry. **The owner is asked: what was typed must then be typed again.** The window's image is read again after the write and shows the conflict.
+     else is written (`entries_left_alone`). This holds also when the value read is unchanged: with only IIM changed it is still XMP's, and setting the list would remove the new IIM entry. What was typed in that field is typed again (U12d-Q12). The window's image is read again after the write and shows the conflict.
   6. **"Apply to {n} Marked":** the window's image gets this edit; the others get `Edit::Entries`, as today.
 - **Not changed:** texts, dates, choices, contact fields and structure lists (places, persons, artworks: Q-E33); the import; templates applied from the menu; the golden answers; all texts for the user.
 - **Accepted:** when the lists differ, a new order or an entry put in the middle is not kept: the file's order stands and new entries come last. Two entries that differ only in upper and lower case are two entries, as today. Of two equal entries in the file both stay when the user removes one. A list whose conflict the user decides in the window (point 4) is written whole, also over what came meanwhile.
@@ -34,3 +34,4 @@
 |---|---|---|
 | 2026-12-29 | Blocked | Written by the reviewer from the code. Waits for its cold read |
 | 2026-12-29 | Blocked | Cold read: it can be built in the listed files. Corrected in the text: the conflict is checked first (an entry in IIM could be lost), what "those read" means, entries with a comma, what is accepted. Two questions wait for the owner: Creator, and what was typed when a new conflict is found. Other losses found beside the task are in `known-limits.md` |
+| 2026-12-29 | Open | The owner's answers: U12d-Q11 and U12d-Q12 in ADR 0017 |
