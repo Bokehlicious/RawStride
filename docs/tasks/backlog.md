@@ -33,6 +33,24 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
     and nothing written before the user accepts.
   - *Which fields:* Location Created, the older City and Country fields, or both.
 
+- **More variables in the metadata window** (owner, 2026-12-29, from users' feedback; ADR 0017 U13-Q9). Today
+  there are `{date}`, `{year}`, `{month}`, `{day}`, `{time}`, `{make}`, `{model}`, `{name}` and `{folder}`, the
+  same in templates. To decide then:
+  - *Which ones:* the feedback names none. Possible groups: the exposure (lens, focal length, aperture, shutter
+    speed, ISO), the image's other fields (City, Creator, Headline), a running number, and parts of the date
+    such as the month's name.
+  - *What an image without the value gets:* nothing, as `{make}`, or a stop with a message, as `{date}`.
+  - *A field that takes another field's value:* which value it gets when both are changed in the same write.
+
+- **Code replacements while captioning** (owner, 2026-12-29, from users' feedback; "not yet placed" in ADR 0017).
+  The user types a short code in a metadata field and it becomes a longer text from the user's own list, for
+  example a player's number that becomes the name and the team. To decide then:
+  - *The list:* a text file the user makes, with a code and its text on each line; whether several can be used
+    at once, and whether one code can give several texts.
+  - *The typing:* what marks a code in the text, when it is replaced (while typing or at OK), and what an
+    unknown code does. It must not be confused with the variables' `{` and `}`.
+  - *Where:* the metadata window only, or templates and "Apply to {n} Marked" too.
+
 - **Stars set in the camera shown** (owner, 2026-12-20; found by T630's cold read). Sony ARW and
   Canon CR3 files carry the stars set in the camera. Today the contact sheet, the catalog and the
   filters read the sidecar only (`rawstride-metadata` `read_folder_values`), while the metadata
