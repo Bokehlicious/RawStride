@@ -1,4 +1,4 @@
-# T712. The metadata window does not wait for the whole folder's read — Blocked
+# T712. The metadata window does not wait for the whole folder's read — Open
 
 - **Why:** the owner, 2026-12-29, after a user's report: after a folder was opened, M took about 15 seconds for a CR3 on an internal hard disk and almost a minute for an ORF on an external one; the next image was faster. Not reproduced, and the cause in
   that user's case is not proven. In the code: the shell reads a folder's stars, labels, turns and times in one request (`MetadataCache::begin`, `Request::Read`), and the worker runs its requests one at a time in order. Every JPEG, TIFF and DNG of the folder is
@@ -16,7 +16,7 @@
   5. **Both loops** (`run_serial` and `run_pooled`) do this; in the pooled one a read still waits for every earlier write (T266).
   6. **When the worker is dropped** during a folder's read it ends after the chunk under way, not after the whole folder: no answer for that read, and nothing kept is run. `run_serial` gets `stopped` too, and the module's comments follow.
 - **Not changed:** the numbers' meaning (a read has seen the writes with lower numbers and none with higher); `ReadAgain`; the reads with progress of their own (`read_chunks`); the filter's values, already 10 at a time; the catalog's worker.
-- **Accepted:** a write, for example OK in the window, still waits for the folder's read. **The owner is asked:** so does M after a star, a label, a turn or another write made while the folder is still read. The first start of ExifTool is not made faster.
+- **Accepted:** a write, for example OK in the window, still waits for the folder's read. So does M after a star, a label, a turn or another write made while the folder is still read, also when the write was for another image (owner, 2026-12-29). The first start of ExifTool is not made faster.
 - **Edge cases:** an empty read; 1, 10 and 11 images; two RAW files with one sidecar in different chunks; ExifTool ends in the middle of the read; a `ReadMetadata` for an image of the folder's own list, and one whose image is gone; a write and then a `ReadMetadata` of the same image; two folder reads after each other (the user changes folder); a delete, a write and a delete sent during a folder's read; the queue is full when M is pressed; the event queue is full.
 - **Tests to add:** each point and edge case with the fake backend, which records the calls in order and is held between chunks by a channel, never by time (`docs/TESTING.md` §4.8); a folder read in chunks gives the same as in one call, with ExifTool.
 - **Tests that change:** only those that count or name the backend's calls for a read of more than 10 images. The report names each.
@@ -29,3 +29,4 @@
 |---|---|---|
 | 2026-12-29 | Blocked | Written by the reviewer from the code. Waits for its cold read |
 | 2026-12-29 | Blocked | Cold read: the diagnosis holds for a folder with many JPEGs, and the files listed are enough. Corrected in the text: when a kept command takes effect (a delete could use an old listing), what counts as a read, the full queue, the promise to the user, the stop. 300 small JPEGs take the same time in groups of 10 as in one call. One question waits for the owner: M after a write |
+| 2026-12-29 | Open | The owner's answer: M waits after a write, as today |
