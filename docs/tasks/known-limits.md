@@ -61,10 +61,11 @@ dropped is removed; git history and `done/` keep it.
   position while the metadata window is open; you change a place in Location Created there, and the old position
   is back. *Details:* the window writes the position it read back into the first place (`keep_location_position`).
   Read in the code, not tried (T711's cold read). To be taken up with the lists of places (ADR 0032 Q-E33).
-- **A keyword another program saved only among the hierarchical keywords is lost.** *You notice:* it is gone from
-  that program's keyword list after you change the keywords in RawStride. *Details:* a flat
-  `lr:hierarchicalSubject` gets the same list as Keywords (ADR 0007 §8 Q15); one with levels is left alone. Read in
-  the code, not tried (T711's cold read).
+- **Keywords are not saved when another program stored the hierarchical list in another form.** *You notice:* a
+  message that the image was not saved; the file is as it was. *Details:* when a flat `lr:hierarchicalSubject` is one
+  text, or an ordered list, ExifTool warns `[minor] Fixed incorrect list type` at the write, and the safe write
+  refuses warnings it does not know. Tried on a made-up file (T716); not seen in a real one. Accepting the
+  warning is the owner's choice, as ADR 0007 D17–D19.
 - **A keyword shortened to exactly its first 64 bytes is not saved.** *You notice:* when that is the only change of
   the keywords, the long one is still there, without a message. *Details:* `set_if_changed` counts the text and its
   cut form in IIM as equal. Read in the code, not tried (T711's cold read).
@@ -106,9 +107,9 @@ dropped is removed; git history and `done/` keep it.
 - **Keywords and ratings of other programs** (independent review of T205, 2026-11-19; stays,
   owner, after P0b's hand check): a keyword that itself holds `|` is copied into a flat
   `lr:hierarchicalSubject`, which then reads as nested and is kept unchanged from then on (none of
-  68,647 keywords in ADR 0030's K0 sample holds `|`); flat entries of `lr:hierarchicalSubject`
-  that are not among the keywords are replaced when the keywords are written (ADR 0007 §8, Q15,
-  as decided); `XMP-microsoft:Rating` and `XMP-microsoft:RatingPercent` (Windows Explorer's) are
+  68,647 keywords in ADR 0030's K0 sample holds `|`); an old flat entry of
+  `lr:hierarchicalSubject` that another program left behind stays (ADR 0007 Q24, as decided);
+  `XMP-microsoft:Rating` and `XMP-microsoft:RatingPercent` (Windows Explorer's) are
   not in ADR 0007 §6.3 and stay as they are when RawStride writes a rating: taken up if Windows
   Explorer is seen showing a stale rating.
 - **Creating Exif in a JPEG was measured on JFIF only** (independent review of T233,

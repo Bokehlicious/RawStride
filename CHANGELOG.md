@@ -129,6 +129,10 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   the capture time shown are read again from the file.
 - Changing a list in the metadata window, such as the keywords, keeps what another program has added to it
   while the window was open, and does not bring back what that program removed.
+- A keyword that another program has saved only in its list of hierarchical keywords stays there when the
+  keywords are changed in RawStride. One that you remove or rename still goes from both lists.
+- An empty entry in a list, such as the keywords, no longer makes the entries before it disappear when the
+  list is changed. Empty entries are not saved.
 
 #### TIFF files
 
