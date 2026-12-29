@@ -187,6 +187,7 @@ fn run(mode: &str) {
 
 type FakeImages = HashMap<PathBuf, std::result::Result<Metadata, String>>;
 type BeforeRead = Arc<dyn Fn(&[PathBuf]) + Send + Sync>;
+type BeforeOrientation = Arc<dyn Fn(&Path) + Send + Sync>;
 
 /// What a write of the fake does: whether it says that it started over, and its answer.
 #[derive(Clone, Debug)]
@@ -208,9 +209,12 @@ pub(crate) struct FakeFactory {
     capture_times: HashMap<PathBuf, ImageTime>,
     failed_batch: Option<PathBuf>,
     before_read: Option<BeforeRead>,
+    before_orientation: Option<BeforeOrientation>,
     kept: Option<PathBuf>,
     writes: Arc<Mutex<VecDeque<FakeWrite>>>,
     again: Option<FakeAgain>,
+    folder_values: Arc<FolderValues>,
+    fallbacks: Arc<Mutex<Vec<Fallback>>>,
 }
 
 impl FakeFactory {
@@ -225,10 +229,19 @@ impl FakeFactory {
             capture_times: HashMap::new(),
             failed_batch: None,
             before_read: None,
+            before_orientation: None,
             kept: None,
             writes: Arc::default(),
             again: None,
+            folder_values: Arc::default(),
+            fallbacks: Arc::default(),
         }
+    }
+
+    /// What a folder's read gives, for the images it asks for.
+    pub(crate) fn with_folder_values(mut self, values: FolderValues) -> Self {
+        self.folder_values = Arc::new(values);
+        self
     }
 
     /// The next writes, of any kind and by any instance, do these things in turn.
@@ -269,17 +282,29 @@ impl FakeFactory {
         self
     }
 
-    /// Fails the whole time and position batch whose first image is `first`.
+    /// Fails the whole batch of a folder's read, or of times and positions, whose first image is
+    /// `first`.
     pub(crate) fn with_failed_batch(mut self, first: PathBuf) -> Self {
         self.failed_batch = Some(first);
         self
     }
 
+    /// Called with the images of a read of many (a folder's values, metadata, or times and
+    /// positions) after it is logged and before it is answered.
     pub(crate) fn before_read(
         mut self,
         before_read: impl Fn(&[PathBuf]) + Send + Sync + 'static,
     ) -> Self {
         self.before_read = Some(Arc::new(before_read));
+        self
+    }
+
+    /// Called with the image of an orientation write before the write is done.
+    pub(crate) fn before_orientation(
+        mut self,
+        before_orientation: impl Fn(&Path) + Send + Sync + 'static,
+    ) -> Self {
+        self.before_orientation = Some(Arc::new(before_orientation));
         self
     }
 
@@ -290,6 +315,11 @@ impl FakeFactory {
 
     pub(crate) fn log(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.log)
+    }
+
+    /// The fallback each read of one image's metadata was given, in order.
+    pub(crate) fn fallbacks(&self) -> Arc<Mutex<Vec<Fallback>>> {
+        Arc::clone(&self.fallbacks)
     }
 }
 
@@ -308,10 +338,13 @@ impl BackendFactory for FakeFactory {
             capture_times: self.capture_times.clone(),
             failed_batch: self.failed_batch.clone(),
             before_read: self.before_read.clone(),
+            before_orientation: self.before_orientation.clone(),
             kept: self.kept.clone(),
             writes: Arc::clone(&self.writes),
             started_over: false,
             again: self.again.clone(),
+            folder_values: Arc::clone(&self.folder_values),
+            fallbacks: Arc::clone(&self.fallbacks),
         }))
     }
 }
@@ -325,10 +358,13 @@ pub(crate) struct FakeBackend {
     capture_times: HashMap<PathBuf, ImageTime>,
     failed_batch: Option<PathBuf>,
     before_read: Option<BeforeRead>,
+    before_orientation: Option<BeforeOrientation>,
     kept: Option<PathBuf>,
     writes: Arc<Mutex<VecDeque<FakeWrite>>>,
     started_over: bool,
     again: Option<FakeAgain>,
+    folder_values: Arc<FolderValues>,
+    fallbacks: Arc<Mutex<Vec<Fallback>>>,
 }
 
 impl FakeBackend {
@@ -377,6 +413,39 @@ impl FakeBackend {
     }
 }
 
+/// The entries of `values` for `images`.
+fn asked<T: Clone>(values: &HashMap<PathBuf, T>, images: &[PathBuf]) -> HashMap<PathBuf, T> {
+    images
+        .iter()
+        .filter_map(|image| Some((image.clone(), values.get(image)?.clone())))
+        .collect()
+}
+
+/// The answer for an image with this entry in [`FakeFactory::with_images`].
+fn metadata_read(stored: Option<&std::result::Result<Metadata, String>>) -> Result<MetadataRead> {
+    match stored {
+        Some(Ok(metadata)) => Ok(MetadataRead {
+            reconciled: Reconciled {
+                metadata: metadata.clone(),
+                notices: Vec::new(),
+                suggested_date_created: None,
+            },
+            file_notices: Vec::new(),
+            state: FileState {
+                kind: FileKind::Jpeg,
+                iim_present: false,
+                iim_charset: CodedCharset::Absent,
+                iim_values: Vec::new(),
+                digest: IimDigest::Missing,
+                exif_present: Default::default(),
+                xmp_present: Default::default(),
+            },
+        }),
+        Some(Err(error)) => Err(Error::ExifTool(error.clone())),
+        None => Err(Error::ExifTool("fake backend".to_string())),
+    }
+}
+
 impl MetadataBackend for FakeBackend {
     fn version(&mut self) -> Result<ToolVersion> {
         self.version.clone().map_err(Error::ExifTool)
@@ -387,8 +456,23 @@ impl MetadataBackend for FakeBackend {
     }
 
     fn read_folder_values(&mut self, images: &[PathBuf]) -> Result<FolderValues> {
+        let already_broken = self.is_broken();
         self.record("read_folder_values", images.first().map(PathBuf::as_path));
-        Ok(FolderValues::default())
+        if already_broken {
+            return Err(Error::ExifTool("fake backend: process is broken".into()));
+        }
+        if let Some(before_read) = &self.before_read {
+            before_read(images);
+        }
+        if self.failed_batch.is_some() && images.first() == self.failed_batch.as_ref() {
+            return Err(Error::ExifTool("fake backend: batch failed".into()));
+        }
+        Ok(FolderValues {
+            ratings: asked(&self.folder_values.ratings, images),
+            orientations: asked(&self.folder_values.orientations, images),
+            capture_times: asked(&self.folder_values.capture_times, images),
+            preserved_names: asked(&self.folder_values.preserved_names, images),
+        })
     }
 
     fn read_values_again(&mut self, image: &Path) -> Result<FolderValues> {
@@ -405,9 +489,10 @@ impl MetadataBackend for FakeBackend {
         std::mem::take(&mut self.started_over)
     }
 
-    fn read_metadata(&mut self, image: &Path, _fallback: Fallback) -> Result<MetadataRead> {
+    fn read_metadata(&mut self, image: &Path, fallback: Fallback) -> Result<MetadataRead> {
         self.record("read_metadata", Some(image));
-        Err(Error::ExifTool("fake backend".to_string()))
+        self.fallbacks.lock().unwrap().push(fallback);
+        metadata_read(self.images.lock().unwrap().get(image))
     }
 
     fn read_metadata_many(
@@ -435,27 +520,7 @@ impl MetadataBackend for FakeBackend {
         images
             .iter()
             .map(|image| {
-                let result = match stored.get(image) {
-                    Some(Ok(metadata)) => Ok(MetadataRead {
-                        reconciled: Reconciled {
-                            metadata: metadata.clone(),
-                            notices: Vec::new(),
-                            suggested_date_created: None,
-                        },
-                        file_notices: Vec::new(),
-                        state: FileState {
-                            kind: FileKind::Jpeg,
-                            iim_present: false,
-                            iim_charset: CodedCharset::Absent,
-                            iim_values: Vec::new(),
-                            digest: IimDigest::Missing,
-                            exif_present: Default::default(),
-                            xmp_present: Default::default(),
-                        },
-                    }),
-                    Some(Err(error)) => Err(Error::ExifTool(error.clone())),
-                    None => Err(Error::ExifTool("fake backend".to_string())),
-                };
+                let result = metadata_read(stored.get(image));
                 (image.clone(), result)
             })
             .collect()
@@ -525,6 +590,9 @@ impl MetadataBackend for FakeBackend {
         _checks: &dyn ImageCheck,
         _journal: &Journal,
     ) -> std::result::Result<WriteReport, EditError> {
+        if let Some(before_orientation) = &self.before_orientation {
+            before_orientation(image);
+        }
         self.written("write_orientation_safely", image)
     }
 

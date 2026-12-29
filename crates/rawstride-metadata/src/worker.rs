@@ -6,13 +6,23 @@
 //!
 //! Several write processes (ADR 0007 §9.6 point 2, Q18; T266): [`WriteSetup::write_processes`]
 //! is the number of ExifTool processes that write (1..=4). With 1 the worker thread runs every
-//! request itself, one at a time and in order. With more, and a setup, the worker thread starts
-//! a [`WritePool`] of that many processes at its first write and gives it the rating, orientation,
-//! capture time, edit and template writes, each its own safe-write transaction, keyed by its image
-//! ([`write_key`]); it keeps its own process for everything else. Writes of different images may
+//! request itself, one at a time and in order, except for a metadata read during a folder's read
+//! (below). With more, and a setup, the worker thread starts a [`WritePool`] of that many processes
+//! at its first write and gives it the rating, orientation, capture time, edit and template writes,
+//! each its own safe-write transaction, keyed by its image ([`write_key`]); it keeps its own process for everything else. Writes of different images may
 //! then answer in another order than they were asked; writes of one image keep their order, and a
 //! request that is not a write starts only when every earlier write has answered and its event
 //! has been sent.
+//!
+//! A folder's read ([`MetadataWorker::read_ratings`]) opens many files, so it is done in chunks of
+//! 10 images and answered once, when all are read (T712). Between two chunks the worker takes what
+//! has come into its queue, at most as many commands as the queue holds, and keeps it in order. One
+//! [`MetadataWorker::read_metadata`] then runs at once, if only reads were sent between the
+//! folder's read and it. Everything else runs after the folder's read, in order; nothing goes
+//! before a write, a move, a delete or new options sent earlier.
+//!
+//! When the worker is dropped, a folder's read ends after the chunk being read, without an answer,
+//! and no request that has not started is run, with one write process or several.
 //!
 //! A rating is written through the write plan and the safe write (ADR 0007 §9, §15; T91):
 //! [`ExifTool::write_rating_safely`](crate::ExifTool::write_rating_safely) with the [`WriteSetup`]
@@ -61,9 +71,9 @@
 //! - [`MetadataWorker::set_options`] changes the [`EditOptions`] without an event. The worker
 //!   starts with the setup's options (the default without a setup); every request queued after
 //!   `set_options` uses the new options for rating writes, capture time writes, edits, template
-//!   writes and reads (the `fallback`). Requests are taken from the queue in order, so a request
+//!   writes and reads (the `fallback`). They change when its turn in the queue comes, so a request
 //!   queued before it uses the old options (with several write processes too: a write takes the
-//!   options current when it is taken from the queue).
+//!   options current when its turn comes).
 //!
 //! Moving an image with its companion files (ADR 0017 §2.6, step U9b; T170):
 //! - [`MetadataWorker::move_image`] finds the image's group with [`relocate::companions`],
@@ -95,13 +105,13 @@
 //!   request here: a large folder would hold back the writes.
 //!
 //! A move or a delete sent after a rating write of the same image runs after it, and its event
-//! comes after the write's: with one write process because requests run in order, with several
-//! because a request that is not a write waits for every earlier write's event. Moves and deletes
-//! do not use ExifTool; without a [`WriteSetup`] (no `checks` to release the sessions) the moves
+//! comes after the write's: with one write process because nothing goes before a write, with
+//! several because a request that is not a write waits for every earlier write's event. Moves and
+//! deletes do not use ExifTool; without a [`WriteSetup`] (no `checks` to release the sessions) the moves
 //! and `delete_image` fail with [`NO_JOURNAL`] and nothing is moved or deleted. `prepare_delete`
 //! and `delete_folder` work without a setup; `delete_folder` releases nothing, its caller does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -138,6 +148,10 @@ const REQUEST_CAPACITY: usize = 8;
 
 /// The images in one chunk of a read with progress.
 const READ_CHUNK: usize = 50;
+
+/// The images in one chunk of a folder's read. A metadata read waits for at most the chunk being
+/// read, so this is smaller than [`READ_CHUNK`] (T712).
+const FOLDER_READ_CHUNK: usize = 10;
 
 type CatalogRead = (PathBuf, std::result::Result<CatalogValues, String>);
 
@@ -465,6 +479,39 @@ impl Command {
             },
         }
     }
+
+    /// Whether a metadata read sent after this command may run before it, during a folder's read
+    /// (T712): only when it changes neither files nor options.
+    fn is_read(&self) -> bool {
+        match self {
+            Self::SetOptions(_) => false,
+            Self::Run(request) => match request {
+                Request::ReadFilterValues { .. }
+                | Request::ReadPositions { .. }
+                | Request::ReadTimesAndPositions { .. }
+                | Request::ReadCatalogValues { .. }
+                | Request::Read { .. }
+                | Request::ReadAgain { .. }
+                | Request::ReadMetadata { .. }
+                | Request::ReadFocusPoint { .. }
+                | Request::ReadEditorCrop { .. }
+                | Request::ReadCameraData { .. } => true,
+                #[cfg(windows)]
+                Request::ChangeFolder { .. }
+                | Request::UndoFolderChange { .. }
+                | Request::DeleteFolder { .. } => false,
+                Request::Write { .. }
+                | Request::WriteOrientation { .. }
+                | Request::WriteCaptureTime { .. }
+                | Request::WriteEdits { .. }
+                | Request::ApplyTemplate { .. }
+                | Request::Move { .. }
+                | Request::MoveBack { .. }
+                | Request::PrepareDelete { .. }
+                | Request::Delete { .. } => false,
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -583,7 +630,8 @@ enum Request {
 ///
 /// With one write process ([`WriteSetup::write_processes`]) every request runs in order. With
 /// several (T266), writes of different images may answer in another order than they were asked,
-/// while one image's writes, and everything sent after a write, keep their order.
+/// while one image's writes, and everything sent after a write, keep their order. In both cases
+/// [`MetadataWorker::read_metadata`] may answer before a folder's read sent earlier (T712).
 ///
 /// The worker recovers on its own: if ExifTool cannot be started, the start is retried with the
 /// next request, and if it crashes or its output stream breaks, the process is discarded and a
@@ -596,8 +644,8 @@ pub struct MetadataWorker {
     next_id: RequestId,
     /// Set once by the worker thread after its first start (T94).
     version: Arc<OnceLock<VersionResult>>,
-    /// Set when the worker is dropped: with several write processes the worker thread takes no
-    /// further request from the queue (T266).
+    /// Set when the worker is dropped: the worker thread then runs no further request, and ends a
+    /// folder's read after the chunk being read (T266, T712).
     stopped: Arc<AtomicBool>,
     interrupt: Option<Arc<ProcessInterrupt>>,
 }
@@ -733,6 +781,8 @@ impl MetadataWorker {
     }
 
     /// Queues a batch read without blocking. The bounded queue reports back-pressure explicitly.
+    /// It is read in chunks and answered once with [`Event::RatingsRead`], when all are read; a
+    /// [`MetadataWorker::read_metadata`] sent after it may be answered first (T712).
     pub fn read_ratings(
         &mut self,
         images: Vec<PathBuf>,
@@ -798,7 +848,9 @@ impl MetadataWorker {
     }
 
     /// Queues a read of all metadata of `path` without blocking (T98). It is read with the
-    /// current options' `fallback` and answered with [`Event::MetadataRead`].
+    /// current options' `fallback` and answered with [`Event::MetadataRead`]. During a folder's
+    /// read it does not wait for the whole folder, unless something other than a read was sent
+    /// between the two (T712).
     pub fn read_metadata(&mut self, path: PathBuf) -> std::result::Result<RequestId, SubmitError> {
         let id = self.next_request_id();
         self.submit(Request::ReadMetadata { id, path })?;
@@ -1051,21 +1103,87 @@ impl OwnProcess<'_> {
     }
 
     /// Runs `request` with the worker thread's backend when needed. A failed start is retried
-    /// with the next backend request, and a broken instance is dropped after the request.
+    /// with the next backend request, and a broken instance is dropped after the request. `false`
+    /// when the worker is to end: the event receiver is gone, or a folder's read was stopped.
     fn handle(
         &mut self,
         setup: Option<&WriteSetup>,
         options: &EditOptions,
         request: Request,
+        incoming: &mut Incoming<'_>,
         events: &SyncSender<Event>,
     ) -> bool {
-        let event = handle(self, setup, options, request, events);
+        let event = handle(self, setup, options, request, incoming, events);
         self.discard_broken();
         event.is_some_and(|event| events.send(event).is_ok())
     }
 }
 
-/// The worker loop: runs until the request sender is dropped or the event receiver is gone.
+/// The commands sent to the worker thread: those it has taken from the queue and kept during a
+/// folder's read, then the queue itself (T712).
+struct Incoming<'a> {
+    requests: &'a Receiver<Command>,
+    /// Oldest first, all older than what is in the queue; at most [`REQUEST_CAPACITY`]. What a
+    /// command does when it is taken is done when [`Incoming::next`] or [`Incoming::try_next`]
+    /// gives it.
+    kept: VecDeque<Command>,
+    /// Set when the worker is dropped.
+    stopped: &'a AtomicBool,
+}
+
+impl<'a> Incoming<'a> {
+    fn new(requests: &'a Receiver<Command>, stopped: &'a AtomicBool) -> Self {
+        Self {
+            requests,
+            kept: VecDeque::new(),
+            stopped,
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    /// The next command in order, waited for; `None` when there is none and the sender is gone.
+    fn next(&mut self) -> Option<Command> {
+        match self.kept.pop_front() {
+            Some(command) => Some(command),
+            None => self.requests.recv().ok(),
+        }
+    }
+
+    /// The next command in order, if there is one now.
+    fn try_next(&mut self) -> std::result::Result<Command, TryRecvError> {
+        match self.kept.pop_front() {
+            Some(command) => Ok(command),
+            None => self.requests.try_recv(),
+        }
+    }
+
+    /// Between two chunks of a folder's read: keeps what is in the queue, as far as there is room,
+    /// and takes out the first metadata read that only reads stand before.
+    fn metadata_read_now(&mut self) -> Option<Request> {
+        while self.kept.len() < REQUEST_CAPACITY {
+            // A sender that is gone is met again by `next`, after the kept commands have run.
+            let Ok(command) = self.requests.try_recv() else {
+                break;
+            };
+            self.kept.push_back(command);
+        }
+        let index = self
+            .kept
+            .iter()
+            .take_while(|command| command.is_read())
+            .position(|command| matches!(command, Command::Run(Request::ReadMetadata { .. })))?;
+        match self.kept.remove(index)? {
+            Command::Run(request) => Some(request),
+            Command::SetOptions(_) => None,
+        }
+    }
+}
+
+/// The worker loop: runs until the worker is dropped (`stopped`), the request sender is dropped or
+/// the event receiver is gone.
 fn run(
     factory: Arc<dyn BackendFactory>,
     setup: Option<&WriteSetup>,
@@ -1083,28 +1201,31 @@ fn run(
         running,
         delete_listing: DeleteListing::default(),
     };
+    let mut incoming = Incoming::new(requests, stopped);
     // Without a setup there is no pool: writes answer `NoJournal` (T266).
     let processes = setup.map_or(1, |setup| {
         setup.write_processes.clamp(1, MAX_WRITE_PROCESSES)
     });
     match setup {
         Some(setup) if processes > 1 => {
-            run_pooled(&mut own, setup, processes, requests, events, stopped);
+            run_pooled(&mut own, setup, processes, &mut incoming, events);
         }
-        _ => run_serial(&mut own, setup, requests, events),
+        _ => run_serial(&mut own, setup, &mut incoming, events),
     }
 }
 
-/// The worker with one write process: every request in order with the worker's own process.
+/// The worker with one write process: every request in order with the worker's own process; only a
+/// metadata read may run during a folder's read sent before it ([`read_folder`]). Once the worker
+/// was dropped no request taken from the queue or kept is run.
 fn run_serial(
     own: &mut OwnProcess<'_>,
     setup: Option<&WriteSetup>,
-    requests: &Receiver<Command>,
+    incoming: &mut Incoming<'_>,
     events: &SyncSender<Event>,
 ) {
     // The current options (T98): the setup's, the default without a setup.
     let mut options = setup.map_or_else(EditOptions::default, |setup| setup.options);
-    while let Ok(command) = requests.recv() {
+    while let Some(command) = incoming.next() {
         if command.invalidates_delete_listing() {
             own.delete_listing.kept = None;
         }
@@ -1115,7 +1236,10 @@ fn run_serial(
                 continue;
             }
         };
-        if !own.handle(setup, &options, request, events) {
+        if incoming.is_stopped() {
+            break;
+        }
+        if !own.handle(setup, &options, request, incoming, events) {
             break;
         }
     }
@@ -1123,18 +1247,18 @@ fn run_serial(
 
 /// The worker with `processes` (2..=4) write processes (T266): writes go to a [`WritePool`]
 /// started at the first write; every other request waits until every earlier write has answered
-/// and its event has been sent, then runs with the worker's own process. At most `processes`
-/// writes are given at once, so the request queue still fills and gives back-pressure. Once
-/// `stopped` is set (the worker was dropped) no request taken from the queue or held back is run,
-/// as with one process, where the next event cannot be sent. When the loop ends the pool is
-/// dropped here: writes that started finish, the rest are not run.
+/// and its event has been sent, then runs with the worker's own process. So no write is
+/// outstanding during a folder's read, where a metadata read sent after it may run
+/// ([`read_folder`]). At most `processes` writes are given at once, so the request queue still
+/// fills and gives back-pressure. Once the worker was dropped no request taken from the queue, kept
+/// or held back is run, as with one process. When the loop ends the pool is dropped here: writes
+/// that started finish, the rest are not run.
 fn run_pooled(
     own: &mut OwnProcess<'_>,
     setup: &WriteSetup,
     processes: usize,
-    requests: &Receiver<Command>,
+    incoming: &mut Incoming<'_>,
     events: &SyncSender<Event>,
-    stopped: &AtomicBool,
 ) {
     let mut options = setup.options;
     let mut pool: Option<WritePool<Event>> = None;
@@ -1162,12 +1286,12 @@ fn run_pooled(
             Some(request) => request,
             None => {
                 let command = if outstanding == 0 {
-                    match requests.recv() {
-                        Ok(command) => command,
-                        Err(_) => return,
+                    match incoming.next() {
+                        Some(command) => command,
+                        None => return,
                     }
                 } else {
-                    match requests.try_recv() {
+                    match incoming.try_next() {
                         Ok(command) => command,
                         Err(TryRecvError::Empty) => continue,
                         Err(TryRecvError::Disconnected) => return,
@@ -1186,7 +1310,7 @@ fn run_pooled(
             }
         };
         // The worker was dropped: neither this request nor any later one is run.
-        if stopped.load(Ordering::Acquire) {
+        if incoming.is_stopped() {
             return;
         }
         let request = match Write::from_request(request) {
@@ -1231,7 +1355,7 @@ fn run_pooled(
             held = Some(request);
             continue;
         }
-        if !own.handle(Some(setup), &options, request, events) {
+        if !own.handle(Some(setup), &options, request, incoming, events) {
             return;
         }
     }
@@ -1556,10 +1680,12 @@ fn handle(
     setup: Option<&WriteSetup>,
     options: &EditOptions,
     request: Request,
+    incoming: &mut Incoming<'_>,
     events: &SyncSender<Event>,
 ) -> Option<Event> {
     let (running, start_error) = match &request {
-        Request::ReadEditorCrop { .. }
+        Request::Read { .. }
+        | Request::ReadEditorCrop { .. }
         | Request::ReadPositions { .. }
         | Request::ReadTimesAndPositions { .. } => (None, None),
         #[cfg(windows)]
@@ -1620,13 +1746,7 @@ fn handle(
             Event::CatalogValuesRead { id, values }
         }
         Request::Read { id, images } => {
-            let read = match running {
-                Some(running) => running
-                    .tool
-                    .read_folder_values(&images)
-                    .map_err(|e| e.to_string()),
-                None => Err(unavailable()),
-            };
+            let read = read_folder(own, setup, options, incoming, events, &images)?;
             ratings_read(id, read)
         }
         Request::ReadAgain { id, path } => {
@@ -1977,6 +2097,58 @@ fn read_chunks<T>(
         }
     }
     Some(())
+}
+
+/// Reads the values of a folder's images in chunks and gives them together; the first chunk that
+/// fails fails the read. Between two chunks at most one metadata read sent meanwhile is run and
+/// answered (T712). `None` when the worker was dropped or the event receiver is gone.
+fn read_folder(
+    own: &mut OwnProcess<'_>,
+    setup: Option<&WriteSetup>,
+    options: &EditOptions,
+    incoming: &mut Incoming<'_>,
+    events: &SyncSender<Event>,
+    images: &[PathBuf],
+) -> Option<std::result::Result<FolderValues, String>> {
+    let mut chunks = images.chunks(FOLDER_READ_CHUNK);
+    // A read of no images still asks the backend, so that a failed start is told.
+    let mut chunk = chunks.next().unwrap_or_default();
+    let mut values = FolderValues::default();
+    loop {
+        let read = own.backend().and_then(|running| {
+            running
+                .tool
+                .read_folder_values(chunk)
+                .map_err(|error| error.to_string())
+        });
+        own.discard_broken();
+        if incoming.is_stopped() {
+            return None;
+        }
+        let FolderValues {
+            ratings,
+            orientations,
+            capture_times,
+            preserved_names,
+        } = match read {
+            Ok(read) => read,
+            Err(error) => return Some(Err(error)),
+        };
+        values.ratings.extend(ratings);
+        values.orientations.extend(orientations);
+        values.capture_times.extend(capture_times);
+        values.preserved_names.extend(preserved_names);
+        let Some(next) = chunks.next() else {
+            return Some(Ok(values));
+        };
+        chunk = next;
+        if let Some(request) = incoming.metadata_read_now() {
+            let sent = own.handle(setup, options, request, incoming, events);
+            if !sent || incoming.is_stopped() {
+                return None;
+            }
+        }
+    }
 }
 
 /// The answer of a read of the ratings and what is read with them.
@@ -5487,7 +5659,7 @@ mod tests {
                 .expect("request should be accepted")
         }
 
-        fn id_of(event: &Event) -> RequestId {
+        pub(super) fn id_of(event: &Event) -> RequestId {
             match event {
                 Event::RatingsRead { id, .. }
                 | Event::FilterValuesRead { id, .. }
@@ -5914,6 +6086,1046 @@ mod tests {
         }
     }
 
+    /// T712: a folder's read in chunks, and what runs between two of them. The fake backend is held
+    /// in each chunk by a channel, so a test decides what has been sent when the chunk ends.
+    mod folder_reads {
+        use super::pooled::id_of;
+        use super::*;
+        use crate::iim::Fallback;
+        use crate::write_plan::WriteSettings;
+
+        /// Only stops a test that would otherwise hang.
+        const LIMIT: Duration = Duration::from_secs(30);
+
+        /// A worker whose backend waits in every read of many images until the test goes on.
+        struct Held {
+            worker: MetadataWorker,
+            /// The first image of each read of many, when it starts. Closed when the worker thread
+            /// has ended.
+            entered: Receiver<Option<PathBuf>>,
+            /// One message lets one read go on; dropped, they all do.
+            resume: mpsc::Sender<()>,
+            log: Arc<Mutex<Vec<String>>>,
+            _journal: TempDir,
+        }
+
+        /// Starts a [`Held`] with `processes` write processes; `name` is the test's own.
+        fn start_held(factory: FakeFactory, name: &str, processes: usize) -> Held {
+            let journal = TempDir::new(&format!("folder-read-{name}-{processes}-journal"));
+            let (entered_tx, entered) = mpsc::channel();
+            let (resume, resume_rx) = mpsc::channel();
+            let resume_rx = Mutex::new(resume_rx);
+            let factory = factory.before_read(move |images| {
+                // The test may have seen what it needs and be gone.
+                let _ = entered_tx.send(images.first().cloned());
+                let resumed = resume_rx.lock().unwrap().recv_timeout(LIMIT);
+                assert_ne!(
+                    resumed,
+                    Err(mpsc::RecvTimeoutError::Timeout),
+                    "the test did not let the read of {images:?} go on"
+                );
+            });
+            let log = factory.log();
+            let mut setup = test_setup(journal.path());
+            setup.write_processes = processes;
+            let worker = MetadataWorker::start_with_backend(Arc::new(factory), Some(setup))
+                .expect("worker should start");
+            Held {
+                worker,
+                entered,
+                resume,
+                log,
+                _journal: journal,
+            }
+        }
+
+        impl Held {
+            /// Waits until the read that starts with image number `first` is held.
+            fn wait_in(&self, first: usize) {
+                assert_eq!(
+                    self.entered.recv_timeout(LIMIT),
+                    Ok(Some(PathBuf::from(format!("{first}.jpg")))),
+                    "waited for the read from {first}.jpg; the calls were {:?}",
+                    self.log.lock().unwrap()
+                );
+            }
+
+            /// Lets the read held now go on.
+            fn go_on(&self) {
+                self.resume.send(()).expect("the backend should wait");
+            }
+
+            /// Lets every read go on from now.
+            fn go_on_to_the_end(&mut self) {
+                self.resume = mpsc::channel().0;
+            }
+
+            fn metadata(&mut self, image: &str) -> RequestId {
+                self.worker
+                    .read_metadata(image.into())
+                    .expect("request should be accepted")
+            }
+
+            /// Asks for a folder of `count` images as soon as the queue has room: the requests
+            /// before it leave the queue as they are run.
+            fn read_when_there_is_room(&mut self, count: usize) -> RequestId {
+                let deadline = Instant::now() + LIMIT;
+                loop {
+                    match self.worker.read_ratings(position_paths(count)) {
+                        Ok(id) => return id,
+                        Err(error) => assert!(
+                            error == SubmitError::QueueFull && Instant::now() < deadline,
+                            "{error:?}; the calls were {:?}",
+                            self.calls()
+                        ),
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+
+            fn ids(&self, count: usize) -> Vec<RequestId> {
+                (0..count)
+                    .map(|_| id_of(&next_event(&self.worker)))
+                    .collect()
+            }
+
+            fn calls(&self) -> Vec<String> {
+                self.log.lock().unwrap().clone()
+            }
+
+            /// Waits until the backend has been asked `call`.
+            fn wait_for_call(&self, call: &str) {
+                let deadline = Instant::now() + LIMIT;
+                while !self.calls().iter().any(|made| made == call) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "waited for {call}; the calls were {:?}",
+                        self.calls()
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+
+        /// The fake's log line of a folder's chunk that starts with image number `first`.
+        fn chunk(first: usize) -> String {
+            format!("read_folder_values {first}.jpg")
+        }
+
+        /// The fake's log line of a metadata read of `image`.
+        fn metadata_of(image: &str) -> String {
+            format!("read_metadata {image}")
+        }
+
+        /// Values for `images`, with images that lack each of them.
+        fn values_of(images: &[PathBuf]) -> FolderValues {
+            let mut values = FolderValues::default();
+            for (number, image) in images.iter().enumerate() {
+                if number % 3 != 1 {
+                    let rating = Rating {
+                        stars: Some((number % 5) as i8 + 1),
+                        label: (number % 2 == 0).then(|| format!("label {number}")),
+                    };
+                    values.ratings.insert(image.clone(), rating);
+                }
+                if number % 4 != 1 {
+                    let orientation = (number % 8) as u16 + 1;
+                    values.orientations.insert(image.clone(), orientation);
+                }
+                if number % 5 != 1 {
+                    let time = format!("2026:12:29 10:00:{number:02}");
+                    values.capture_times.insert(image.clone(), time);
+                }
+                if number % 7 != 1 {
+                    let name = format!("name {number}");
+                    values.preserved_names.insert(image.clone(), name);
+                }
+            }
+            values
+        }
+
+        /// The values of a folder's read, which must be the next event.
+        fn next_values(
+            worker: &MetadataWorker,
+            expected_id: RequestId,
+        ) -> std::result::Result<FolderValues, String> {
+            match next_event(worker) {
+                Event::RatingsRead {
+                    id,
+                    result,
+                    orientations,
+                    capture_times,
+                    preserved_names,
+                } => {
+                    assert_eq!(id, expected_id);
+                    let rest = FolderValues {
+                        ratings: HashMap::new(),
+                        orientations,
+                        capture_times,
+                        preserved_names,
+                    };
+                    match result {
+                        Ok(ratings) => Ok(FolderValues { ratings, ..rest }),
+                        Err(error) => {
+                            assert_eq!(rest, FolderValues::default(), "a failed read has none");
+                            Err(error)
+                        }
+                    }
+                }
+                other => panic!("expected the folder's values, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_folder_is_read_in_chunks_of_ten_and_answered_once() {
+            for processes in [1, 2] {
+                for count in [0, 1, 10, 11, 25] {
+                    let images = position_paths(count);
+                    let values = values_of(&images);
+                    let factory = positions_factory().with_folder_values(values.clone());
+                    let mut held = start_held(factory, &format!("chunks-{count}"), processes);
+                    held.go_on_to_the_end();
+
+                    let id = held.worker.read_ratings(images).unwrap();
+                    assert_eq!(next_values(&held.worker, id), Ok(values), "{count} images");
+                    // No second answer comes before the next request's.
+                    let next = held.metadata("next.jpg");
+                    assert_eq!(held.ids(1), [next]);
+                    let mut expected: Vec<String> = match count {
+                        // A read of no images asks once, so that a failed start is told.
+                        0 => vec!["read_folder_values".to_string()],
+                        _ => (0..count).step_by(10).map(chunk).collect(),
+                    };
+                    expected.push(metadata_of("next.jpg"));
+                    assert_eq!(held.calls(), expected, "{count} images");
+                }
+            }
+        }
+
+        #[test]
+        fn a_metadata_read_runs_between_two_chunks_and_one_at_a_time() {
+            for processes in [1, 2] {
+                let images = position_paths(31);
+                let values = values_of(&images);
+                let factory = positions_factory()
+                    .with_folder_values(values.clone())
+                    .with_images(HashMap::from([(images[25].clone(), Ok(Metadata::new()))]));
+                let mut held = start_held(factory, "between", processes);
+                let read = held.worker.read_ratings(images).unwrap();
+                held.wait_in(0);
+                // One of the folder's own images, one that is gone and one more.
+                let own = held.metadata("25.jpg");
+                let gone = held.metadata("gone.jpg");
+                let third = held.metadata("3.jpg");
+                held.go_on_to_the_end();
+
+                match next_event(&held.worker) {
+                    Event::MetadataRead { id, path, result } => {
+                        assert_eq!((id, path), (own, PathBuf::from("25.jpg")));
+                        assert!(result.is_ok(), "{result:?}");
+                    }
+                    other => panic!("expected the metadata, got {other:?}"),
+                }
+                match next_event(&held.worker) {
+                    Event::MetadataRead { id, result, .. } => {
+                        assert_eq!(id, gone);
+                        assert!(result.is_err(), "{result:?}");
+                    }
+                    other => panic!("expected the metadata, got {other:?}"),
+                }
+                assert_eq!(held.ids(1), [third]);
+                assert_eq!(next_values(&held.worker, read), Ok(values));
+                assert_eq!(
+                    held.calls(),
+                    [
+                        chunk(0),
+                        metadata_of("25.jpg"),
+                        chunk(10),
+                        metadata_of("gone.jpg"),
+                        chunk(20),
+                        metadata_of("3.jpg"),
+                        chunk(30),
+                    ]
+                );
+            }
+        }
+
+        type Ask = fn(&mut MetadataWorker) -> std::result::Result<Option<RequestId>, SubmitError>;
+
+        /// Every read; each gives one event.
+        const READS: [(&str, Ask); 9] = [
+            ("filter values", |w| {
+                w.read_filter_values(Vec::new()).map(Some)
+            }),
+            ("positions", |w| {
+                w.read_positions(Vec::new()).map(|(id, _)| Some(id))
+            }),
+            ("times and positions", |w| {
+                w.read_times_and_positions(Vec::new())
+                    .map(|(id, _)| Some(id))
+            }),
+            ("catalog values", |w| {
+                w.read_catalog_values(Vec::new()).map(Some)
+            }),
+            ("a folder", |w| w.read_ratings(Vec::new()).map(Some)),
+            ("one image again", |w| {
+                w.read_rating_again("a.jpg".into()).map(Some)
+            }),
+            ("the focus point", |w| {
+                w.read_focus_point("a.jpg".into()).map(Some)
+            }),
+            ("the editor's crop", |w| {
+                w.read_editor_crop("missing.jpg".into()).map(Some)
+            }),
+            ("the camera's data", |w| {
+                w.read_camera_data("a.jpg".into()).map(Some)
+            }),
+        ];
+
+        /// A path that does not exist, so that a command that would change files changes none.
+        fn missing(name: &str) -> PathBuf {
+            std::env::temp_dir().join(format!(
+                "rawstride-metadata-folder-read-missing-{}/{name}",
+                std::process::id()
+            ))
+        }
+
+        /// Everything that is not a read. Only the new options give no event.
+        fn barriers() -> Vec<(&'static str, Ask)> {
+            let barriers: [(&'static str, Ask); 10] = [
+                ("options", |w| {
+                    w.set_options(EditOptions::default()).map(|()| None)
+                }),
+                ("a rating", |w| {
+                    w.write_rating(missing("a.jpg"), RatingChange::of_stars(Some(1)))
+                        .map(Some)
+                }),
+                ("an orientation", |w| {
+                    w.write_orientation(missing("a.jpg"), 6).map(Some)
+                }),
+                ("a capture time", |w| {
+                    w.write_capture_time(missing("a.jpg"), shift("2026:12:29 10:00:00", 1))
+                        .map(Some)
+                }),
+                ("edits", |w| {
+                    w.write_edits(missing("a.jpg"), Vec::new()).map(Some)
+                }),
+                ("a template", |w| {
+                    w.apply_template(missing("a.jpg"), headline_template("Test"))
+                        .map(Some)
+                }),
+                ("a move", |w| {
+                    w.move_image(missing("a.jpg"), missing("b"), Vec::new(), Vec::new())
+                        .map(Some)
+                }),
+                ("a move back", |w| w.move_back(Vec::new()).map(Some)),
+                ("a delete's preparation", |w| {
+                    w.prepare_delete(vec![missing("a.jpg")], Vec::new(), Vec::new())
+                        .map(Some)
+                }),
+                ("a delete", |w| {
+                    w.delete_image(missing("a.jpg"), Vec::new(), Vec::new())
+                        .map(Some)
+                }),
+            ];
+            #[cfg(windows)]
+            let folders: [(&'static str, Ask); 3] = [
+                ("a folder's change", |w| {
+                    w.change_folder(missing("a"), FolderAction::Rename("b".into()))
+                        .map(Some)
+                }),
+                ("a folder's change undone", |w| {
+                    w.undo_folder_change(missing("a"), missing("b"), FolderChangeKind::Rename)
+                        .map(Some)
+                }),
+                ("a folder's delete", |w| {
+                    w.delete_folder(Look {
+                        folder: missing("a"),
+                        ..Look::default()
+                    })
+                    .map(Some)
+                }),
+            ];
+            #[cfg(not(windows))]
+            let folders: [(&'static str, Ask); 0] = [];
+            barriers.into_iter().chain(folders).collect()
+        }
+
+        #[test]
+        fn a_metadata_read_goes_before_every_other_read() {
+            for processes in [1, 2] {
+                for (name, send) in READS {
+                    let mut held = start_held(positions_factory(), "passes-reads", processes);
+                    let read = held.worker.read_ratings(position_paths(21)).unwrap();
+                    held.wait_in(0);
+                    let other = send(&mut held.worker).unwrap().expect("a read has an id");
+                    let metadata = held.metadata("m.jpg");
+                    held.go_on_to_the_end();
+
+                    assert_eq!(held.ids(3), [metadata, read, other], "{name}");
+                    assert_eq!(
+                        held.calls()[..4],
+                        [chunk(0), metadata_of("m.jpg"), chunk(10), chunk(20)],
+                        "{name}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn nothing_goes_before_a_write_a_move_a_delete_or_new_options() {
+            for processes in [1, 2] {
+                for (name, send) in barriers() {
+                    let mut held = start_held(positions_factory(), "barriers", processes);
+                    let read = held.worker.read_ratings(position_paths(31)).unwrap();
+                    held.wait_in(0);
+                    // One before it goes first; the one after it waits, also for the next chunks.
+                    let before = held.metadata("before.jpg");
+                    let barrier = send(&mut held.worker).unwrap();
+                    let after = held.metadata("after.jpg");
+                    held.go_on_to_the_end();
+
+                    let expected: Vec<RequestId> = [Some(before), Some(read), barrier, Some(after)]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    assert_eq!(held.ids(expected.len()), expected, "{name}");
+                    let calls = held.calls();
+                    assert_eq!(
+                        calls[..5],
+                        [
+                            chunk(0),
+                            metadata_of("before.jpg"),
+                            chunk(10),
+                            chunk(20),
+                            chunk(30)
+                        ],
+                        "{name}"
+                    );
+                    assert_eq!(calls.last(), Some(&metadata_of("after.jpg")), "{name}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_metadata_read_after_a_write_of_the_image_sees_it() {
+            for processes in [1, 2] {
+                let images = position_paths(21);
+                let stored = HashMap::from([(images[4].clone(), Ok(Metadata::new()))]);
+                let factory = positions_factory().with_images(stored);
+                let mut held = start_held(factory, "sees-the-write", processes);
+                let read = held.worker.read_ratings(images.clone()).unwrap();
+                held.wait_in(0);
+                let edits = vec![set_text("photoshop:Headline", "New")];
+                let write = held.worker.write_edits(images[4].clone(), edits).unwrap();
+                let metadata = held.metadata("4.jpg");
+                held.go_on_to_the_end();
+
+                assert_eq!(held.ids(2), [read, write]);
+                let Event::MetadataRead { id, result, .. } = next_event(&held.worker) else {
+                    panic!("expected the metadata");
+                };
+                assert_eq!(id, metadata);
+                let headline = result
+                    .expect("the read should succeed")
+                    .reconciled
+                    .metadata
+                    .get("photoshop:Headline")
+                    .map(|property| property.value.clone());
+                assert_eq!(headline, Some(crate::value::Value::Text("New".into())));
+            }
+        }
+
+        /// With several write processes a write still waits for its turn when it was kept: the next
+        /// is looked for among the commands kept while another write runs.
+        #[test]
+        fn kept_writes_go_before_those_still_in_the_queue() {
+            let (writing_tx, writing) = mpsc::channel();
+            let (resume_tx, resume_rx) = mpsc::channel::<()>();
+            let resume_rx = Mutex::new(resume_rx);
+            let factory = positions_factory().before_orientation(move |image| {
+                let _ = writing_tx.send(image.to_path_buf());
+                // Until the test drops the sender.
+                let resumed = resume_rx.lock().unwrap().recv_timeout(LIMIT);
+                assert_eq!(resumed, Err(mpsc::RecvTimeoutError::Disconnected));
+            });
+            let mut held = start_held(factory, "kept-writes", 2);
+            let read = held.worker.read_ratings(position_paths(11)).unwrap();
+            held.wait_in(0);
+            let mut writes = Vec::new();
+            for image in ["a.jpg", "b.jpg"] {
+                writes.push(held.worker.write_orientation(image.into(), 6).unwrap());
+            }
+            held.go_on();
+            held.wait_in(10);
+            writes.push(held.worker.write_orientation("c.jpg".into(), 6).unwrap());
+            held.go_on_to_the_end();
+
+            assert_eq!(held.ids(1), [read]);
+            // Both processes are busy with the first two.
+            let mut busy: Vec<PathBuf> = (0..2)
+                .map(|_| writing.recv_timeout(LIMIT).expect("a write should start"))
+                .collect();
+            busy.sort_unstable();
+            assert_eq!(busy, [PathBuf::from("a.jpg"), PathBuf::from("b.jpg")]);
+            drop(resume_tx);
+            let mut answered = held.ids(3);
+            answered.sort_unstable();
+            assert_eq!(answered, writes);
+        }
+
+        #[test]
+        fn new_options_sent_during_the_read_apply_from_their_turn() {
+            for processes in [1, 2] {
+                let factory = positions_factory();
+                let fallbacks = factory.fallbacks();
+                let mut held = start_held(factory, "options", processes);
+                let read = held.worker.read_ratings(position_paths(21)).unwrap();
+                held.wait_in(0);
+                let before = held.metadata("before.jpg");
+                held.worker
+                    .set_options(EditOptions {
+                        settings: WriteSettings::default(),
+                        fallback: Fallback::Latin1,
+                    })
+                    .unwrap();
+                let after = held.metadata("after.jpg");
+                held.go_on_to_the_end();
+
+                assert_eq!(held.ids(3), [before, read, after]);
+                assert_eq!(
+                    *fallbacks.lock().unwrap(),
+                    [Fallback::Windows1252, Fallback::Latin1]
+                );
+            }
+        }
+
+        #[test]
+        fn a_second_folder_read_kept_during_the_first_lets_metadata_reads_through_too() {
+            for processes in [1, 2] {
+                let mut held = start_held(positions_factory(), "two-folders", processes);
+                let first = held.worker.read_ratings(position_paths(21)).unwrap();
+                held.wait_in(0);
+                let other: Vec<PathBuf> = (100..121)
+                    .map(|number| PathBuf::from(format!("{number}.jpg")))
+                    .collect();
+                let second = held.worker.read_ratings(other).unwrap();
+                let early = held.metadata("early.jpg");
+                held.go_on();
+                assert_eq!(held.ids(1), [early]);
+                held.wait_in(10);
+                held.go_on();
+                held.wait_in(20);
+                held.go_on();
+                held.wait_in(100);
+                let late = held.metadata("late.jpg");
+                held.go_on_to_the_end();
+
+                assert_eq!(held.ids(3), [first, late, second]);
+                assert_eq!(
+                    held.calls(),
+                    [
+                        chunk(0),
+                        metadata_of("early.jpg"),
+                        chunk(10),
+                        chunk(20),
+                        chunk(100),
+                        metadata_of("late.jpg"),
+                        chunk(110),
+                        chunk(120),
+                    ]
+                );
+            }
+        }
+
+        /// Sends focus point reads until the queue is full; their ids.
+        fn fill(held: &mut Held) -> Vec<RequestId> {
+            let mut sent = Vec::new();
+            loop {
+                match held.worker.read_focus_point("f.jpg".into()) {
+                    Ok(id) => sent.push(id),
+                    Err(SubmitError::QueueFull) => return sent,
+                    Err(SubmitError::Stopped) => panic!("the worker stopped"),
+                }
+                assert!(sent.len() <= REQUEST_CAPACITY, "the queue never filled");
+            }
+        }
+
+        #[test]
+        fn no_more_commands_are_kept_than_the_queue_holds() {
+            for processes in [1, 2] {
+                let mut held = start_held(positions_factory(), "full-of-others", processes);
+                let read = held.worker.read_ratings(position_paths(41)).unwrap();
+                held.wait_in(0);
+                let mut expected = vec![read];
+                expected.extend(fill(&mut held));
+                assert_eq!(expected.len(), 1 + REQUEST_CAPACITY);
+                held.go_on();
+                held.wait_in(10);
+                // All are kept, so the queue is empty: it takes as many again, one of them M.
+                expected.push(held.metadata("m.jpg"));
+                expected.extend(fill(&mut held));
+                assert_eq!(expected.len(), 1 + 2 * REQUEST_CAPACITY);
+                for first in [20, 30] {
+                    held.go_on();
+                    held.wait_in(first);
+                    assert_eq!(
+                        held.worker.read_focus_point("f.jpg".into()),
+                        Err(SubmitError::QueueFull),
+                        "before the chunk from {first}"
+                    );
+                }
+                // The refused ones took numbers but were never sent.
+                held.go_on_to_the_end();
+
+                // M is not among the commands kept, so it waits for its turn.
+                assert_eq!(held.ids(expected.len()), expected);
+                assert_eq!(
+                    held.calls()[..5],
+                    [chunk(0), chunk(10), chunk(20), chunk(30), chunk(40)]
+                );
+            }
+        }
+
+        #[test]
+        fn a_kept_metadata_read_that_runs_makes_room_for_one_command() {
+            for processes in [1, 2] {
+                let mut held = start_held(positions_factory(), "room-for-one", processes);
+                let read = held.worker.read_ratings(position_paths(31)).unwrap();
+                held.wait_in(0);
+                let metadata = held.metadata("m.jpg");
+                let mut expected = vec![metadata, read];
+                expected.extend(fill(&mut held));
+                held.go_on();
+                held.wait_in(10);
+                // Seven are kept; the worker takes no more before the next chunk is read.
+                let more = fill(&mut held);
+                assert_eq!(more.len(), REQUEST_CAPACITY);
+                expected.extend(more);
+                held.go_on();
+                held.wait_in(20);
+                let one = fill(&mut held);
+                assert_eq!(one.len(), 1);
+                expected.extend(one);
+                held.go_on_to_the_end();
+
+                assert_eq!(held.ids(expected.len()), expected);
+            }
+        }
+
+        #[test]
+        fn a_full_event_queue_only_holds_the_worker() {
+            for processes in [1, 2] {
+                let mut held = start_held(positions_factory(), "events-full", processes);
+                // Answered and not taken: the event queue is full when the folder's read starts.
+                let mut expected: Vec<RequestId> = (0..REQUEST_CAPACITY)
+                    .map(|_| held.worker.read_focus_point("f.jpg".into()).unwrap())
+                    .collect();
+                let read = held.read_when_there_is_room(21);
+                held.wait_in(0);
+                expected.push(held.metadata("m.jpg"));
+                expected.push(read);
+                held.go_on_to_the_end();
+                held.wait_for_call(&metadata_of("m.jpg"));
+
+                assert_eq!(held.ids(expected.len()), expected);
+                let calls = held.calls();
+                assert_eq!(
+                    calls[REQUEST_CAPACITY..],
+                    [chunk(0), metadata_of("m.jpg"), chunk(10), chunk(20)]
+                );
+            }
+        }
+
+        #[test]
+        fn a_failed_chunk_fails_the_whole_read_and_the_rest_is_not_read() {
+            for processes in [1, 2] {
+                let images = position_paths(31);
+                let factory = positions_factory()
+                    .with_folder_values(values_of(&images))
+                    .with_failed_batch(images[10].clone());
+                let mut held = start_held(factory, "failed-chunk", processes);
+                let read = held.worker.read_ratings(images).unwrap();
+                held.wait_in(0);
+                let first = held.metadata("first.jpg");
+                let second = held.metadata("second.jpg");
+                held.go_on_to_the_end();
+
+                assert_eq!(held.ids(1), [first]);
+                assert_eq!(
+                    next_values(&held.worker, read),
+                    Err(crate::Error::ExifTool("fake backend: batch failed".into()).to_string())
+                );
+                assert_eq!(held.ids(1), [second]);
+                assert_eq!(
+                    held.calls(),
+                    [
+                        chunk(0),
+                        metadata_of("first.jpg"),
+                        chunk(10),
+                        metadata_of("second.jpg")
+                    ]
+                );
+            }
+        }
+
+        #[test]
+        fn exiftool_that_ends_between_two_chunks_is_started_again() {
+            // After every chunk, or after a chunk and the metadata read that follows it.
+            for (calls, expected_starts) in [(1, 5), (2, 3)] {
+                for processes in [1, 2] {
+                    let images = position_paths(31);
+                    let values = values_of(&images);
+                    let factory = positions_factory()
+                        .with_folder_values(values.clone())
+                        .with_images(HashMap::from([(images[0].clone(), Ok(Metadata::new()))]))
+                        .with_broken_after(calls);
+                    let starts = factory.starts();
+                    let name = format!("ends-between-{calls}");
+                    let mut held = start_held(factory, &name, processes);
+                    let read = held.worker.read_ratings(images).unwrap();
+                    held.wait_in(0);
+                    // With 1 the read of the metadata itself has a whole process.
+                    let metadata = held.metadata(if calls == 1 { "0.jpg" } else { "gone.jpg" });
+                    held.go_on_to_the_end();
+
+                    let Event::MetadataRead { id, result, .. } = next_event(&held.worker) else {
+                        panic!("expected the metadata");
+                    };
+                    assert_eq!(id, metadata);
+                    assert_eq!(result.is_ok(), calls == 1, "{result:?}");
+                    assert_eq!(next_values(&held.worker, read), Ok(values));
+                    assert_eq!(starts.load(Ordering::Relaxed), expected_starts);
+                }
+            }
+        }
+
+        /// The same with the real protocol: the process ends without an answer to the second chunk.
+        #[test]
+        fn exiftool_that_ends_in_a_chunk_fails_the_read_and_the_next_read_works() {
+            let folder = TempDir::new("folder-read-ends");
+            let images: Vec<PathBuf> = (0..21)
+                .map(|number| {
+                    let raw = folder.path().join(format!("TN{number:04}.ARW"));
+                    std::fs::write(&raw, b"not really a raw file").expect("write the fake RAW");
+                    std::fs::write(raw.with_extension("xmp"), b"<x:xmpmeta/>")
+                        .expect("write the sidecar");
+                    raw
+                })
+                .collect();
+            let (program, args) = fake_exiftool("exit-after-first-request");
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let mut worker =
+                MetadataWorker::start_with(&program, &args, None).expect("worker should start");
+            assert!(read_result(&mut worker, &images).is_err());
+            assert_eq!(read_result(&mut worker, &images[..10]), Ok(HashMap::new()));
+        }
+
+        /// The events until the worker thread has ended.
+        fn rest_of(events: &Receiver<Event>) -> Vec<RequestId> {
+            let mut ids = Vec::new();
+            loop {
+                match events.recv_timeout(LIMIT) {
+                    Ok(event) => ids.push(id_of(&event)),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return ids,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        panic!("the worker thread did not end; it answered {ids:?}")
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn dropping_the_worker_ends_the_read_after_its_chunk_and_runs_nothing_kept() {
+            for processes in [1, 2] {
+                // In the first chunk, in the second with commands kept, and in the last.
+                for (count, chunks) in [(31, 1), (31, 2), (10, 1)] {
+                    let name = format!("dropped-{count}-{chunks}");
+                    let mut held = start_held(positions_factory(), &name, processes);
+                    held.worker.read_ratings(position_paths(count)).unwrap();
+                    held.wait_in(0);
+                    held.worker.read_focus_point("f.jpg".into()).unwrap();
+                    held.worker.write_orientation("w.jpg".into(), 6).unwrap();
+                    held.metadata("m.jpg");
+                    if chunks == 2 {
+                        held.go_on();
+                        held.wait_in(10);
+                    }
+                    let Held {
+                        worker,
+                        resume,
+                        log,
+                        _journal,
+                        ..
+                    } = held;
+                    let events = worker.drop_keeping_events();
+                    drop(resume);
+
+                    assert_eq!(rest_of(&events), [] as [RequestId; 0], "{name}");
+                    let read: Vec<String> = (0..chunks).map(|number| chunk(number * 10)).collect();
+                    assert_eq!(*log.lock().unwrap(), read, "{name}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_worker_dropped_as_the_shell_does_it_ends_after_the_chunk() {
+            for processes in [1, 2] {
+                let mut held = start_held(positions_factory(), "dropped-whole", processes);
+                held.worker.read_ratings(position_paths(31)).unwrap();
+                held.wait_in(0);
+                held.metadata("m.jpg");
+                let Held {
+                    worker,
+                    entered,
+                    resume,
+                    log,
+                    _journal,
+                } = held;
+                drop(worker);
+                drop(resume);
+                assert_eq!(
+                    entered.recv_timeout(LIMIT),
+                    Err(mpsc::RecvTimeoutError::Disconnected),
+                    "the worker thread should end without another chunk"
+                );
+                assert_eq!(*log.lock().unwrap(), [chunk(0)]);
+            }
+        }
+
+        #[test]
+        fn a_worker_dropped_during_a_metadata_read_between_two_chunks_reads_no_more() {
+            for processes in [1, 2] {
+                let mut held = start_held(positions_factory(), "dropped-between", processes);
+                let mut expected: Vec<RequestId> = (0..REQUEST_CAPACITY)
+                    .map(|_| held.worker.read_focus_point("f.jpg".into()).unwrap())
+                    .collect();
+                held.read_when_there_is_room(21);
+                held.wait_in(0);
+                expected.push(held.metadata("m.jpg"));
+                held.go_on_to_the_end();
+                // Its answer finds no room before the worker is dropped and its events are taken.
+                held.wait_for_call(&metadata_of("m.jpg"));
+                let Held {
+                    worker,
+                    log,
+                    _journal,
+                    ..
+                } = held;
+                let events = worker.drop_keeping_events();
+
+                assert_eq!(rest_of(&events), expected);
+                assert_eq!(
+                    log.lock().unwrap()[REQUEST_CAPACITY..],
+                    [chunk(0), metadata_of("m.jpg")]
+                );
+            }
+        }
+
+        #[test]
+        fn a_dropped_worker_runs_no_queued_request_with_one_process_either() {
+            for processes in [1, 2] {
+                let mut held = start_held(positions_factory(), "dropped-queued", processes);
+                let filter = held.worker.read_filter_values(position_paths(1)).unwrap();
+                held.wait_in(0);
+                held.worker.read_focus_point("f.jpg".into()).unwrap();
+                let Held {
+                    worker,
+                    resume,
+                    log,
+                    _journal,
+                    ..
+                } = held;
+                let events = worker.drop_keeping_events();
+                drop(resume);
+                assert_eq!(rest_of(&events), [filter]);
+                assert_eq!(*log.lock().unwrap(), ["read_metadata_many 0.jpg"]);
+            }
+        }
+
+        /// Runs `commands` on this thread as the worker thread does with `processes` write
+        /// processes, until all have run: their sender is gone from the start, `stopped` is not
+        /// set. Gives the ids answered, and whether `kept` was still kept at the end.
+        fn run_all(
+            factory: FakeFactory,
+            setup: &WriteSetup,
+            kept: Option<KeptListing>,
+            commands: Vec<Request>,
+        ) -> (Vec<RequestId>, bool) {
+            let (request_tx, requests) = mpsc::sync_channel(REQUEST_CAPACITY);
+            for command in commands {
+                request_tx.try_send(Command::Run(command)).unwrap();
+            }
+            drop(request_tx);
+            let (event_tx, events) = mpsc::sync_channel(REQUEST_CAPACITY);
+            let stopped = AtomicBool::new(false);
+            let version = OnceLock::new();
+            let mut own = OwnProcess {
+                factory: Arc::new(factory),
+                first_version: &version,
+                running: None,
+                delete_listing: DeleteListing { kept },
+            };
+            let mut incoming = Incoming::new(&requests, &stopped);
+            match setup.write_processes {
+                1 => run_serial(&mut own, Some(setup), &mut incoming, &event_tx),
+                processes => run_pooled(&mut own, setup, processes, &mut incoming, &event_tx),
+            }
+            drop(event_tx);
+            let ids = events.iter().map(|event| id_of(&event)).collect();
+            (ids, own.delete_listing.kept.is_some())
+        }
+
+        #[test]
+        fn what_was_kept_runs_when_the_request_sender_is_gone() {
+            for processes in [1, 2] {
+                let journal = TempDir::new(&format!("folder-read-sender-gone-{processes}"));
+                let mut setup = test_setup(journal.path());
+                setup.write_processes = processes;
+                let metadata = |id, name: &str| Request::ReadMetadata {
+                    id,
+                    path: name.into(),
+                };
+                let factory = positions_factory();
+                let log = factory.log();
+                let (ids, _) = run_all(
+                    factory,
+                    &setup,
+                    None,
+                    vec![
+                        Request::Read {
+                            id: 1,
+                            images: position_paths(21),
+                        },
+                        Request::ReadFocusPoint {
+                            id: 2,
+                            path: "f.jpg".into(),
+                        },
+                        metadata(3, "a.jpg"),
+                        Request::WriteOrientation {
+                            id: 4,
+                            path: "w.jpg".into(),
+                            orientation: 6,
+                        },
+                        metadata(5, "b.jpg"),
+                    ],
+                );
+                assert_eq!(ids, [3, 1, 2, 4, 5]);
+                assert_eq!(
+                    *log.lock().unwrap(),
+                    [
+                        chunk(0),
+                        metadata_of("a.jpg"),
+                        chunk(10),
+                        chunk(20),
+                        "read_focus_point f.jpg".to_string(),
+                        "write_orientation_safely w.jpg".to_string(),
+                        metadata_of("b.jpg"),
+                    ]
+                );
+            }
+        }
+
+        /// Notes the images released for a delete and takes the deleted image away, so that the
+        /// delete stops there and nothing reaches the Recycle Bin.
+        struct TakesTheImage {
+            image: PathBuf,
+            released: Arc<Mutex<Vec<PathBuf>>>,
+        }
+
+        impl ImageCheck for TakesTheImage {
+            fn release(&self, _image: &Path) {}
+
+            fn release_for_move(&self, image: &Path) {
+                self.released.lock().unwrap().push(image.to_path_buf());
+                if image == self.image {
+                    std::fs::remove_file(image).expect("take the image away");
+                }
+            }
+
+            fn check_copy(
+                &self,
+                _original: &Path,
+                _copy: &Path,
+                _kind: crate::reconcile::FileKind,
+            ) -> std::result::Result<(), String> {
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn a_kept_write_drops_the_delete_listing_when_its_turn_comes() {
+            for processes in [1, 2] {
+                let journal = TempDir::new(&format!("folder-read-listing-{processes}-journal"));
+                let folder = TempDir::new(&format!("folder-read-listing-{processes}"));
+                let image = folder.path().join("a.jpg");
+                std::fs::write(&image, b"a").unwrap();
+                // Only the listing kept from an earlier delete holds the RAW beside the image: a
+                // delete that releases it has used that listing.
+                let raw = folder.path().join("a.arw");
+                let kept = || {
+                    let mut listing = FolderListing::default();
+                    listing.insert("a.jpg".into());
+                    listing.insert("a.arw".into());
+                    KeptListing {
+                        folder: folder.path().to_path_buf(),
+                        modified: DiskDeleteFiles.modified(folder.path()).unwrap(),
+                        listing,
+                    }
+                };
+                let released = Arc::new(Mutex::new(Vec::new()));
+                let checks = TakesTheImage {
+                    image: image.clone(),
+                    released: Arc::clone(&released),
+                };
+                let mut setup = setup_with(journal.path(), Arc::new(checks));
+                setup.write_processes = processes;
+                let delete = |id| Request::Delete {
+                    id,
+                    image: image.clone(),
+                    image_extensions: strings(&["jpg", "arw"]),
+                    suffixes: Vec::new(),
+                };
+                let commands = |write: bool| {
+                    let mut commands = vec![
+                        Request::Read {
+                            id: 1,
+                            images: position_paths(11),
+                        },
+                        delete(2),
+                    ];
+                    if write {
+                        commands.push(Request::WriteOrientation {
+                            id: 3,
+                            path: "w.jpg".into(),
+                            orientation: 6,
+                        });
+                        // The image is gone, so this one is refused before it looks for others.
+                        commands.push(delete(4));
+                    }
+                    commands.push(Request::ReadFocusPoint {
+                        id: 5,
+                        path: "f.jpg".into(),
+                    });
+                    commands
+                };
+                // Without the write the listing is still kept at the end.
+                let (ids, is_kept) =
+                    run_all(positions_factory(), &setup, Some(kept()), commands(false));
+                assert_eq!((ids, is_kept), (vec![1, 2, 5], true));
+                assert_eq!(*released.lock().unwrap(), [image.clone(), raw.clone()]);
+
+                // With it, the delete before it still uses the listing, and one after it cannot.
+                released.lock().unwrap().clear();
+                std::fs::write(&image, b"a").unwrap();
+                let (ids, is_kept) =
+                    run_all(positions_factory(), &setup, Some(kept()), commands(true));
+                assert_eq!((ids, is_kept), (vec![1, 2, 3, 4, 5], false));
+                assert_eq!(*released.lock().unwrap(), [image.clone(), raw]);
+            }
+        }
+    }
+
     /// The tests below write through a real ExifTool (`exiftool` on PATH, or `PW_EXIFTOOL_PL`
     /// run through `perl`) and fail with an explanation when it is missing (docs/TESTING.md
     /// §4.5). The safe write uses Windows file operations.
@@ -6190,6 +7402,91 @@ mod tests {
             .expect("ExifTool should answer")
             .trim()
             .to_string()
+        }
+
+        /// T712: the worker's chunks give what one ExifTool call for the whole folder gives.
+        #[test]
+        fn a_folder_read_in_chunks_gives_the_same_as_one_call() {
+            let folder = TempDir::new("folder-read-real");
+            let mut tool = direct();
+            let mut images: Vec<PathBuf> = Vec::new();
+            for number in 0..23 {
+                let image = folder.path().join(format!("TN{number:04} \u{e5}.jpg"));
+                std::fs::write(&image, jpeg_fixture::SMALL).expect("write the JPEG");
+                let tags: &[&str] = match number % 5 {
+                    0 => &["-XMP-xmp:Rating=4", "-XMP-xmp:Label=Red"],
+                    1 => &["-XMP-tiff:Orientation#=6"],
+                    2 => &["-XMP-exif:DateTimeOriginal=2026:12:29 10:00:00.12+01:00"],
+                    3 => &[
+                        "-XMP-xmpMM:PreservedFileName=IMG_1.JPG",
+                        "-XMP-xmp:Rating=-1",
+                    ],
+                    _ => &[],
+                };
+                if !tags.is_empty() {
+                    write_tags(&mut tool, &image, tags);
+                }
+                images.push(image);
+            }
+            // Two RAW files with one sidecar, in different chunks; a RAW without a sidecar, a file
+            // that is not an image, one that is gone and one ExifTool cannot read.
+            let first = folder.path().join("pair.ARW");
+            let second = folder.path().join("pair.CR3");
+            let bare = folder.path().join("bare.ARW");
+            let broken = folder.path().join("broken.jpg");
+            for file in [&first, &second, &bare, &broken] {
+                std::fs::write(file, b"not really an image").expect("write the file");
+            }
+            let sidecar = folder.path().join("pair.xmp");
+            write_new_sidecar(&mut tool, &sidecar);
+            images.insert(1, first.clone());
+            images.insert(12, second.clone());
+            images.extend([
+                bare,
+                folder.path().join("notes.txt"),
+                folder.path().join("gone.jpg"),
+                broken,
+            ]);
+            assert_eq!(images.len(), 29);
+
+            let expected = tool.read_folder_values(&images).expect("one call");
+            for image in [&first, &second] {
+                assert_eq!(expected.ratings[image].stars, Some(2), "{image:?}");
+            }
+            assert!(!expected.orientations.is_empty());
+            assert!(!expected.capture_times.is_empty());
+            assert!(!expected.preserved_names.is_empty());
+
+            let (program, args) = exiftool();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let mut worker = MetadataWorker::start_with(&program, &args, None).unwrap();
+            let sent = worker.read_ratings(images).unwrap();
+            let Event::RatingsRead {
+                id,
+                result,
+                orientations,
+                capture_times,
+                preserved_names,
+            } = next_event(&worker)
+            else {
+                panic!("expected the folder's values");
+            };
+            assert_eq!(id, sent);
+            assert_eq!(result, Ok(expected.ratings));
+            assert_eq!(orientations, expected.orientations);
+            assert_eq!(capture_times, expected.capture_times);
+            assert_eq!(preserved_names, expected.preserved_names);
+        }
+
+        /// Makes a sidecar with two stars.
+        fn write_new_sidecar(et: &mut ExifTool, sidecar: &Path) {
+            let out = et
+                .execute(&[
+                    "-XMP-xmp:Rating=2".to_string(),
+                    sidecar.to_string_lossy().into_owned(),
+                ])
+                .expect("ExifTool should answer");
+            assert!(out.contains("1 image files created"), "{out}");
         }
 
         /// The value `read` holds for `property`.
