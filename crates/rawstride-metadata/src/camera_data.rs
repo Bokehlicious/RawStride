@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value as Json};
 
+use crate::cr3_layout::{WITHOUT_IMAGE_DATA, ends_with_image_data};
 use crate::{ExifTool, Result};
 
 /// Every tag ExifTool reads in one image file, grouped (ADR 0023 §2.2, §2.3, A1-Q1–A2-Q1).
@@ -43,8 +44,13 @@ pub enum CameraValue {
 impl ExifTool {
     /// Reads the image file's tags with print conversion and preserves repeated tags.
     pub fn read_camera_data(&mut self, image: &Path) -> Result<CameraData> {
-        let image_arg = image.to_string_lossy();
-        let args = ["-j", "-a", "-G0:1:4", image_arg.as_ref()].map(str::to_owned);
+        let args: Vec<String> = ends_with_image_data(image)
+            .then_some(WITHOUT_IMAGE_DATA)
+            .into_iter()
+            .chain(["-j", "-a", "-G0:1:4"])
+            .map(str::to_owned)
+            .chain([image.to_string_lossy().into_owned()])
+            .collect();
         let object = self.read_json(&args, image)?;
         Ok(camera_data_from(&object))
     }

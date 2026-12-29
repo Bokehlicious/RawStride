@@ -335,6 +335,125 @@ fn missing_images_are_inner_errors_and_mixed_folders_are_a_batch_error() {
     );
 }
 
+const PROXY_ENTRY: &str = "exiftool_proxy_entry";
+const PROXY_END: &str = "exiftool-proxy-ends-at=";
+
+/// ExifTool behind a helper process that ends it at the images' call of a batch: at the one with
+/// `-fast` (`fast`) or at the one without it.
+fn exiftool_that_ends(fast: bool) -> ExifTool {
+    let end = format!("{PROXY_END}{fast}");
+    let args = [
+        "--ignored",
+        "--exact",
+        "--test-threads=1",
+        "--quiet",
+        "--",
+        PROXY_ENTRY,
+        &end,
+    ];
+    let program = std::env::current_exe().unwrap();
+    let mut tool = ExifTool::start_with(&program.to_string_lossy(), &args).unwrap();
+    // The first answer also holds the test harness's own first line.
+    tool.version().expect("ExifTool must answer");
+    tool
+}
+
+#[test]
+#[ignore = "helper process for other tests; they start it, it is not a test itself"]
+fn exiftool_proxy_entry() {
+    use std::io::{BufRead, Write};
+
+    let Some(end) = std::env::args().find_map(|arg| arg.strip_prefix(PROXY_END).map(str::to_owned))
+    else {
+        return;
+    };
+    let (program, script) = match std::env::var("PW_EXIFTOOL_PL") {
+        Ok(script) => ("perl".to_owned(), Some(script)),
+        Err(_) => (exiftool_program(), None),
+    };
+    // ExifTool answers on this process's own standard output and error.
+    let mut child = std::process::Command::new(program)
+        .args(script)
+        .args(["-stay_open", "True", "-@", "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut command = String::new();
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        command.push_str(&line);
+        command.push('\n');
+        if line.starts_with("-execute") {
+            let images = command.lines().any(|line| line == "-CurrentIPTCDigest");
+            let fast = command.lines().any(|line| line == "-fast");
+            if images && fast.to_string() == end {
+                break;
+            }
+            input.write_all(command.as_bytes()).unwrap();
+            command.clear();
+        }
+    }
+    // Asked to stop and waited for, so nothing holds the standard output open after this process.
+    let _ = input.write_all(b"-stay_open\nFalse\n");
+    drop(input);
+    child.wait().unwrap();
+    std::process::exit(0);
+}
+
+/// A made-up CR3 that ends with its image data, so it is read with `-fast`.
+fn cr3() -> Vec<u8> {
+    let media_box = |kind: &[u8; 4], content: &[u8]| {
+        let size = content.len() as u32 + 8;
+        [&size.to_be_bytes(), kind.as_slice(), content].concat()
+    };
+    // Canon's own box, with the version text by which ExifTool knows a still image from a film.
+    let canon = 0x85c0b687_820f_11e0_8111_f4ce462b6a48_u128.to_be_bytes();
+    let version = media_box(b"CNCV", b"CanonCR3_001/00.09.00/00.00.00");
+    let canon = media_box(b"uuid", &[&canon, version.as_slice()].concat());
+    [
+        media_box(b"ftyp", b"crx \0\0\0\x01crx isom"),
+        media_box(b"moov", &canon),
+        media_box(b"mdat", &[7; 5000]),
+    ]
+    .concat()
+}
+
+#[test]
+fn a_batch_with_a_cr3_and_a_jpeg_fails_whole_when_exiftool_ends_in_one_of_its_calls() {
+    let (mut tool, _) = exiftool();
+    let dir = TestDir::new("split-batch");
+    let jpeg = dir.fixture("image.jpg", JPEG);
+    write(&mut tool, &jpeg, &["-XMP-xmp:Rating=3"]);
+    let raw = dir.fixture("image.cr3", &cr3());
+    let sidecar = dir.fixture("image.xmp", SIDECAR);
+    write(&mut tool, &sidecar, &["-XMP-xmp:Rating=2"]);
+    let images = [raw, jpeg];
+    for fast in [false, true] {
+        let mut ending = exiftool_that_ends(fast);
+        let error = ending.read_catalog_values(&images).unwrap_err();
+        assert!(
+            matches!(&error, Error::ExifTool(reason) if reason.contains("exited unexpectedly")),
+            "{error}"
+        );
+        // Each image alone is good, also through the same helper: only one of the two calls ends
+        // ExifTool.
+        for (image, ends) in [(&images[0], fast), (&images[1], !fast)] {
+            let mut alone = exiftool_that_ends(fast);
+            let read = alone.read_catalog_values(std::slice::from_ref(image));
+            assert_eq!(read.is_err(), ends, "{}, {fast}", image.display());
+        }
+    }
+    let stars: Vec<_> = tool
+        .read_catalog_values(&images)
+        .unwrap()
+        .into_iter()
+        .map(|(path, values)| (path, values.unwrap().rating.stars))
+        .collect();
+    let [raw, jpeg] = images;
+    assert_eq!(stars, [(raw, Some(2)), (jpeg, Some(3))]);
+}
+
 #[test]
 fn empty_jpeg_fails_only_its_catalog_entry() {
     let (mut tool, _) = exiftool();

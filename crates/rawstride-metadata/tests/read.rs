@@ -1238,6 +1238,131 @@ fn batch_reads_isolate_errors_and_preserve_duplicate_paths() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// One box of an ISO base media file.
+fn media_box(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
+    let size = content.len() as u32 + 8;
+    [&size.to_be_bytes(), kind.as_slice(), content].concat()
+}
+
+/// A made-up CR3: `ftyp` and then `boxes`.
+fn cr3(boxes: &[Vec<u8>]) -> Vec<u8> {
+    [
+        media_box(b"ftyp", b"crx \0\0\0\x01crx isom"),
+        boxes.concat(),
+    ]
+    .concat()
+}
+
+/// The box with an XMP packet that holds the city `city`.
+fn xmp_box(city: &str) -> Vec<u8> {
+    // The identifier the XMP specification (part 3) gives XMP in an ISO base media file.
+    let id = [
+        0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8, 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf,
+        0xac,
+    ];
+    let packet = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+      photoshop:City="{city}"/>
+  </rdf:RDF>
+</x:xmpmeta>"#
+    );
+    media_box(b"uuid", &[&id, packet.as_bytes()].concat())
+}
+
+fn image_data() -> Vec<u8> {
+    media_box(b"mdat", &[7; 5000])
+}
+
+/// The first is read without its image data, the others as every file: `cr3_layout.rs` tests which
+/// of these forms gets the option.
+#[test]
+fn the_xmp_of_a_cr3_is_read_before_and_after_the_image_data() {
+    let mut et = exiftool();
+    let dir = temp_dir("cr3-xmp");
+    let city = |city: &str| Some((text(city), Origin::XmpEmbedded));
+    for (name, boxes) in [
+        ("before.cr3", [xmp_box("Lund"), image_data(), Vec::new()]),
+        ("after.cr3", [image_data(), xmp_box("Lund"), Vec::new()]),
+        ("between.cr3", [image_data(), xmp_box("Lund"), image_data()]),
+    ] {
+        let file = dir.join(name);
+        std::fs::write(&file, cr3(&boxes)).unwrap();
+        let read = read_file(&mut et, &file);
+        assert_eq!(get(&read, "photoshop:City"), city("Lund"), "{name}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_batch_split_for_its_cr3_matches_individual_reads() {
+    let mut et = exiftool();
+    let dir = temp_dir("cr3-batch");
+    let file = |name: &str, content: &[u8]| {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    };
+    let fast = file("fast.cr3", &cr3(&[xmp_box("Fast"), image_data()]));
+    let upper = file("UPPER.CR3", &cr3(&[xmp_box("Upper"), image_data()]));
+    let slow = file("slow.cr3", &cr3(&[image_data(), xmp_box("Slow")]));
+    let jpeg = file("räv här.jpg", SMALL);
+    let text_cr3 = file("text.cr3", b"not really a raw file");
+    write(&mut et, &jpeg, &["-XMP-photoshop:City=Jpeg"]);
+    write(
+        &mut et,
+        &dir.join("fast.xmp"),
+        &["-XMP-photoshop:City=Sidecar"],
+    );
+    write(
+        &mut et,
+        &dir.join("slow.xmp"),
+        &["-XMP-photoshop:Country=Norway"],
+    );
+    let missing = dir.join("missing.cr3");
+    let images = [
+        upper.clone(),
+        jpeg.clone(),
+        missing.clone(),
+        fast.clone(),
+        slow.clone(),
+        upper.clone(),
+        text_cr3,
+        jpeg.clone(),
+    ];
+    let batch = et.read_metadata_many(&images, Fallback::Windows1252);
+    assert_eq!(batch.len(), images.len());
+    let mut cities = Vec::new();
+    for ((path, result), image) in batch.into_iter().zip(&images) {
+        assert_eq!(&path, image);
+        if image == &missing {
+            // The message of the first of the two calls is kept.
+            let error = result.unwrap_err().to_string().to_ascii_lowercase();
+            assert!(error.contains("file not found"), "{error}");
+            assert!(error.contains("missing.cr3"), "{error}");
+            continue;
+        }
+        let read = result.unwrap();
+        assert_eq!(read, read_file(&mut et, image), "{}", image.display());
+        cities.push(get(&read, "photoshop:City"));
+    }
+    let city = |city: &str, origin| Some((text(city), origin));
+    assert_eq!(
+        cities,
+        [
+            city("Upper", Origin::XmpEmbedded),
+            city("Jpeg", Origin::XmpEmbedded),
+            city("Sidecar", Origin::XmpSidecar),
+            city("Slow", Origin::XmpEmbedded),
+            city("Upper", Origin::XmpEmbedded),
+            None,
+            city("Jpeg", Origin::XmpEmbedded),
+        ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 #[ignore = "timing: set PW_FILTER_TIMING_DIR or PW_TESTDATA; run with --ignored --nocapture"]
 fn the_filter_read_of_a_real_folder() {

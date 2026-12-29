@@ -23,6 +23,9 @@
 //! - **Exif** text that is not UTF-8 arrives as `base64:…` and is decoded ASCII → UTF-8 → fallback
 //!   (§6.2); the two parts of Exif Copyright are joined with a line feed (§6.5).
 //!
+//! A CR3 whose image data is the last thing in the file is read without going through that data
+//! (`-fast`, see `cr3_layout.rs`). The values are the same.
+//!
 //! ExifTool prints every value that looks like a number as a bare JSON number, whatever the
 //! property's type (so a Headline `1984` or a City `2.50` would arrive as numbers, and `2.50` would
 //! lose its last zero). The reader therefore asks for quoted values (`-api structformat=jsonq`,
@@ -42,6 +45,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value as Json};
 
+use crate::cr3_layout::{WITHOUT_IMAGE_DATA, ends_with_image_data};
 use crate::date::{DateError, IptcDate, XmpCaptureTime};
 use crate::iim::{self, CodedCharset, Fallback};
 use crate::iim_read::{iim_values, parse_block};
@@ -299,8 +303,8 @@ impl ExifTool {
             .iter()
             .map(|image| Ok((file_kind(image)?, find_sidecars(image)?)))
             .collect();
-        let files = self.read_batch(
-            IMAGE_TAGS.iter().chain(extra_tags).copied(),
+        let files = self.read_image_batch(
+            extra_tags,
             images
                 .iter()
                 .zip(&prepared)
@@ -323,6 +327,29 @@ impl ExifTool {
         }
     }
 
+    /// The images' part of a batch: one call, or two when some of the images, but not all, can be
+    /// read without their image data. When one call fails the whole answer does, and the second is
+    /// not sent after a failed first one: the catalog then reads each image alone, instead of
+    /// taking the images of the failed call for unreadable.
+    fn read_image_batch<'a>(
+        &mut self,
+        extra_tags: &[&str],
+        images: impl Iterator<Item = &'a Path>,
+    ) -> std::result::Result<BatchAnswer, String> {
+        let mut seen = HashSet::new();
+        let (without_data, whole): (Vec<&Path>, Vec<&Path>) = images
+            .filter(|image| seen.insert(source_key(&image.to_string_lossy())))
+            .partition(|image| ends_with_image_data(image));
+        let tags = || IMAGE_TAGS.iter().chain(extra_tags).copied();
+        let first = self.read_batch(tags(), whole.into_iter())?;
+        let second = self.read_batch(
+            [WITHOUT_IMAGE_DATA].into_iter().chain(tags()),
+            without_data.into_iter(),
+        )?;
+        Ok(first.joined(second))
+    }
+
+    /// One call for all `paths`, each sent once; none when there are no paths.
     fn read_batch<'a>(
         &mut self,
         tags: impl Iterator<Item = &'a str>,
@@ -408,6 +435,15 @@ impl ExifTool {
 struct BatchAnswer {
     objects: HashMap<String, Map<String, Json>>,
     stderr: String,
+}
+
+impl BatchAnswer {
+    /// The answers of two calls for different files as one.
+    fn joined(mut self, other: Self) -> Self {
+        self.objects.extend(other.objects);
+        self.stderr.push_str(&other.stderr);
+        self
+    }
 }
 
 struct MetadataBatch {
@@ -986,8 +1022,10 @@ fn file_kind(image: &Path) -> Result<FileKind> {
 }
 
 fn image_args(image: &Path, extra_tags: &[&str]) -> Vec<String> {
-    JSON_OPTIONS
-        .iter()
+    let without_data = ends_with_image_data(image).then_some(&WITHOUT_IMAGE_DATA);
+    without_data
+        .into_iter()
+        .chain(JSON_OPTIONS)
         .chain(IMAGE_TAGS)
         .chain(extra_tags)
         .map(|arg| arg.to_string())
@@ -2179,6 +2217,26 @@ mod tests {
                     "{keep_existing} {image} {xmp}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn joined_answers_keep_the_objects_and_messages_of_both_calls() {
+        let answer = |read: &str, missing: &str| BatchAnswer {
+            objects: HashMap::from([(source_key(read), Map::new())]),
+            stderr: format!("Error: File not found - {missing}\n"),
+        };
+        let joined: std::result::Result<_, String> =
+            Ok(answer("a.jpg", "b.jpg").joined(answer("c.cr3", "d.cr3")));
+        for read in ["a.jpg", "c.cr3"] {
+            assert!(batch_object(&joined, Path::new(read)).is_ok(), "{read}");
+        }
+        for missing in ["b.jpg", "d.cr3"] {
+            let error = batch_object(&joined, Path::new(missing)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("ExifTool: Error: File not found - {missing}")
+            );
         }
     }
 

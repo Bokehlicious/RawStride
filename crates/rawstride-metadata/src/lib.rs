@@ -21,6 +21,7 @@ pub mod backend;
 pub mod camera_data;
 pub mod capture_time;
 mod catalog_values;
+mod cr3_layout;
 pub mod date;
 pub mod edit;
 mod editor_crop;
