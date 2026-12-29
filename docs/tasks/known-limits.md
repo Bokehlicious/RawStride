@@ -43,8 +43,12 @@ dropped is removed; git history and `done/` keep it.
   sidecar. In a folder with many JPEGs on a hard disk that can take this long. Also possible, not checked: the
   first start of ExifTool from a slow disk or under a virus scan, and the catalog's reading of the same disk. To find
   out: how many files and JPEGs the folder has, whether the catalog is on, and whether a second folder is as slow.
-  T712 takes the folder's read. *Also found, on a made-up file only:* ExifTool read all 20 MB of a file built like a
-  CR3 for the window's values, and 0.02 MB with `-fast`. To be measured on a real CR3 before anything is changed.
+  The user's answer (2026-12-29): about 2000 CR3 in one folder and about 300 ORF in the other. T712 takes the folder's
+  read, which is short for RAW files, so it does not explain this. *Measured on three real CR3 (public samples):*
+  ExifTool reads most of the file for the window's values, 23 of 37 MB, and 3 MB with `-fast`, with every tag the
+  same. The info panel, the filter and the catalog read CR3 the same way; for 2000 files the catalog reads about 45 GB,
+  and its reading can keep the disk busy while the window waits. ORF (three samples): about 3 MB either way, so the
+  minute on the external disk is not explained; a sleeping disk or the catalog's reading is possible.
 - **A sidecar read while another program is saving it.** *You notice:* another program saves an image's
   `.xmp` in the same moment as RawStride does, and the image then shows no stars, label or turn although the file
   has them. *Details:* after such a collision RawStride reads the values again (T710); ExifTool answers a
