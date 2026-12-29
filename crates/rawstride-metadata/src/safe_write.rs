@@ -34,7 +34,7 @@
 //!   copy is flushed; it
 //!   keeps the time of the write as its modification time (§9.4, Q14).
 //! - **The sidecar is compared** (ADR 0032 Q-E25, Q-E35), just before the replace: its bytes are
-//!   read again and must be those it had before the write's values were read ([`Before`]). One that
+//!   read again and must be those it had before the write's values were read (`Before`). One that
 //!   changed or appeared, or has disappeared, is a failed write with a kind of its own
 //!   ([`Meanwhile`]), the sidecar untouched; so is it when the difference first shows as another
 //!   failure. The writes of `edit.rs` and `capture_time.rs` start over once after the first kind.

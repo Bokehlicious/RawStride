@@ -136,7 +136,7 @@
 //! capture time's, takes the RAW's sidecar before it reads the values, and the safe write compares
 //! it before the replace. One that changed or appeared starts the whole write over once, so the
 //! change is made on the other program's values; after a second time nothing is written
-//! ([`ExifTool::start_over_once`]).
+//! (`ExifTool::start_over_once`).
 //!
 //! The old in-place write of ratings and templates (without the plan, the safe write or the
 //! journal), kept for the Tauri app by owner decision D7, was removed after that app was retired
