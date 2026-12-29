@@ -1,4 +1,4 @@
-# T715. RawStride's other reads wait while the metadata window waits — Open
+# T715. RawStride's other reads wait while the metadata window waits — Ready for review
 
 - **Why:** the owner, 2026-12-29, after a user's report that M took about 15 seconds in a folder of 2000 CR3 on a hard disk, without the catalog. While the window waits for its few megabytes, other parts of the program read whole files from the same disk (T714's cold read): the histogram (the whole RAW file), the loupe's neighbours (up to three whole files), the visible thumbnails, and the capture times of every file in the folder when it is sorted by them.
   That this is the cause in the user's case is possible, not proven.
@@ -24,3 +24,4 @@
 |---|---|---|
 | 2026-12-29 | Blocked | Written by the reviewer from the code. Waits for its cold read |
 | 2026-12-29 | Open | Cold read: it can be built after changes to the text, now made: a held histogram read would have stopped a write, and with it the window, for 5 seconds; `core.rs`; where the loupe's hold stands and what another image is; `folder_busy`; the place in the frame; what else waits; the tests |
+| 2026-12-29 | Ready for review | Points 1–5 built: worked out in `give_way_to_writes_and_window_read` and passed on when it changes; `hold_all` in `FileRequests` (used by `CaptureReader`) and in `ThumbWorker`, `hold_other_images` in the view core, and one more condition for the histogram. 22 tests added, none changed. Run on Linux: `cargo fmt`, clippy and the documentation for the Windows target, and the tests of the three crates (the failures known there, and now and then a timing test that also fails without this change: `every_view_is_converted_to_the_display_after_its_reduction_and_the_focus_map_is_not`); the new tests 70 times, half of them with all cores busy; each of 39 faults put in failed a test. `.\tools\check.ps1` is not run: it needs Windows |

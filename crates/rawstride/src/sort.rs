@@ -423,6 +423,17 @@ impl CaptureReader {
         self.requests.end_folder_hold();
     }
 
+    /// Defers every read while the metadata window waits for its values, or ends that; the hold
+    /// of a folder is another one.
+    pub fn hold_all(&self, hold: bool) {
+        self.requests.hold_all(hold);
+    }
+
+    /// Whether every read is held.
+    pub fn all_held(&self) -> bool {
+        self.requests.all_held()
+    }
+
     /// Asks for the capture time of `path`; false when the reader has stopped.
     pub fn request(&self, path: PathBuf) -> bool {
         self.requests.send(path, ())
@@ -1137,6 +1148,45 @@ mod tests {
         reader.end_folder_hold();
         receive("Summer/sub/a.ARW");
         receive("SUMMER/b.ARW");
+    }
+
+    #[test]
+    fn a_hold_of_all_paths_keeps_the_capture_reads_until_it_ends_and_a_closed_reader_ends() {
+        let timeout = Duration::from_secs(10);
+        for end in [true, false] {
+            let reader = CaptureReader::start_with(|_| Ok(rawstride_raw::ImageInfo::default()));
+            reader.hold_all(true);
+            assert!(reader.all_held());
+            assert!(!reader.folder_busy());
+            for path in ["Summer/a.ARW", "Winter/b.ARW"] {
+                assert!(reader.request(path.into()));
+            }
+            // The hold of a folder comes and goes meanwhile, as for a rename.
+            reader.hold_folder(Path::new("Summer"));
+            reader.end_folder_hold();
+            assert!(reader.all_held());
+            if end {
+                reader.hold_all(false);
+                assert!(!reader.all_held());
+            }
+            let CaptureReader { requests, results } = reader;
+            drop(requests);
+            let mut read = Vec::new();
+            loop {
+                match results.recv_timeout(timeout) {
+                    Ok(answer) => read.push(answer.path),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(error) => panic!("waiting for the reader's end after {read:?}: {error}"),
+                }
+            }
+            read.sort();
+            let expected: &[&str] = if end {
+                &["Summer/a.ARW", "Winter/b.ARW"]
+            } else {
+                &[]
+            };
+            assert_eq!(read, expected.iter().map(PathBuf::from).collect::<Vec<_>>());
+        }
     }
 
     #[test]

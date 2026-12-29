@@ -3598,6 +3598,8 @@ fn shown_collections<'a>(
 struct Loupe {
     catalog_index: CatalogIndex,
     disk_use: DiskUse,
+    /// The metadata window waits for its values, so the other reads of files wait for it (T715).
+    other_reads_wait: bool,
     catalog: CatalogShell,
     /// The catalog's startup answer may restore the saved mode unless the user has chosen
     /// a mode or opened a folder in the meantime.
@@ -16490,11 +16492,16 @@ impl Loupe {
             now,
             &mut self.metadata_worker,
         );
-        // The Histogram section reads with the same rules, in the tab's display mode (T144).
+        // The Histogram section reads with the same rules, in the tab's display mode (T144). It
+        // is not asked for while the metadata window waits (T715): a metadata write waits for a
+        // read that is asked for, and the window's own read stands behind the write.
         let histogram_wait = self.histograms.request(
             image.as_deref(),
             self.display_mode,
-            !in_preview && column_open && shell.inspector_histogram == ColumnState::Open,
+            !in_preview
+                && column_open
+                && shell.inspector_histogram == ColumnState::Open
+                && !self.other_reads_wait,
             now,
             &mut self.histogram_reader,
         );
@@ -24322,6 +24329,15 @@ impl Loupe {
             self.catalog_index.give_way(self.disk_use.until(now));
             ctx.request_repaint_after(WINDOW_POLL_INTERVAL);
         }
+        // The neighbours in the preview, the thumbnails and the capture times are held while the
+        // window waits, whatever disk they are on; `follow_inspector` asks for no histogram.
+        let wait = self.metadata.window_waiting();
+        if wait != self.other_reads_wait {
+            self.other_reads_wait = wait;
+            self.core.hold_other_images(wait);
+            self.thumb_worker.hold_all(wait);
+            self.capture_reader.hold_all(wait);
+        }
     }
 
     /// What the metadata worker has answered since the last frame, and the file operations that
@@ -31240,6 +31256,7 @@ fn prepare_loupe(
             catalog_search_error: None,
             catalog_index,
             disk_use: DiskUse::default(),
+            other_reads_wait: false,
             catalog_index_write_error: None,
             catalog_places: None,
             catalog_root_write_pending: None,
@@ -58782,6 +58799,294 @@ mod tests {
                     !window.loupe.catalog.has_pending_writes()
                 });
                 assert_eq!(window.loupe.catalog_index_write_error, None);
+            }
+
+            /// RawStride's other reads of files stand still while the metadata window waits for its
+            /// values (T715).
+            mod other_reads_wait {
+                use super::*;
+                use crate::metadata::tests::{FakeSubmit, empty_read};
+                use crate::{
+                    Command, HistogramInspector, HistogramReader, HistogramReads, HistogramScale,
+                    Source, ThumbnailRequest, ViewMode, WINDOW_POLL_INTERVAL, WindowLeave,
+                };
+                use rawstride_metadata::read::MetadataRead;
+                use rawstride_metadata::{SubmitError, WorkerEvent, WriteError};
+                use std::sync::{Condvar, Mutex};
+
+                const LIMIT: Duration = Duration::from_secs(10);
+
+                /// The end of a frame, in its order.
+                fn end_frame(w: &mut Window) {
+                    w.loupe.give_way_to_writes_and_window_read(&w.ctx);
+                    w.loupe.follow_inspector(&w.ctx);
+                    w.loupe.gate_thumbnails();
+                }
+
+                /// What holds: the neighbours in the preview, the thumbnails, the capture times,
+                /// and the histogram, which is not asked for.
+                fn held(w: &Window) -> [bool; 4] {
+                    [
+                        w.loupe.core.other_images_held(),
+                        w.loupe.thumb_worker.all_held(),
+                        w.loupe.capture_reader.all_held(),
+                        w.loupe.other_reads_wait,
+                    ]
+                }
+
+                fn assert_held(w: &mut Window, expected: bool, what: &str) {
+                    end_frame(w);
+                    assert_eq!(held(w), [expected; 4], "{what}");
+                    assert!(!w.loupe.second_core.other_images_held(), "{what}");
+                }
+
+                /// The sections that read through the program's own metadata worker are closed.
+                fn window(name: &str) -> (Window, [PathBuf; 2]) {
+                    let mut w = Window::new(name);
+                    let shell = &mut w.loupe.settings.shell;
+                    shell.columns_hidden = false;
+                    shell.right_column = ColumnState::Open;
+                    shell.inspector_info = ColumnState::Collapsed;
+                    shell.inspector_metadata = ColumnState::Collapsed;
+                    shell.inspector_location = ColumnState::Collapsed;
+                    shell.inspector_camera_data = ColumnState::Collapsed;
+                    shell.inspector_histogram = ColumnState::Collapsed;
+                    let paths = ["a.jpg", "b.jpg"].map(|name| w.dir.0.join(name));
+                    (w, paths)
+                }
+
+                fn answer(
+                    w: &mut Window,
+                    fake: &mut FakeSubmit,
+                    id: u64,
+                    path: &Path,
+                    result: Result<MetadataRead, String>,
+                ) {
+                    fake.events.push_back(WorkerEvent::MetadataRead {
+                        id,
+                        path: path.into(),
+                        result,
+                    });
+                    w.loupe.metadata.poll(fake);
+                }
+
+                #[test]
+                fn the_reads_are_held_until_the_windows_values_a_failed_read_or_its_end() {
+                    let (mut w, [first, second]) = window("other-reads-ends");
+                    let mut fake = FakeSubmit::new([]);
+                    assert_held(&mut w, false, "no window");
+
+                    assert!(w.loupe.metadata.open_window(&first, &mut fake));
+                    assert_held(&mut w, true, "opened");
+                    assert_held(&mut w, true, "another frame");
+                    answer(&mut w, &mut fake, 500, &first, Ok(empty_read()));
+                    assert_held(&mut w, false, "the values");
+
+                    // Next, then Previous before the values of the second image.
+                    assert!(w.loupe.metadata.move_window(&second, &mut fake));
+                    assert_held(&mut w, true, "Next");
+                    assert!(w.loupe.metadata.move_window(&first, &mut fake));
+                    answer(&mut w, &mut fake, 501, &second, Ok(empty_read()));
+                    assert_held(&mut w, true, "an earlier image's answer");
+                    answer(&mut w, &mut fake, 502, &first, Err("no".into()));
+                    assert_held(&mut w, false, "a failed read");
+
+                    // The read after a rating.
+                    fake.write_result = Some(Ok(()));
+                    let stars = rawstride::RatingKey::Stars(4);
+                    w.loupe.metadata.set_rating(&first, stars).unwrap();
+                    w.loupe.metadata.poll(&mut fake);
+                    w.loupe.metadata.poll(&mut fake);
+                    assert_eq!(w.loupe.metadata.pending_writes(), 0);
+                    assert_held(&mut w, true, "the read after a rating");
+
+                    w.loupe.metadata.close_window();
+                    assert_held(&mut w, false, "closed instead");
+                    // Closed and opened again, with and without a frame between, the first read
+                    // still in flight.
+                    assert!(w.loupe.metadata.open_window(&first, &mut fake));
+                    assert_held(&mut w, true, "opened again");
+                    w.loupe.metadata.close_window();
+                    assert!(w.loupe.metadata.open_window(&second, &mut fake));
+                    assert_held(&mut w, true, "opened again in the same frame");
+                    w.loupe.metadata.close_window();
+                    assert_held(&mut w, false, "closed with the read in flight");
+                }
+
+                #[test]
+                fn a_stopped_worker_holds_nothing_and_a_full_queue_does() {
+                    for (refusal, holds) in [
+                        (SubmitError::QueueFull, true),
+                        (SubmitError::Stopped, false),
+                    ] {
+                        let (mut w, [first, _]) = window("other-reads-refused");
+                        let mut fake = FakeSubmit::new([]);
+                        fake.metadata_refusals.push_back(refusal);
+                        assert!(w.loupe.metadata.open_window(&first, &mut fake));
+                        assert_held(&mut w, holds, "refused");
+                    }
+                }
+
+                #[test]
+                fn the_windows_command_holds_the_reads_and_a_change_of_mode_or_tab_does_not_end_it()
+                {
+                    let (mut w, [first, second]) = window("other-reads-command");
+                    w.loupe.run_command(&w.ctx, Command::Metadata);
+                    let shown = w.loupe.metadata_window.as_ref().unwrap();
+                    assert_eq!(shown.path, first);
+                    // No answer is taken here, so the read waits whatever the worker does.
+                    assert_held(&mut w, true, "opened by its command");
+                    for mode in [ViewMode::Loupe, ViewMode::Grid] {
+                        assert!(w.loupe.switch_mode(mode).is_some());
+                        assert_eq!(held(&w), [true; 4], "{mode:?}");
+                        assert_held(&mut w, true, "the frame of a change of mode");
+                    }
+                    let folder = w.dir.0.clone();
+                    w.loupe.open(&folder, false);
+                    assert_eq!(held(&w), [true; 4], "the folder is opened again");
+                    // A rename's hold of the folder comes and goes.
+                    w.loupe.core.hold_folder(&folder, |_, _| true);
+                    w.loupe.thumb_worker.hold_folder(&folder, |_, _| true);
+                    w.loupe.capture_reader.hold_folder(&folder);
+                    w.loupe.core.end_folder_hold();
+                    w.loupe.thumb_worker.end_folder_hold();
+                    w.loupe.capture_reader.end_folder_hold();
+                    assert_held(&mut w, true, "a folder's hold ended");
+
+                    let shown = w.loupe.metadata_window.take().unwrap();
+                    let next = WindowLeave::Move { forward: true };
+                    w.loupe.leave_metadata_window(&w.ctx, shown, next);
+                    let shown = w.loupe.metadata_window.as_ref().unwrap();
+                    assert_eq!(shown.path, second);
+                    assert_held(&mut w, true, "Next");
+                    w.loupe.close_metadata_window();
+                    assert_held(&mut w, false, "closed");
+                }
+
+                #[test]
+                fn a_thumbnail_and_a_capture_time_asked_for_meanwhile_are_answered_after_the_end() {
+                    let (mut w, [first, second]) = window("other-reads-answered");
+                    let mut fake = FakeSubmit::new([]);
+                    assert!(w.loupe.metadata.open_window(&first, &mut fake));
+                    assert_held(&mut w, true, "opened");
+                    assert!(w.loupe.capture_reader.request(second.clone()));
+                    w.loupe.thumb_worker.request(ThumbnailRequest {
+                        generation: w.loupe.thumb_generation,
+                        index: 1,
+                        path: second.clone(),
+                        cell: 200,
+                        orientation: None,
+                    });
+                    answer(&mut w, &mut fake, 500, &first, Ok(empty_read()));
+                    assert_held(&mut w, false, "the values");
+                    let start = Instant::now();
+                    let (mut thumbnail, mut capture) = (None, None);
+                    while thumbnail.is_none() || capture.is_none() {
+                        assert!(
+                            start.elapsed() < LIMIT,
+                            "waiting for the thumbnail ({}) and the capture time ({})",
+                            thumbnail.is_some(),
+                            capture.is_some()
+                        );
+                        thumbnail = thumbnail.or_else(|| w.loupe.thumb_worker.try_recv().ok());
+                        capture = capture.or_else(|| w.loupe.capture_reader.try_recv());
+                        std::thread::yield_now();
+                    }
+                    assert_eq!(thumbnail.unwrap().path, second);
+                    assert_eq!(capture.unwrap().path, second);
+                }
+
+                type Gate = Arc<(Mutex<bool>, Condvar)>;
+
+                /// A backend whose file stays open until the test opens the gate.
+                struct Reading(Gate);
+
+                impl rawstride_viewcore::Backend for Reading {
+                    type Session = ();
+                    fn open(
+                        &self,
+                        _: &Path,
+                        _: Source,
+                    ) -> Result<((), rawstride_viewcore::ImageSize), rawstride_viewcore::DecodeError>
+                    {
+                        let mut open = self.0.0.lock().unwrap();
+                        while !*open {
+                            open = self.0.1.wait(open).unwrap();
+                        }
+                        Err(rawstride_viewcore::DecodeError::new("no image"))
+                    }
+                    fn render_half(
+                        &self,
+                        _: &mut (),
+                    ) -> Result<rawstride_viewcore::Rgb, rawstride_viewcore::DecodeError>
+                    {
+                        Err(rawstride_viewcore::DecodeError::new("no image"))
+                    }
+                    fn render_region(
+                        &self,
+                        _: &mut (),
+                        _: rawstride_viewcore::Rect,
+                    ) -> Result<rawstride_viewcore::Rgb, rawstride_viewcore::DecodeError>
+                    {
+                        Err(rawstride_viewcore::DecodeError::new("no image"))
+                    }
+                }
+
+                /// A write of the image waits up to five seconds for a histogram read that is
+                /// asked for, and the window's read stands behind the write.
+                #[test]
+                fn no_histogram_is_asked_for_so_a_write_before_the_windows_read_waits_for_none() {
+                    let (mut w, [first, _]) = window("other-reads-histogram");
+                    w.loupe.settings.shell.inspector_histogram = ColumnState::Open;
+                    let gate = Gate::default();
+                    let reads = HistogramReads::default();
+                    w.loupe.histogram_reader =
+                        HistogramReader::start(Reading(gate.clone()), reads.clone());
+                    // Due as soon as the image is the current one.
+                    w.loupe.histograms =
+                        HistogramInspector::new(Duration::ZERO, WINDOW_POLL_INTERVAL);
+                    let free = || reads.wait_for(&first, Duration::ZERO);
+
+                    let mut fake = FakeSubmit::new([]);
+                    let metadata = &mut w.loupe.metadata;
+                    assert!(metadata.start_batch(&first, vec![], vec![], &mut fake));
+                    assert!(metadata.open_window(&first, &mut fake));
+                    assert_held(&mut w, true, "opened behind a write");
+                    assert!(free(), "the write waits for the histogram");
+                    fake.events.push_back(WorkerEvent::EditsWritten {
+                        id: 900,
+                        path: first.clone(),
+                        met_other: false,
+                        result: Err(WriteError::ReadOnly),
+                    });
+                    w.loupe.metadata.poll(&mut fake);
+                    assert_held(&mut w, true, "the write has answered");
+                    assert!(free(), "asked for while the window waits");
+
+                    // The read sent before the write's answer is dropped and another is sent.
+                    answer(&mut w, &mut fake, 500, &first, Ok(empty_read()));
+                    assert_held(&mut w, true, "the read after the write");
+                    assert!(free(), "asked for before the read after the write");
+
+                    // Asked for in the frame of the values, and answered. Number 501 is the form's
+                    // read after the batch.
+                    answer(&mut w, &mut fake, 502, &first, Ok(empty_read()));
+                    assert_held(&mut w, false, "the values");
+                    assert!(!free(), "not asked for after the values");
+                    *gate.0.lock().unwrap() = true;
+                    gate.1.notify_all();
+                    let start = Instant::now();
+                    while w.loupe.histograms.shown(
+                        &first,
+                        w.loupe.display_mode,
+                        HistogramScale::default(),
+                    ) == rawstride::HistogramPanel::Reading
+                    {
+                        assert!(start.elapsed() < LIMIT, "waiting for the histogram");
+                        end_frame(&mut w);
+                        std::thread::yield_now();
+                    }
+                }
             }
 
             #[cfg(windows)]

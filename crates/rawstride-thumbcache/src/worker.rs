@@ -142,6 +142,8 @@ impl FolderHold {
 
 struct State {
     folder_hold: Option<FolderHold>,
+    /// Held by the shell, whatever `paused` says.
+    all_held: bool,
     generation: u64,
     visible: Option<Range<usize>>,
     queue: Vec<QueuedRequest>,
@@ -248,6 +250,7 @@ impl ThumbWorker {
                 next_sequence: 0,
                 paused: false,
                 folder_hold: None,
+                all_held: false,
                 stopped: false,
                 cache: HashMap::new(),
                 cache_bytes: 0,
@@ -450,6 +453,21 @@ impl ThumbWorker {
         self.shared.wake.notify_all();
     }
 
+    /// Holds every queued request, or ends that. A thumbnail being made is finished, and a cached
+    /// one still answers. It is a hold of its own beside [`Self::pause`] and
+    /// [`Self::hold_folder`]: none of them ends another.
+    pub fn hold_all(&self, hold: bool) {
+        lock_state(&self.shared).all_held = hold;
+        if !hold {
+            self.shared.wake.notify_all();
+        }
+    }
+
+    /// Whether every queued request is held.
+    pub fn all_held(&self) -> bool {
+        lock_state(&self.shared).all_held
+    }
+
     /// Pauses workers before they take another queued job.
     pub fn pause(&self) {
         lock_state(&self.shared).paused = true;
@@ -518,7 +536,7 @@ fn run_worker(shared: Arc<Shared>) {
                 if state.stopped {
                     return;
                 }
-                let selected = if state.paused {
+                let selected = if state.paused || state.all_held {
                     None
                 } else {
                     state
@@ -840,6 +858,109 @@ mod tests {
         worker.end_folder_hold();
         receive(1);
         receive(2);
+    }
+
+    fn next(worker: &ThumbWorker, state: &Mutex<FakeState>, what: &str) -> usize {
+        worker
+            .events
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|error| panic!("waiting for {what}, calls={:?}: {error}", calls(state)))
+            .index
+    }
+
+    #[test]
+    fn the_hold_of_all_requests_outlives_a_resume_and_a_folders_hold_and_loses_no_request() {
+        let (worker, state, gate) = gated_worker();
+        worker.request(request(0, 0, "Summer/running"));
+        wait_until_started(&gate);
+        worker.hold_all(true);
+        worker.request(request(0, 5, "Summer/near"));
+        // As a change of tab or mode, the preview's gate and a rename do meanwhile.
+        worker.pause();
+        worker.resume();
+        worker.hold_folder(Path::new("Summer"), under);
+        assert!(worker.folder_busy());
+        worker.end_folder_hold();
+        assert!(worker.all_held());
+        open_gate(&gate);
+        assert_eq!(next(&worker, &state, "the one under way"), 0);
+        // A cached thumbnail needs no read.
+        worker.request(request(0, 0, "Summer/running"));
+        assert_eq!(next(&worker, &state, "the cached one"), 0);
+        worker.hold_folder(Path::new("Summer"), under);
+        assert!(!worker.folder_busy(), "a held request does not count");
+        worker.end_folder_hold();
+
+        // Asked for last but shown, so it is made first of those that waited.
+        worker.set_visible(9..10);
+        worker.request(request(0, 9, "visible"));
+        worker.hold_all(false);
+        assert!(!worker.all_held());
+        assert_eq!(next(&worker, &state, "the visible one"), 9);
+        assert_eq!(next(&worker, &state, "the near one"), 5);
+        assert_eq!(
+            calls(&state),
+            ["Summer/running", "visible", "Summer/near"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn the_end_of_the_hold_of_all_requests_leaves_the_pause_and_the_folders_hold() {
+        let (worker, state) = worker(1, 1024);
+        worker.pause();
+        worker.hold_folder(Path::new("Summer"), under);
+        worker.hold_all(true);
+        worker.request(request(0, 0, "Summer/a"));
+        worker.request(request(0, 1, "Winter/b"));
+        worker.hold_all(false);
+        assert!(lock_state(&worker.shared).paused);
+        worker.resume();
+        assert_eq!(next(&worker, &state, "the other folder"), 1);
+        assert!(lock_state(&worker.shared).folder_hold.is_some());
+        worker.end_folder_hold();
+        assert_eq!(next(&worker, &state, "the folder"), 0);
+    }
+
+    #[test]
+    fn the_end_of_the_hold_of_all_requests_wakes_the_workers() {
+        let (worker, _) = worker(1, 1024);
+        worker.hold_all(true);
+        let shared = Arc::clone(&worker.shared);
+        let (ready, waits) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let mut state = lock_state(&shared);
+            // The lock is given back only by the wait, so the end below comes after it.
+            ready.send(()).unwrap();
+            while state.all_held {
+                let limit = Duration::from_secs(10);
+                let (next, waited) = shared.wake.wait_timeout(state, limit).unwrap();
+                assert!(!waited.timed_out(), "nobody was woken");
+                state = next;
+            }
+        });
+        waits
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the waiter has the lock");
+        worker.hold_all(false);
+        waiter.join().unwrap();
+    }
+
+    #[test]
+    fn a_worker_dropped_while_all_is_held_ends_its_threads() {
+        let (mut worker, _) = worker(2, 1024);
+        worker.hold_all(true);
+        worker.request(request(0, 0, "held"));
+        let threads = std::mem::take(&mut worker.threads);
+        drop(worker);
+        let (ended, all) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for thread in threads {
+                thread.join().unwrap();
+            }
+            ended.send(()).unwrap();
+        });
+        all.recv_timeout(Duration::from_secs(10))
+            .expect("the worker's threads did not end");
     }
 
     #[test]

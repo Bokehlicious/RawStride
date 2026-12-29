@@ -929,6 +929,8 @@ pub(crate) struct State<S> {
     /// of them is opened meanwhile.
     releasing: Vec<PathBuf>,
     folder_hold: Option<FolderHold>,
+    /// Only the current image's jobs are picked, in either display mode.
+    others_held: bool,
     // Keep opens across generations. Discard a session caught by a hold
     // even if the shell ends the hold before the open returns.
     opening: HashMap<(u64, Key), (PathBuf, bool)>,
@@ -1020,6 +1022,7 @@ impl<S> State<S> {
             released: HashMap::new(),
             releasing: Vec::new(),
             folder_hold: None,
+            others_held: false,
             opening: HashMap::new(),
             session_bytes_of: HashMap::new(),
             session_lru: Vec::new(),
@@ -2737,6 +2740,16 @@ impl<S> State<S> {
         self.folder_hold = None;
     }
 
+    /// Holds the jobs of every image but the current one, or ends that. What is planned,
+    /// protected and stopped does not change, and a job under way is finished.
+    pub fn hold_other_images(&mut self, hold: bool) {
+        self.others_held = hold;
+    }
+
+    pub fn other_images_held(&self) -> bool {
+        self.others_held
+    }
+
     fn held(&self, path: &Path) -> bool {
         self.folder_hold
             .as_ref()
@@ -2914,6 +2927,10 @@ impl<S> State<S> {
                 continue;
             }
             if self.files.get(key.0).is_some_and(|path| self.held(path)) {
+                continue;
+            }
+            // before the checks that evict for a job
+            if self.others_held && self.cur != Some(key.0) {
                 continue;
             }
             if matches!(job, Job::Open(_) | Job::CameraJpeg(_))
@@ -6223,6 +6240,121 @@ mod tests {
         assert!(s.folder_busy());
         s.finish_camera_jpeg(generation, key, Err(JpegUnusable::NoJpeg));
         assert!(!s.folder_busy());
+    }
+
+    // ---------- the images beside the current one held (T715) ----------
+
+    /// The keys the background worker opens, until it takes nothing more.
+    fn background_opens(s: &mut State<u32>) -> Vec<Key> {
+        std::iter::from_fn(|| match s.pick(false) {
+            Some(Task::Open { key, .. }) => Some(key),
+            None => None,
+            other => panic!("expected an open, got {other:?}"),
+        })
+        .collect()
+    }
+
+    #[test]
+    fn while_the_other_images_are_held_the_current_one_opens_in_both_display_modes() {
+        let mut s = state(1024);
+        let plan = s.plan();
+        s.hold_other_images(true);
+        assert!(s.other_images_held());
+        assert_eq!(s.plan(), plan, "what is planned does not change");
+        assert!(matches!(s.pick(true), Some(Task::Open { key, .. }) if key == k(10)));
+        assert_eq!(background_opens(&mut s), [(10, Source::Jpeg)]);
+        assert_eq!(s.stats.refused, 0);
+
+        s.hold_other_images(false);
+        let others = background_opens(&mut s);
+        assert!(others.contains(&k(11)) && others.contains(&k(9)));
+        assert!(others.iter().all(|key| key.0 != 10), "{others:?}");
+    }
+
+    #[test]
+    fn a_step_while_the_other_images_are_held_opens_the_new_current_image() {
+        let mut s = state(1024);
+        s.hold_other_images(true);
+        s.go(11);
+        s.since = Instant::now() - Duration::from_secs(1);
+        assert_eq!(background_opens(&mut s), [k(11), (11, Source::Jpeg)]);
+        // Another folder does not end the hold.
+        s.open_folder(files(5));
+        s.since = Instant::now() - Duration::from_secs(1);
+        assert!(s.other_images_held());
+        assert_eq!(background_opens(&mut s), [k(0), (0, Source::Jpeg)]);
+    }
+
+    #[test]
+    fn the_hold_of_the_other_images_closes_and_refuses_nothing() {
+        let config = Config {
+            core_budget: 60 << 20,
+            ..Config::default()
+        };
+        let mut s: State<u32> = State::new(config);
+        s.open_folder(files(20));
+        s.view_px = VIEW;
+        s.go(10);
+        s.since = Instant::now() - Duration::from_secs(1);
+        // The neighbour is loaded, and an image outside the plan that would make room.
+        s.finish_open(s.generation, k(11), Ok((11, SIZE)), mb24, 1.0);
+        s.finish_open(s.generation, k(3), Ok((3, SIZE)), mb24, 1.0);
+        s.running.insert((s.generation, Job::Open(k(10))));
+        s.running
+            .insert((s.generation, Job::Open((10, Source::Jpeg))));
+        s.hold_other_images(true);
+        assert!(s.pick(false).is_none());
+        assert!(s.sessions.contains_key(&k(11)) && s.sessions.contains_key(&k(3)));
+        assert_eq!((s.stats.refused, s.stats.evicted_sessions), (0, 0));
+        // A metadata write or a delete of a held image has nothing to wait for.
+        assert_eq!(s.release(&path(12)), (false, true));
+
+        s.hold_other_images(false);
+        assert!(s.pick(false).is_some());
+    }
+
+    #[test]
+    fn the_hold_of_the_other_images_stops_no_render_and_keeps_the_camera_jpeg() {
+        let mut s = state(1024);
+        s.finish_open(s.generation, k(11), Ok((11, SIZE)), mb24, 1.0);
+        let stop = std::iter::from_fn(|| s.pick(false))
+            .take(30)
+            .find_map(|task| match task {
+                Task::Render { key, stop, .. } if key == k(11) => Some(stop),
+                _ => None,
+            })
+            .expect("the neighbour's render");
+        s.hold_other_images(true);
+        s.stop_unwanted();
+        assert!(!stop.is_stopped());
+
+        let mut s = state(1024);
+        s.set_exposure_mode(ExposureMode::Camera);
+        s.hold_other_images(true);
+        assert_eq!(pick_camera_jpeg(&mut s).1, k(10));
+    }
+
+    #[test]
+    fn the_hold_of_the_other_images_and_a_folders_hold_do_not_end_each_other() {
+        let mut s = state(1024);
+        s.files[10] = "Summer/a.raw".into();
+        s.hold_other_images(true);
+        s.hold_folder(Path::new("Summer"), under);
+        assert!(!s.folder_busy());
+        assert!(s.pick(false).is_none());
+        s.end_folder_hold();
+        assert!(s.other_images_held());
+        assert_eq!(background_opens(&mut s), [k(10), (10, Source::Jpeg)]);
+
+        let mut s = state(1024);
+        s.files[11] = "Summer/b.raw".into();
+        s.hold_folder(Path::new("Summer"), under);
+        s.hold_other_images(true);
+        s.hold_other_images(false);
+        let others = background_opens(&mut s);
+        assert!(others.contains(&k(12)) && !others.contains(&k(11)));
+        s.end_folder_hold();
+        assert!(background_opens(&mut s).contains(&k(11)));
     }
 
     #[test]

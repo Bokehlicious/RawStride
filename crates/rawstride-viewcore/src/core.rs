@@ -704,6 +704,21 @@ impl<B: Backend> ViewCore<B> {
         self.shared.cv.notify_all();
     }
 
+    /// Holds the reads and renders of every image but the current one, or ends that. The current
+    /// image goes on in both display modes, a job under way is finished, and what is loaded
+    /// stays. The hold of a folder is another one: neither ends the other.
+    pub fn hold_other_images(&self, hold: bool) {
+        self.shared.state().hold_other_images(hold);
+        if !hold {
+            self.shared.cv.notify_all();
+        }
+    }
+
+    /// Whether the images beside the current one are held.
+    pub fn other_images_held(&self) -> bool {
+        self.shared.state().other_images_held()
+    }
+
     /// Stops the workers and waits for them. Called by `Drop`.
     pub fn shutdown(&mut self) {
         self.shared.state().stop = true;
@@ -961,6 +976,88 @@ mod tests {
             assert_eq!(pending.core.memory().0, 0);
             pending.core.end_folder_hold();
         }
+    }
+
+    /// A decoder that tells which files it opens and renders a grey image.
+    struct Opens(Mutex<mpsc::Sender<PathBuf>>);
+
+    impl Backend for Opens {
+        type Session = u32;
+
+        fn open(&self, path: &Path, _source: Source) -> Result<(u32, ImageSize), DecodeError> {
+            let _ = lock(&self.0).send(path.to_path_buf());
+            let size = ImageSize {
+                w: 400,
+                h: 300,
+                flip: 0,
+            };
+            Ok((0, size))
+        }
+
+        fn render_half(&self, _session: &mut u32) -> Result<Rgb, DecodeError> {
+            Ok(rgb(200, 150))
+        }
+
+        fn render_region(&self, _session: &mut u32, r: Rect) -> Result<Rgb, DecodeError> {
+            Ok(rgb(r.w, r.h))
+        }
+    }
+
+    fn core_that_tells(files: usize) -> (ViewCore<Opens>, mpsc::Receiver<PathBuf>) {
+        let (tell, opens) = mpsc::channel();
+        let config = Config {
+            dwell: Duration::ZERO,
+            ..Config::default()
+        };
+        let core = ViewCore::start(Opens(Mutex::new(tell)), config).unwrap();
+        core.hold_other_images(true);
+        core.open_folder((0..files).map(|i| format!("{i}.raw").into()).collect());
+        (core, opens)
+    }
+
+    #[test]
+    fn a_held_neighbour_is_opened_when_the_hold_ends_and_the_current_image_at_once() {
+        let (core, opens) = core_that_tells(2);
+        assert!(core.other_images_held());
+        let next = |what| opens.recv_timeout(Duration::from_secs(10)).expect(what);
+        // The current image, not drawn yet, in its first display mode.
+        assert_eq!(next("the current image"), Path::new("0.raw"));
+        core.hold_other_images(false);
+        assert!(!core.other_images_held());
+        while next("the neighbour") != Path::new("1.raw") {}
+    }
+
+    #[test]
+    fn the_end_of_the_hold_of_the_other_images_wakes_the_workers() {
+        let (core, _opens) = core_that_tells(0);
+        let shared = core.shared.clone();
+        let (ready, waits) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let mut state = shared.state();
+            // The lock is given back only by the wait, so the end below comes after it.
+            ready.send(()).unwrap();
+            while state.other_images_held() {
+                let limit = Duration::from_secs(10);
+                let (next, waited) = shared.cv.wait_timeout(state, limit).unwrap();
+                assert!(!waited.timed_out(), "nobody was woken");
+                state = next;
+            }
+        });
+        waits
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the waiter has the lock");
+        core.hold_other_images(false);
+        waiter.join().unwrap();
+    }
+
+    #[test]
+    fn a_core_closed_while_the_other_images_are_held_ends_without_opening_them() {
+        let (mut core, opens) = core_that_tells(3);
+        let first = opens.recv_timeout(Duration::from_secs(10));
+        assert_eq!(first.expect("the current image"), Path::new("0.raw"));
+        core.shutdown();
+        // The workers have ended: this is all that was opened.
+        assert!(opens.try_iter().all(|path| path == Path::new("0.raw")));
     }
 
     #[test]

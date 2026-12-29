@@ -396,7 +396,8 @@ pub fn read_statistics<B: Backend>(
     })
 }
 
-/// Requests for one serial file reader. Each reader has its own folder hold.
+/// Requests for one serial file reader. Each reader has its own holds: of one folder, and of all
+/// paths.
 /// The worker owns the deferred queue, so checking the hold never waits for I/O.
 #[derive(Debug)]
 pub struct FileRequests<T> {
@@ -412,7 +413,12 @@ enum FileCommand<T> {
 #[derive(Default, Debug)]
 struct ReadState {
     folder: Option<PathBuf>,
+    /// Every read is held. Beside `folder`, since `folder_busy` counts only the held folder's.
+    all: bool,
     running: Option<PathBuf>,
+    /// How many times a request has been deferred.
+    #[cfg(test)]
+    deferred: usize,
 }
 
 impl ReadState {
@@ -453,7 +459,11 @@ impl<T: Send + 'static> FileRequests<T> {
                         // Reserve the read under the same lock that starts the hold.
                         {
                             let mut current = lock(&state);
-                            if current.held(&path) {
+                            if current.all || current.held(&path) {
+                                #[cfg(test)]
+                                {
+                                    current.deferred += 1;
+                                }
                                 deferred.push((path, args));
                                 continue;
                             }
@@ -493,6 +503,21 @@ impl<T: Send + 'static> FileRequests<T> {
     pub fn end_folder_hold(&self) {
         lock(&self.state).folder = None;
         let _ = self.sender.send(FileCommand::Retry);
+    }
+
+    /// Defers every read, or ends that. A read under way is finished, and a request sent
+    /// meanwhile is kept and read once when the hold ends. The hold of a folder is another one:
+    /// neither ends the other.
+    pub fn hold_all(&self, hold: bool) {
+        lock(&self.state).all = hold;
+        if !hold {
+            let _ = self.sender.send(FileCommand::Retry);
+        }
+    }
+
+    /// Whether every read is held.
+    pub fn all_held(&self) -> bool {
+        lock(&self.state).all
     }
 }
 
@@ -2178,6 +2203,173 @@ mod tests {
         reader.end_folder_hold();
         receive("Summer/sub/a.ARW");
         receive("SUMMER/b.ARW");
+    }
+
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    /// Closes the reader and gives what it has still read, in the order of the names. What is
+    /// held is not read: the reader ends.
+    fn read_until_closed(
+        requests: FileRequests<()>,
+        results: &Receiver<PathBuf>,
+        what: &str,
+    ) -> Vec<PathBuf> {
+        drop(requests);
+        let mut read = Vec::new();
+        loop {
+            match results.recv_timeout(LIMIT) {
+                Ok(path) => read.push(path),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(error) => {
+                    panic!("{what}: waiting for the reader's end after {read:?}: {error}")
+                }
+            }
+        }
+        read.sort();
+        read
+    }
+
+    #[test]
+    fn the_hold_of_all_paths_and_the_hold_of_a_folder_do_not_end_each_other() {
+        type Step = fn(&FileRequests<()>);
+        let all: Step = |requests| requests.hold_all(true);
+        let end_all: Step = |requests| requests.hold_all(false);
+        let folder: Step = |requests| requests.hold_folder(Path::new("Summer"));
+        let end_folder: Step = |requests| requests.end_folder_hold();
+        let both = ["Summer/a.ARW", "Winter/b.ARW"].as_slice();
+        for (what, steps, expected) in [
+            ("all held", vec![all], [].as_slice()),
+            ("all held twice, ended once", vec![all, all, end_all], both),
+            ("held again", vec![all, end_all, all], &[]),
+            (
+                "the folder's hold ended",
+                vec![folder, all, end_folder],
+                &[],
+            ),
+            ("the other ended", vec![folder, all, end_all], &both[1..]),
+            (
+                "the folder first",
+                vec![folder, all, end_folder, end_all],
+                both,
+            ),
+            (
+                "the folder last",
+                vec![folder, all, end_all, end_folder],
+                both,
+            ),
+            ("begun the other way", vec![all, folder, end_folder], &[]),
+        ] {
+            // Requests sent after the holds began, and sent before them behind a read under way.
+            for before in [false, true] {
+                let (entered, begun) = std::sync::mpsc::channel();
+                let (resume, gate) = std::sync::mpsc::channel::<()>();
+                let (requests, results) = FileRequests::start("hold-test", move |path, ()| {
+                    if path.ends_with("running.ARW") {
+                        entered.send(()).unwrap();
+                        gate.recv_timeout(LIMIT).expect("the test lets the read go");
+                    }
+                    path
+                });
+                let send = || {
+                    for path in both {
+                        assert!(requests.send(path.into(), ()));
+                    }
+                };
+                assert!(requests.send("Autumn/running.ARW".into(), ()));
+                begun.recv_timeout(LIMIT).expect("the first read begins");
+                if before {
+                    send();
+                }
+                steps[0](&requests);
+                if !before {
+                    send();
+                }
+                for step in &steps[1..] {
+                    step(&requests);
+                }
+                resume.send(()).unwrap();
+                let mut expected: Vec<PathBuf> = expected.iter().map(PathBuf::from).collect();
+                // The read under way is finished.
+                expected.insert(0, "Autumn/running.ARW".into());
+                assert_eq!(
+                    read_until_closed(requests, &results, what),
+                    expected,
+                    "{what}, sent before {before}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_hold_of_all_paths_reads_what_was_deferred_without_another_request() {
+        let (requests, results) = FileRequests::start("hold-test", |path, ()| path);
+        requests.hold_folder(Path::new("Summer"));
+        assert!(requests.send("Summer/a.ARW".into(), ()));
+        assert!(requests.send("Winter/b.ARW".into(), ()));
+        let next = |what| results.recv_timeout(LIMIT).expect(what);
+        // The second is read, so the first is deferred.
+        assert_eq!(next("the other folder"), Path::new("Winter/b.ARW"));
+        requests.hold_all(true);
+        // Only the end of the hold of all paths wakes the reader.
+        lock(&requests.state).folder = None;
+        requests.hold_all(false);
+        assert_eq!(next("the deferred read"), Path::new("Summer/a.ARW"));
+        let more = read_until_closed(requests, &results, "read once");
+        assert!(more.is_empty(), "{more:?}");
+    }
+
+    #[test]
+    fn requests_deferred_by_the_hold_of_all_paths_are_each_read_once_when_it_ends() {
+        let (requests, results) = FileRequests::start("hold-test", |path, ()| path);
+        for (round, paths) in [["a", "b"], ["c", "d"]].into_iter().enumerate() {
+            requests.hold_all(true);
+            for path in paths {
+                assert!(requests.send(path.into(), ()));
+            }
+            let start = Instant::now();
+            loop {
+                let deferred = lock(&requests.state).deferred;
+                if deferred == 2 * (round + 1) {
+                    break;
+                }
+                assert!(start.elapsed() < LIMIT, "{deferred} requests are deferred");
+                std::thread::yield_now();
+            }
+            requests.hold_all(false);
+            let mut read = paths.map(|_| results.recv_timeout(LIMIT).expect("a deferred read"));
+            read.sort();
+            assert_eq!(read, paths.map(PathBuf::from));
+        }
+        let more = read_until_closed(requests, &results, "read once");
+        assert!(more.is_empty(), "{more:?}");
+    }
+
+    #[test]
+    fn folder_busy_counts_only_the_held_folder_while_all_paths_are_held() {
+        let (entered, begun) = std::sync::mpsc::channel();
+        let (resume, gate) = std::sync::mpsc::channel::<()>();
+        let (requests, results) = FileRequests::start("hold-test", move |path, ()| {
+            entered.send(()).unwrap();
+            gate.recv_timeout(LIMIT).expect("the test lets the read go");
+            path
+        });
+        assert!(requests.send("Summer/a.ARW".into(), ()));
+        begun.recv_timeout(LIMIT).expect("the read begins");
+        requests.hold_all(true);
+        assert!(requests.all_held());
+        assert!(!requests.folder_busy(), "no folder is held");
+        requests.hold_folder(Path::new("Winter"));
+        assert!(!requests.folder_busy(), "another folder's read");
+        requests.hold_folder(Path::new("Summer"));
+        assert!(requests.folder_busy());
+        requests.hold_all(false);
+        assert!(!requests.all_held());
+        assert!(requests.folder_busy(), "the folder's hold goes on");
+        resume.send(()).unwrap();
+        assert_eq!(
+            read_until_closed(requests, &results, "the read under way"),
+            [Path::new("Summer/a.ARW")]
+        );
     }
 
     #[test]
