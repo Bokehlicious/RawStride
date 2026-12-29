@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T711](T711-the-window-keeps-another-programs-list-entries.md) | The metadata window keeps list entries that another program has added | Ready for review |
 | [T712](T712-the-metadata-window-does-not-wait-for-the-folder.md) | The metadata window does not wait for the whole folder's read | Open |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
