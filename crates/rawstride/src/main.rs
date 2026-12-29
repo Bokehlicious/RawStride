@@ -17837,6 +17837,7 @@ impl Loupe {
                             self.moves.stars_read.remove(&path);
                         } else {
                             self.moves.stars_read.insert(path.clone(), None);
+                            self.metadata.follow_stars(path.clone());
                         }
                     }
                     moves.push((path, target, Some(rating)));
@@ -20033,6 +20034,7 @@ impl Loupe {
         }
         if !self.moves.busy() {
             self.moves.stars_read.clear();
+            self.metadata.unfollow_stars();
         }
         let moved_from: Vec<PathBuf> = result
             .moved
@@ -37435,6 +37437,65 @@ mod tests {
                     ),
                     Some(Some(4))
                 );
+            }
+
+            /// The folder is read again after the X was written and while the image still waits to
+            /// be moved; that read finds the X, which is not what the undo gives back.
+            #[test]
+            fn the_undo_of_an_x_does_not_give_back_the_x_that_a_later_read_found() {
+                let dir = TestFolder(folder("undo-x-read-again", &[]));
+                let ctx = egui::Context::default();
+                let (mut loupe, _) = contact_sheet(&ctx, &dir.0);
+                loupe.settings.shell.move_to_subfolders = true;
+                let image = dir.0.join("shots").join("IMG_1.ARW");
+                // The first read, and one sent after the X's write (100).
+                let mut worker = FakeSubmit::new([Ok(7), Ok(101)]);
+                worker.write_result = Some(Ok(()));
+                let load = |loupe: &mut Loupe, worker: &mut FakeSubmit| {
+                    let images = vec![image.clone()];
+                    loupe.metadata.begin_load(images, worker).unwrap();
+                };
+                let press_x = |loupe: &mut Loupe| {
+                    let (_, moves) = loupe.rate_paths(RatingKey::Reject, vec![image.clone()]);
+                    loupe.queue_moves(MoveKind::Reject, moves);
+                };
+                load(&mut loupe, &mut worker);
+                let first = read_answer(&image, Ok(rating(Some(4), None)));
+                worker.events.push_back(first);
+                loupe.metadata.poll(&mut worker);
+                loupe.follow_metadata(&ctx);
+
+                press_x(&mut loupe);
+                loupe.metadata.poll(&mut worker);
+                load(&mut loupe, &mut worker);
+                loupe.metadata.poll(&mut worker);
+                // Not rejected after all, and rejected again: written after the second read.
+                press_x(&mut loupe);
+                press_x(&mut loupe);
+                assert_eq!(loupe.moves.waiting.len(), 1);
+                let mut batch: Batch = loupe.moves.waiting.pop_front().unwrap();
+                let mut again = read_answer(&image, Ok(rating(Some(-1), None)));
+                if let WorkerEvent::RatingsRead { id, .. } = &mut again {
+                    *id = 101;
+                }
+                worker.events.push_front(again);
+                loupe.metadata.poll(&mut worker);
+                loupe.follow_metadata(&ctx);
+                loupe.metadata.poll(&mut worker);
+                assert!(!loupe.metadata.is_pending(&image));
+
+                let moved = Moved {
+                    from: image.clone(),
+                    to: dir.0.join("shots").join("_rejected").join("IMG_1.ARW"),
+                };
+                batch.sent(&image);
+                batch.answered(&image, Ok(vec![moved]));
+                loupe.batch_done(&ctx, batch);
+                let Some(UndoStep::Images(step)) = loupe.moves.undo.pop() else {
+                    panic!("expected the move as an undo step");
+                };
+                let restored: Vec<_> = step.iter().map(|moved| moved.restore.clone()).collect();
+                assert_eq!(restored, [Some(rating(Some(4), None))]);
             }
 
             #[test]

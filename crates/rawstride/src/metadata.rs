@@ -2846,6 +2846,16 @@ impl MetadataCache {
         self.ratings.stars_pending(path)
     }
 
+    /// An X of `path` (absolute) was queued that an undo may take back (`RatingStore::follow_stars`).
+    pub(crate) fn follow_stars(&mut self, path: PathBuf) {
+        self.ratings.follow_stars(path);
+    }
+
+    /// No undo needs the followed stars any more (`RatingStore::unfollow_stars`).
+    pub(crate) fn unfollow_stars(&mut self) {
+        self.ratings.unfollow_stars();
+    }
+
     /// The stars that reads found in images whose own change of the stars was still to be written
     /// (`RatingStore::take_stars_found`).
     pub(crate) fn take_stars_found(&mut self) -> Vec<(PathBuf, Option<i8>)> {

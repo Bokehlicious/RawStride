@@ -242,6 +242,9 @@ pub struct RatingStore {
     last_failure: Option<WriteFailure>,
     /// The stars that reads found in images whose own change of the stars was not written yet.
     stars_found: Vec<(PathBuf, Option<i8>)>,
+    /// The images whose X an undo may take back, each with the number of the first write of its
+    /// stars since then, once it is sent: a read after that write finds the X itself.
+    followed_stars: HashMap<PathBuf, Option<RequestId>>,
 }
 
 impl RatingStore {
@@ -346,6 +349,26 @@ impl RatingStore {
         self.unseen(path).any(|change| change.stars.is_some())
     }
 
+    /// From now on, `take_stars_found` gives for `path` (absolute) only what reads find before the
+    /// first change of its stars that is not sent yet. Called when an X is queued.
+    pub fn follow_stars(&mut self, path: PathBuf) {
+        self.followed_stars.insert(path, None);
+    }
+
+    /// No undo needs the stars of the followed images any more.
+    pub fn unfollow_stars(&mut self) {
+        self.followed_stars.clear();
+    }
+
+    /// Whether the read `read_id` was sent before the write of the first change of the stars of
+    /// `path` since it is followed. True for an image that is not followed.
+    fn before_new_stars(&self, read_id: RequestId, path: &Path) -> bool {
+        match self.followed_stars.get(path) {
+            Some(Some(first)) => read_id < *first,
+            Some(None) | None => true,
+        }
+    }
+
     /// Notes the stars in `ratings`, the answer of the read `read_id` that no tab waits for any
     /// more, as `read` does. An image without a rating is not in it.
     pub fn read_dropped(&mut self, read_id: RequestId, ratings: &HashMap<PathBuf, Rating>) {
@@ -356,7 +379,9 @@ impl RatingStore {
             .chain(self.queued.iter())
             .filter(|(_, change)| change.stars.is_some());
         for (path, _) in unseen {
-            if let Some(rating) = ratings.get(path) {
+            if self.before_new_stars(read_id, path)
+                && let Some(rating) = ratings.get(path)
+            {
                 self.stars_found.push((path.clone(), rating.stars));
             }
         }
@@ -426,6 +451,11 @@ impl RatingStore {
             match writer.write_rating(path.clone(), change.clone()) {
                 Ok(id) => {
                     self.queued.pop_front();
+                    if change.stars.is_some()
+                        && let Some(first) = self.followed_stars.get_mut(&path)
+                    {
+                        first.get_or_insert(id);
+                    }
                     let write = SentWrite {
                         path: path.clone(),
                         change,
@@ -510,7 +540,7 @@ impl RatingStore {
             }
             self.show_again(path);
             // The catalog's values have the number 0: they are not read from the file.
-            if read_id != 0 && self.stars_pending(path) {
+            if read_id != 0 && self.stars_pending(path) && self.before_new_stars(read_id, path) {
                 self.stars_found
                     .push((path.clone(), rating.and_then(|rating| rating.stars)));
             }
@@ -2176,6 +2206,44 @@ mod tests {
         store.read(7, &in_files, &paths);
         assert_eq!(store.take_stars_found(), []);
         assert!(!store.stars_pending(&a));
+    }
+
+    /// A read after the X finds the X, also when a later key waits to be written (T708's review).
+    #[test]
+    fn a_read_after_the_write_of_a_followed_x_tells_nothing_of_a_later_key() {
+        let path = image("rawstride-followed.ARW");
+        let paths = [path.clone()];
+        let with = |stars| HashMap::from([(path.clone(), rating(Some(stars), None))]);
+        let mut store = RatingStore::default();
+        let mut writer = FakeWriter {
+            next_id: 5,
+            ..FakeWriter::default()
+        };
+        assert_eq!(store.set(&path, RatingKey::Reject), Ok(()));
+        store.follow_stars(path.clone());
+        // Sent as 5 and answered; then the X is taken back and set again, unsent and sent.
+        store.pump(&mut writer);
+        store.written(5, &path, Ok(()));
+        for key in [RatingKey::Reject, RatingKey::Reject] {
+            assert_eq!(store.set(&path, key), Ok(()));
+            store.read(6, &with(-1), &paths);
+            store.read_dropped(6, &with(-1));
+            assert_eq!(store.take_stars_found(), [], "{key:?}");
+            store.pump(&mut writer);
+            store.read(6, &with(-1), &paths);
+            store.read_dropped(6, &with(-1));
+            assert_eq!(store.take_stars_found(), [], "{key:?}, sent");
+        }
+        // A read sent before the first X still tells what the file had.
+        store.read(4, &with(4), &paths);
+        assert_eq!(store.take_stars_found(), [(path.clone(), Some(4))]);
+
+        // Followed anew, for a later X.
+        store.unfollow_stars();
+        store.follow_stars(path.clone());
+        assert_eq!(store.set(&path, RatingKey::Reject), Ok(()));
+        store.read(20, &with(3), &paths);
+        assert_eq!(store.take_stars_found(), [(path, Some(3))]);
     }
 
     /// A sent write of the model.
