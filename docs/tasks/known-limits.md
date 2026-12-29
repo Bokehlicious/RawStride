@@ -48,7 +48,9 @@ dropped is removed; git history and `done/` keep it.
   ExifTool reads most of the file for the window's values, 23 of 37 MB, and 3 MB with `-fast`, with every tag the
   same. The info panel, the filter and the catalog read CR3 the same way; for 2000 files the catalog reads about 45 GB,
   and its reading can keep the disk busy while the window waits. ORF (three samples): about 3 MB either way, so the
-  minute on the external disk is not explained; a sleeping disk or the catalog's reading is possible.
+  minute on the external disk is not explained; a sleeping disk or the catalog's reading is possible. *Read in the
+  code (T713's cold read):* the catalog gives way on the disk for 5 seconds after a key, and while thumbnails or a
+  preview are waited for (ADR 0030 K-Q43), but not while the metadata window waits for its values.
 - **A sidecar read while another program is saving it.** *You notice:* another program saves an image's
   `.xmp` in the same moment as RawStride does, and the image then shows no stars, label or turn although the file
   has them. *Details:* after such a collision RawStride reads the values again (T710); ExifTool answers a

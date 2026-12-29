@@ -92,7 +92,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 | Task | Title | Status |
 |---|---|---|
 | [T712](T712-the-metadata-window-does-not-wait-for-the-folder.md) | The metadata window does not wait for the whole folder's read | Ready for review |
-| [T713](T713-a-cr3-is-read-without-its-image-data.md) | A CR3's metadata is read without its image data | Blocked |
+| [T713](T713-a-cr3-is-read-without-its-image-data.md) | A CR3's metadata is read without its image data | Open |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
 ## Writing a task (owner and reviewer)
