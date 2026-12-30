@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T719](T719-a-count-gives-way-to-an-opened-tab.md) | A collection's count gives way to an opened tab | Ready for review |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
 ## Writing a task (owner and reviewer)

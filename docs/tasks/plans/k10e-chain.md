@@ -64,7 +64,7 @@ by being read.
    - Chain review: past a limit of SQLite there is an error and no number, never a part of the images.
 
    Protects the files: read only; no schema change.
-   **2b. A count gives way to what the user asks for** (T719; `rawstride-catalog`, the catalog's worker; owner,
+   **2b. A count gives way to what the user asks for** (T719, done; `rawstride-catalog`, the catalog's worker; owner,
    2026-12-30, after T718's measurement: behind the slowest group's number All Photos waited 1.9 s longer and a month
    1.3 s, on 500,000 images). The user notices: a tab, its details and a value list no longer wait for a number.
    - A running count is stopped when the user asks the worker for something, and is made again afterwards. The cost: a

@@ -715,3 +715,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T716](T716-hierarchical-keywords-of-other-programs-stay.md) | A keyword another program saved only among the hierarchical keywords stays |
 | [T717](T717-groups-in-the-file-of-collections.md) | K10e: groups in the file of smart collections |
 | [T718](T718-the-images-of-several-collections.md) | K10e: the images of several collections, and their number measured |
+| [T719](T719-a-count-gives-way-to-an-opened-tab.md) | A collection's count gives way to an opened tab |
