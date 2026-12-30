@@ -34,6 +34,7 @@
 - Write idiomatic, memory-safe Rust that strictly adheres to the rules of the borrow checker.
 - No new dependencies, and no change to any `Cargo.toml` `[dependencies]`, without the owner's approval. Do not install software or toolchains without the owner's approval.
 - `cargo clippy` must have no warnings; it runs as part of `.\tools\check.ps1` (§5).
+- **New logic that needs no window goes into a crate other than `rawstride`**, and is not tied to Windows without need (owner, 2026-12-30). Existing code is not moved for this now. Where new logic cannot be placed there without moving existing code, the task says so, and the logic stays in `rawstride` in a file of its own, separate from the window code.
 
 ## 4. Clean Room
 - Follow `docs/clean-room.md`. RawStride is inspired by other culling tools, including Photo Mechanic, and must contain nothing derived from their code.
