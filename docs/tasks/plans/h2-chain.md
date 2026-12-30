@@ -89,7 +89,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 
 ## Part H2b: the writing
 
-3. **The split (owner, 2026-12-25):** **3a** (T706, done 2026-12-25) everything but structures; **3b** structures that get a value, after the owner's answer to Q-E33. Until 3b
+3. **The split (owner, 2026-12-25):** **3a** (T706, done 2026-12-25) everything but structures; **3b** structures that get a value (Q-E33, decided by the owner 2026-12-30). Until 3b
    is done such a write goes to ExifTool. 3b must be done before H9. What T706's cold read found for it is in its own section below.
    **What to write, in RawStride's own form** (`write_plan.rs`, `capture_time.rs`, `edit.rs`). Each plan for a sidecar
    also holds its XMP changes as values, beside ExifTool's arguments. Nothing uses them yet.
@@ -109,6 +109,10 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    - Dates, numbers, `True`/`False` and the vocabulary codes are written in XMP's form, not in the form
      ExifTool shows (ADR 0032 §4, "ExifTool's value forms").
    From T706: an edit that sets a position also sets Location Created, a structure, so it cannot be given until 3b.
+   From Q-E33: the write reports what was kept in a changed entry, by name and value, and the lists left as they were; 4c shows it, once
+   for the whole write, with a list of the images when they are many. When ExifTool makes the write instead (Q-E24), nothing is said to be kept.
+   Before 3b is written, the owner's own sidecars are counted by a script that only reads: how many hold unknown details in a place, a person
+   or an artwork, and what they are called. If it is common, Q-E33's question is taken up again.
 4. **From T706, 4b:** a plan gives the removal of image regions, which the engine refuses (`NotWritten`); ExifTool then makes the write.
    **RawStride writes the copy** (`safe_write.rs`: the inner seam, a writer and a verifier; `settings.rs`).
    - The split: **4a** the comparison before the replace, for ExifTool's writing too; it
@@ -169,25 +173,31 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 
 ## For task 3b: what T706's cold read found
 
-The reviewer has opened the code behind 1, 2, 4 and 5. Points 2 and 6 follow the first answer to Q-E33 and are written anew after the owner's decision.
+The reviewer has opened the code behind 1, 2, 4 and 5. Points 2 and 6 were written anew 2026-12-30, after the owner's answer to Q-E33.
 
 1. **The values as read from the file are not kept** where the plan is made: `Metadata::set` replaces them, and what is shown can come from
    the camera's XMP, the GPS tags or Exif instead of the sidecar. The reading must keep, for each structure and list of structures, the value of the
    **sidecar only**, before the reconciliation, with its empty and unreadable fields for each entry. A property the sidecar lacks has no old entries.
    It is kept in `Metadata`, not in `FileState`. Files: also `read.rs`, `reconcile.rs`, `value.rs`.
-2. **Point 6's rule could give one place the details of another** (Lund and Sweden becoming Kiruna and Sweden) and lost them where Q-E33 keeps them (an entry
-   with only a position; an item added in a field). The rule instead, with position and empty fields left out of every comparison:
-   (a) entries with the same texts are a group; with as many old as new they are paired, equal ones first and then in order; else all its new ones are
-   new, but a single old one goes to the first new one. (b) Of the rest, a new entry comes from an old one when every text in both is the same, at least one is, the new one
-   has only added or only removed something (fields, items, languages, nested entries), and each fits only the other. (c) An old and a new entry with
-   nothing but a position are paired when each is the only one. (d) Every other entry is new. The same rule in the nested lists of a paired entry. A single structure always keeps
-   what is unknown in it. Accepted: two entries with equal texts that change positions with each other.
+2. **Which old entry a new one comes from** (Q-E33). It is never guessed from texts that are alike.
+   (a) The metadata window knows it: each entry of the form carries the number of the entry it was read from, and one made with Add, a copy or a paste
+   has none. Today only the values are given to the write (`list_values`, `editor.rs`, which also drops empty entries), and the form may lack a first
+   entry with only a position (`omit_position_only_entry`), so the number must follow the entry through both. The image's position is put in the first
+   place of the new list (`apply_locations`, `edit.rs`), but no unknown detail goes with it. So a place removed and another added in the same edit do
+   not share details. An edit of one field, such as a template's City, changes the entry that is there, which keeps its details.
+   (b) The number is used only when the old entry in the file is still the one that was read; else (c).
+   (c) Where a whole list is replaced (the window's other images, a template): an old and a new entry with the same content are paired when each is there
+   only once. If an old entry that holds unknown details has no such pair, the list is left as it is on that image, and the image is named in the notice.
+   Clearing the whole property removes everything in it. The same rule in the nested lists of a paired entry.
+   (d) A single structure (Creator's Contact Info) always keeps what is unknown in it. It has no Add and Remove, so its details go only when its fields
+   are emptied and saved, and the notice says that.
+   Proposed by the reviewer, for the owner with task 3b: an entry whose texts are all emptied counts as removed.
 3. **An old entry with only unknown fields** is read as empty and dropped by the editor. It is not one the user removed: it is given with its `from` and no fields, before the entry
    that followed it. It goes when the whole property is cleared.
 4. **A field that was not edited is given as kept**, at every depth (the chain asks for it; Q-E27): else untouched coordinates are rewritten.
 5. **Empty fields:** an empty text is read; an empty date goes without a trace; an unreadable date is recorded without the entry's number; an empty number or list has the whole property
    refused. The entry's number is kept beside the notice, whose path stays. A refused property cannot be given, except when it is removed.
-6. **An unreadable date in an entry whose text is changed** goes, by Q-E33; the chain's list said that it stays.
+6. **An unreadable date in an entry whose text is changed** stays, as the chain's list says, and is named in the notice (Q-E33).
 7. **Dates and coordinates in a structure** as T706 point 3. A Location's coordinate may have an exponent. The Licensor's two telephone types also get the PLUS prefix.
 8. **Tests:** with ExifTool also an existing sidecar with an entry of only unknown fields before a known one. For 4b: the number and the values of the old entries are compared
    with the engine's before `from` is used.
