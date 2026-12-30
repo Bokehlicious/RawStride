@@ -1,11 +1,21 @@
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    fmt,
+    path::Path,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use rawstride_core::{
     dates::{SECONDS_PER_DAY, civil_date},
     normalized_text,
 };
 use rusqlite::{
-    Connection, OptionalExtension, Row, Statement, named_params, params, params_from_iter,
+    Connection, InterruptHandle, OptionalExtension, Row, Statement, named_params, params,
+    params_from_iter,
 };
 
 use crate::{
@@ -30,6 +40,55 @@ const IMAGE_FROM: &str = "FROM main.images AS i
 type ThumbnailStamps = HashMap<(String, String), (i64, i64, Option<u16>)>;
 type ImageNeedingThumbnail = (String, String, i64, i64, Option<u16>);
 type RootProfiles = (String, String, Option<String>);
+
+/// Lets another thread stop what `Reader::stoppable` reads. Once asked for, the stop stays, so
+/// each read gets one of its own.
+#[derive(Clone, Default)]
+pub struct ReadStop(Arc<StopState>);
+
+#[derive(Default)]
+struct StopState {
+    asked: AtomicBool,
+    /// Only while something is read with this stop.
+    handle: Mutex<Option<InterruptHandle>>,
+}
+
+impl ReadStop {
+    /// Stops the read, also one that has not begun, and does not wait for it to end.
+    pub fn ask(&self) {
+        // Before the interrupt: a read that begins now sees the one or gets the other.
+        self.0.asked.store(true, Ordering::SeqCst);
+        if let Some(handle) = &*self.handle() {
+            handle.interrupt();
+        }
+    }
+
+    pub fn is_asked(&self) -> bool {
+        self.0.asked.load(Ordering::SeqCst)
+    }
+
+    fn handle(&self) -> MutexGuard<'_, Option<InterruptHandle>> {
+        self.0.handle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl fmt::Debug for ReadStop {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ReadStop")
+            .field("asked", &self.is_asked())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Takes the handle back when the read ends, so that no later read is interrupted.
+struct HandleGiven<'stop>(&'stop ReadStop);
+
+impl Drop for HandleGiven<'_> {
+    fn drop(&mut self) {
+        *self.0.handle() = None;
+    }
+}
 
 /// A read-only catalog connection for use on one thread at a time.
 #[derive(Debug)]
@@ -59,6 +118,28 @@ impl Reader {
             connection,
             thumbnails,
         })
+    }
+
+    /// Runs `read`, which gives `CatalogError::Stopped` once `stop` is asked for, also between two
+    /// of its statements or before the first. A read of thumbnails gives its own error instead.
+    /// A `read` that has nothing more to ask SQLite ends as if it was not stopped. After a stop
+    /// the reader can be left in a transaction, so it is to be closed.
+    pub fn stoppable<T>(
+        &self,
+        stop: &ReadStop,
+        read: impl FnOnce(&Self) -> Result<T, CatalogError>,
+    ) -> Result<T, CatalogError> {
+        // SQLite forgets an interrupt when a statement begins while no other is unfinished. This
+        // one is unfinished until `read` ends. It reads no table, so it holds no snapshot.
+        let mut unfinished = self.connection.prepare("SELECT 1").map_err(from_sqlite)?;
+        let mut rows = unfinished.query([]).map_err(from_sqlite)?;
+        rows.next().map_err(from_sqlite)?;
+        *stop.handle() = Some(self.connection.get_interrupt_handle());
+        let _given = HandleGiven(stop);
+        if stop.is_asked() {
+            return Err(CatalogError::Stopped);
+        }
+        read(self)
     }
 
     /// Reads the current JPEG, if one is stored for the image.

@@ -84,6 +84,8 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 - The metadata of Canon CR3 files is read faster, most on a hard disk: only a few megabytes of each file are
   read instead of most of it. It shows in the metadata window, the info panel, the filter and the catalog.
+- A tab of the catalog, a search in it, an image's details and a value list of "Filter…" no longer wait while
+  the images of a smart collection are counted. The number beside a collection can come a little later.
 
 #### Map and location
 

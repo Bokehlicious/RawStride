@@ -23,7 +23,7 @@ pub use query::{
     Hit, HitDetails, HitEntry, HitFlags, HitFolder, HitKey, HitLink, HitList, HitVolume, Hits,
     Query, Scope, SmartExport, SortBy, export_location, image_values,
 };
-pub use reader::Reader;
+pub use reader::{ReadStop, Reader};
 pub use record::{
     Change, EditorLink, ImageRecord, LanguageField, LibrarySummary, RootCounts, RootRow,
     StoredLinks, StoredStamp, WriteReport,
@@ -294,6 +294,7 @@ pub enum CatalogError {
     NoFile,
     SetAside(String),
     InvalidDate,
+    Stopped,
 }
 
 impl fmt::Display for CatalogError {
@@ -379,6 +380,7 @@ impl fmt::Display for CatalogError {
                     "The date for the renamed catalog file is not valid."
                 )
             }
+            Self::Stopped => write!(formatter, "Reading the catalog was stopped."),
         }
     }
 }
@@ -397,6 +399,7 @@ fn from_sqlite(error: rusqlite::Error) -> CatalogError {
                 rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt => {
                     CatalogError::Damaged(message)
                 }
+                rusqlite::ErrorCode::OperationInterrupted => CatalogError::Stopped,
                 _ => CatalogError::Sqlite(message),
             }
         }

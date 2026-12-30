@@ -1,5 +1,6 @@
 //! Catalog searches run on one worker, with only the newest waiting query kept; value counts
 //! for catalog tabs are queued behind it, and the count of a smart collection behind everything.
+//! A count that runs is stopped by what the user asks for and made again afterwards (K-Q213).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -9,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rawstride_catalog::{CatalogError, HitDetails, HitKey, Query, Reader, Scope, SortBy};
+use rawstride_catalog::{CatalogError, HitDetails, HitKey, Query, ReadStop, Reader, Scope, SortBy};
 
 use crate::catalog_tab::{
     CatalogFiles, CatalogKind, CatalogSearch, catalog_files, month_capture_range,
@@ -278,6 +279,21 @@ pub enum CatalogRequest {
     },
 }
 
+impl CatalogRequest {
+    /// Whether a running count of a collection gives way to it (ADR 0030 K-Q213). A follow query
+    /// and a refresh of the library do not stop one, so an import does not keep the numbers away.
+    fn stops_a_count(&self) -> bool {
+        match self {
+            Self::Query(request) => request.follow.is_none(),
+            Self::Details { .. }
+            | Self::Partners { .. }
+            | Self::ValueCounts { .. }
+            | Self::FolderImages { .. } => true,
+            Self::Library { .. } | Self::CollectionNumber { .. } => false,
+        }
+    }
+}
+
 pub type DetailsResult = Result<Vec<(HitKey, Option<HitDetails>)>, CatalogError>;
 
 pub fn details_match(search: &CatalogSearch, tab: u64, number: u64) -> bool {
@@ -326,6 +342,14 @@ struct WaitingCounts {
     number: u64,
 }
 
+/// The count of a collection from when the worker takes it until its reader has closed the file.
+#[derive(Debug)]
+struct RunningCount {
+    stop: ReadStop,
+    /// The window has dropped it (`drop_waiting_collection`): it is answered, never made again.
+    dropped: bool,
+}
+
 #[derive(Debug, Default)]
 struct Pending {
     query: Option<QueryRequest>,
@@ -335,6 +359,7 @@ struct Pending {
     details: VecDeque<CatalogRequest>,
     library: Option<(PathBuf, u64)>,
     collection: Option<(PathBuf, CollectionCount)>,
+    running: Option<RunningCount>,
     closed: bool,
 }
 
@@ -346,8 +371,9 @@ struct Inbox {
 
 impl Inbox {
     /// The waiting query first, then details, follow queries, value counts, the library and the
-    /// number of a collection.
-    fn recv(&self) -> Option<CatalogRequest> {
+    /// number of a collection. A count is marked as running before the lock is let go, and its
+    /// stop is returned with it; nobody asks for the stop returned with another request.
+    fn recv(&self) -> Option<(CatalogRequest, ReadStop)> {
         let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let mut pending = self
             .changed
@@ -364,7 +390,8 @@ impl Inbox {
         if pending.closed {
             return None;
         }
-        pending
+        let stop = ReadStop::default();
+        let request = pending
             .query
             .take()
             .map(CatalogRequest::Query)
@@ -388,17 +415,51 @@ impl Inbox {
                     .map(|(path, number)| CatalogRequest::Library { path, number })
             })
             .or_else(|| {
-                pending
-                    .collection
-                    .take()
-                    .map(|(path, count)| CatalogRequest::CollectionNumber { path, count })
-            })
+                let (path, count) = pending.collection.take()?;
+                pending.running = Some(RunningCount {
+                    stop: stop.clone(),
+                    dropped: false,
+                });
+                Some(CatalogRequest::CollectionNumber { path, count })
+            })?;
+        Some((request, stop))
+    }
+
+    /// Ends the running count, whose reader has closed the file. One that was stopped waits again
+    /// and gets no answer yet, unless it was dropped or a newer one waits. Any other is answered.
+    fn count_ended(
+        &self,
+        path: PathBuf,
+        count: CollectionCount,
+        result: Result<u64, CatalogError>,
+    ) -> Option<CatalogAnswer> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let gave_way = pending
+            .running
+            .take()
+            .is_some_and(|running| running.stop.is_asked() && !running.dropped)
+            && result == Err(CatalogError::Stopped);
+        if gave_way && !pending.closed && pending.collection.is_none() {
+            pending.collection = Some((path, count));
+            return None;
+        }
+        Some(CatalogAnswer::CollectionNumber {
+            number: count.number,
+            result,
+        })
     }
 }
 
-fn run_request(request: CatalogRequest) -> CatalogAnswer {
+/// `None` for a count that was stopped and waits again. `in_count` runs in each count, once its
+/// file is open.
+fn run_request(
+    request: CatalogRequest,
+    stop: &ReadStop,
+    inbox: &Inbox,
+    in_count: impl FnOnce(&Reader),
+) -> Option<CatalogAnswer> {
     // Release the reader before posting the answer, so the file can be set aside.
-    match request {
+    let answer = match request {
         CatalogRequest::Query(request) => {
             let drives = read_drives();
             let result = Reader::open(&request.path).and_then(|reader| {
@@ -481,17 +542,26 @@ fn run_request(request: CatalogRequest) -> CatalogAnswer {
             volume_key,
             folder,
         },
-        CatalogRequest::CollectionNumber { path, count } => CatalogAnswer::CollectionNumber {
-            number: count.number,
-            result: Reader::open(&path).and_then(|reader| {
-                smart_collection_number(&reader, &count.rules, &count.programs, count.show_exports)
-            }),
-        },
-    }
+        CatalogRequest::CollectionNumber { path, count } => {
+            let result = Reader::open(&path).and_then(|reader| {
+                reader.stoppable(stop, |reader| {
+                    in_count(reader);
+                    smart_collection_number(
+                        reader,
+                        &count.rules,
+                        &count.programs,
+                        count.show_exports,
+                    )
+                })
+            });
+            return inbox.count_ended(path, count, result);
+        }
+    };
+    Some(answer)
 }
 
-/// One worker for the catalog tabs. Dropping this handle discards the waiting requests
-/// and lets the worker exit without making the caller wait for disk I/O.
+/// One worker for the catalog tabs. Dropping this handle discards the waiting requests, stops the
+/// running count of a collection and lets the worker exit without making the caller wait for disk I/O.
 #[derive(Debug)]
 pub struct CatalogQueries {
     inbox: Arc<Inbox>,
@@ -501,12 +571,13 @@ pub struct CatalogQueries {
 impl CatalogQueries {
     /// Starts the worker. After posting an answer, the worker calls `wake`.
     pub fn start(wake: Box<dyn Fn() + Send>) -> io::Result<Self> {
-        Self::spawn(wake, || true).map(|(queries, _thread)| queries)
+        Self::spawn(wake, || true, |_| {}).map(|(queries, _thread)| queries)
     }
 
     fn spawn(
         wake: Box<dyn Fn() + Send>,
         mut before_query: impl FnMut() -> bool + Send + 'static,
+        mut in_count: impl FnMut(&Reader) + Send + 'static,
     ) -> io::Result<(Self, JoinHandle<()>)> {
         let inbox = Arc::new(Inbox::default());
         let worker_inbox = Arc::clone(&inbox);
@@ -514,11 +585,15 @@ impl CatalogQueries {
         let thread = thread::Builder::new()
             .name("rawstride-catalog-query".into())
             .spawn(move || {
-                while let Some(request) = worker_inbox.recv() {
+                while let Some((request, stop)) = worker_inbox.recv() {
                     if !before_query() {
                         break;
                     }
-                    if sender.send(run_request(request)).is_err() {
+                    let answer = run_request(request, &stop, &worker_inbox, &mut in_count);
+                    let Some(answer) = answer else {
+                        continue;
+                    };
+                    if sender.send(answer).is_err() {
                         break;
                     }
                     wake();
@@ -529,13 +604,20 @@ impl CatalogQueries {
 
     /// Queues a request. A query replaces the waiting query, leaving one already running to
     /// finish; value counts are queued behind the earlier ones, and one for the same field,
-    /// catalog path and shown kind only gives the waiting request its number.
+    /// catalog path and shown kind only gives the waiting request its number. A request of the
+    /// user's stops the running count of a collection, which is made again behind it.
     pub fn send(&self, request: CatalogRequest) {
         let mut pending = self
             .inbox
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // Under the lock, so that the count cannot end and another request begin meanwhile.
+        if request.stops_a_count()
+            && let Some(running) = &pending.running
+        {
+            running.stop.ask();
+        }
         match request {
             CatalogRequest::Query(request) if request.follow.is_some() => {
                 let tab = request.tab;
@@ -611,15 +693,18 @@ impl CatalogQueries {
     }
 
     /// Drops the waiting count of a collection. Returns whether one was waiting: it gets no
-    /// answer, while one already running still answers.
+    /// answer. One already running still answers, with `CatalogError::Stopped` when it is stopped,
+    /// and does not open the file again.
     pub fn drop_waiting_collection(&self) -> bool {
-        self.inbox
+        let mut pending = self
+            .inbox
             .pending
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .collection
-            .take()
-            .is_some()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(running) = &mut pending.running {
+            running.dropped = true;
+        }
+        pending.collection.take().is_some()
     }
 
     pub fn try_recv(&self) -> Option<CatalogAnswer> {
@@ -640,6 +725,9 @@ impl Drop for CatalogQueries {
         pending.value_counts.clear();
         pending.library = None;
         pending.collection = None;
+        if let Some(running) = &pending.running {
+            running.stop.ask();
+        }
         self.inbox.changed.notify_one();
     }
 }
@@ -648,7 +736,7 @@ impl Drop for CatalogQueries {
 mod tests {
     use super::*;
     use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc::Sender;
     use std::time::{Duration, Instant};
 
@@ -667,9 +755,11 @@ mod tests {
             gate: Receiver<()>,
             started: Sender<()>,
         ) -> (Self, JoinHandle<()>) {
-            Self::spawn(wake, move || {
-                started.send(()).is_ok() && gate.recv().is_ok()
-            })
+            Self::spawn(
+                wake,
+                move || started.send(()).is_ok() && gate.recv().is_ok(),
+                |_| {},
+            )
             .unwrap()
         }
     }
@@ -1850,9 +1940,678 @@ mod tests {
         join_worker(thread);
     }
 
+    /// Runs a request that nothing stops.
+    fn run_request(request: CatalogRequest) -> CatalogAnswer {
+        super::run_request(request, &ReadStop::default(), &Inbox::default(), |_| {})
+            .expect("only a stopped count gets no answer")
+    }
+
+    /// A worker that the test holds in each count, once its file is open, until `go_on`. With
+    /// `held_before` it is held before each request too, until `next`.
+    struct HeldWorker {
+        queries: CatalogQueries,
+        thread: JoinHandle<()>,
+        begun: Receiver<()>,
+        go_on: Sender<()>,
+        next: Sender<()>,
+    }
+
+    impl HeldWorker {
+        fn start(held_before: bool) -> Self {
+            let (begin, begun) = mpsc::channel();
+            let (go_on, may_go_on) = mpsc::channel::<()>();
+            let (next, may_begin) = mpsc::channel::<()>();
+            let (queries, thread) = CatalogQueries::spawn(
+                Box::new(|| {}),
+                move || !held_before || may_begin.recv().is_ok(),
+                move |_| {
+                    let _ = begin.send(());
+                    let _ = may_go_on.recv();
+                },
+            )
+            .unwrap();
+            Self {
+                queries,
+                thread,
+                begun,
+                go_on,
+                next,
+            }
+        }
+
+        fn send_count(&self, path: &Path, number: u64) {
+            self.queries.send(CatalogRequest::CollectionNumber {
+                path: path.into(),
+                count: count_with_export(number),
+            });
+        }
+
+        /// Waits until a count has the file open.
+        fn wait_begun(&self) {
+            self.begun.recv_timeout(TIMEOUT).unwrap_or_else(|error| {
+                panic!("a count opens its file: {error}; {:?}", self.queries.inbox)
+            });
+        }
+
+        fn wait_pending(&self, what: &str, is_so: impl Fn(&Pending) -> bool) {
+            let deadline = Instant::now() + TIMEOUT;
+            while !is_so(&self.queries.inbox.pending.lock().unwrap()) {
+                assert!(
+                    Instant::now() < deadline,
+                    "waited for {what}; {:?}",
+                    self.queries.inbox
+                );
+                thread::yield_now();
+            }
+        }
+
+        fn answer(&self, what: &str) -> CatalogAnswer {
+            self.queries
+                .answers
+                .recv_timeout(TIMEOUT)
+                .unwrap_or_else(|error| {
+                    panic!("the answer to {what}: {error}; {:?}", self.queries.inbox)
+                })
+        }
+
+        fn assert_count(&self, expected: u64, images: &Result<u64, CatalogError>) {
+            let answer = self.answer("the count");
+            assert!(
+                matches!(&answer, CatalogAnswer::CollectionNumber { number, result }
+                    if *number == expected && result == images),
+                "count {expected} with {images:?}, not {answer:?}"
+            );
+        }
+
+        /// Nothing more was to come: the answer to a request sent now is the next one.
+        fn assert_no_more_answers(&self, path: &Path) {
+            self.queries.send(library(path));
+            assert_right(&self.answer("the library"), "library");
+        }
+
+        fn end(self) {
+            drop(self.queries);
+            drop(self.go_on);
+            drop(self.next);
+            join_worker(self.thread);
+        }
+    }
+
+    /// Three images: a.jpg, its confirmed export b.jpg, which the number leaves out, and c.jpg.
+    fn catalog_with_export(dir: &TestDir) -> PathBuf {
+        dir.catalog(vec![
+            image_with_keywords("disk", "a.jpg", &["Hawk"]),
+            image("disk", "b.jpg"),
+            image("disk", "c.jpg"),
+            Change::SetLinks {
+                volume_key: "disk".into(),
+                folder: "photos".into(),
+                file_name: "a.jpg".into(),
+                links: vec![rawstride_catalog::EditorLink {
+                    position: 0,
+                    program: "Editor".into(),
+                    edit_file: None,
+                    edit_mtime_ns: None,
+                    export_file: Some("b.jpg".into()),
+                    export_mtime_ns: Some(1),
+                }],
+            },
+            Change::SetPreservedName {
+                volume_key: "disk".into(),
+                folder: "photos".into(),
+                file_name: "b.jpg".into(),
+                name: "a.jpg".into(),
+            },
+        ])
+    }
+
+    /// Counts the images of `catalog_with_export` with more than one statement.
+    fn count_with_export(number: u64) -> CollectionCount {
+        CollectionCount {
+            programs: vec![crate::settings::ExternalProgram {
+                name: "Editor".into(),
+                path: "editor.exe".into(),
+                profile: crate::editor_profile::dxo_photolab_profile(),
+            }],
+            ..collection_count(number)
+        }
+    }
+
+    fn library(path: &Path) -> CatalogRequest {
+        CatalogRequest::Library {
+            path: path.into(),
+            number: 1,
+        }
+    }
+
+    /// Each kind of request that the user makes, with the name `assert_right` knows it by.
+    fn users_requests(path: &Path) -> [(&'static str, CatalogRequest); 5] {
+        let keys = vec![HitKey {
+            volume_key: "disk".into(),
+            folder: "photos".into(),
+            file_name: "a.jpg".into(),
+        }];
+        [
+            ("query", query(path.into(), 1, 1)),
+            (
+                "details",
+                CatalogRequest::Details {
+                    path: path.into(),
+                    tab: 1,
+                    number: 1,
+                    keys: keys.clone(),
+                },
+            ),
+            (
+                "partners",
+                CatalogRequest::Partners {
+                    path: path.into(),
+                    number: 1,
+                    keys,
+                },
+            ),
+            (
+                "values",
+                CatalogRequest::ValueCounts {
+                    field: Field::Keywords,
+                    path: path.into(),
+                    kind: CatalogKind::AllPhotos,
+                    number: 1,
+                },
+            ),
+            (
+                "folder",
+                CatalogRequest::FolderImages {
+                    path: path.into(),
+                    volume_key: "disk".into(),
+                    folder: "photos".into(),
+                },
+            ),
+        ]
+    }
+
+    /// The answer to the request `name`, right for `catalog_with_export`.
+    fn assert_right(answer: &CatalogAnswer, name: &str) {
+        let right = match answer {
+            CatalogAnswer::Query(answer) => {
+                name == if answer.follow { "follow" } else { "query" }
+                    && matches!(&answer.result, Ok((files, 0, 0)) if files.files.len() == 3)
+            }
+            CatalogAnswer::Details { result, .. } => {
+                name == "details" && matches!(result.as_deref(), Ok([(_, Some(_))]))
+            }
+            CatalogAnswer::Partners { result, .. } => {
+                name == "partners" && matches!(result.as_deref(), Ok([(_, Some(_))]))
+            }
+            CatalogAnswer::ValueCounts { result, .. } => {
+                name == "values" && *result == Ok(vec![("Hawk".into(), 1)])
+            }
+            CatalogAnswer::FolderImages { result, .. } => name == "folder" && *result == Ok(3),
+            CatalogAnswer::Library { result, .. } => {
+                name == "library"
+                    && matches!(result.as_deref(), Ok([first, ..]) if first.text == "All Photos")
+            }
+            CatalogAnswer::CollectionNumber { .. } => false,
+        };
+        assert!(right, "expected the right answer to {name}, got {answer:?}");
+    }
+
+    #[test]
+    fn a_running_count_gives_way_to_each_of_the_users_requests() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let worker = HeldWorker::start(false);
+        for (number, (name, request)) in (1..).zip(users_requests(&path)) {
+            worker.send_count(&path, number);
+            worker.wait_begun();
+            worker.queries.send(request);
+            worker.go_on.send(()).unwrap();
+            assert_right(&worker.answer(name), name);
+            worker.wait_begun();
+            worker.go_on.send(()).unwrap();
+            worker.assert_count(number, &Ok(2));
+            worker.assert_no_more_answers(&path);
+        }
+        worker.end();
+    }
+
+    #[test]
+    fn a_search_ends_a_count_that_would_read_on_and_goes_before_it() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let (begin, begun) = mpsc::channel();
+        let resting = Arc::new(AtomicBool::new(false));
+        let user_rests = Arc::clone(&resting);
+        let (queries, thread) = CatalogQueries::spawn(
+            Box::new(|| {}),
+            || true,
+            move |reader| {
+                let _ = begin.send(());
+                // Until it is stopped, or the user rests.
+                while !user_rests.load(Ordering::SeqCst) && reader.image_count().is_ok() {}
+            },
+        )
+        .unwrap();
+        let answer = |what: &str| {
+            queries
+                .answers
+                .recv_timeout(TIMEOUT)
+                .unwrap_or_else(|error| panic!("{what}: {error}; {:?}", queries.inbox))
+        };
+        queries.send(CatalogRequest::CollectionNumber {
+            path: path.clone(),
+            count: count_with_export(1),
+        });
+        for round in 0..50 {
+            begun
+                .recv_timeout(TIMEOUT)
+                .unwrap_or_else(|error| panic!("the count begins in round {round}: {error}"));
+            queries.send(query(path.clone(), 1, round));
+            assert_right(&answer("the query"), "query");
+        }
+        resting.store(true, Ordering::SeqCst);
+        let answer = answer("the count");
+        assert!(
+            matches!(
+                answer,
+                CatalogAnswer::CollectionNumber {
+                    number: 1,
+                    result: Ok(2)
+                }
+            ),
+            "{answer:?}"
+        );
+        drop(queries);
+        join_worker(thread);
+    }
+
+    #[test]
+    fn a_search_never_waits_beside_a_count_that_is_not_stopped() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let worker = HeldWorker::start(false);
+        let inbox = Arc::clone(&worker.queries.inbox);
+        let sent = Arc::new(AtomicBool::new(false));
+        let all_sent = Arc::clone(&sent);
+        // Looks into the inbox whenever its lock is free.
+        let watcher = thread::spawn(move || {
+            let mut beside = false;
+            while !all_sent.load(Ordering::SeqCst) {
+                let pending = inbox.pending.lock().unwrap();
+                beside |= pending.query.is_some()
+                    && (pending.running.as_ref()).is_some_and(|running| !running.stop.is_asked());
+                drop(pending);
+                thread::yield_now();
+            }
+            beside
+        });
+        for number in 1..=20 {
+            worker.send_count(&path, number);
+            worker.wait_begun();
+            worker.queries.send(query(path.clone(), 1, 1));
+            worker.go_on.send(()).unwrap();
+            assert_right(&worker.answer("the query"), "query");
+            worker.wait_begun();
+            worker.go_on.send(()).unwrap();
+            worker.assert_count(number, &Ok(2));
+        }
+        sent.store(true, Ordering::SeqCst);
+        assert!(!watcher.join().unwrap());
+        worker.end();
+    }
+
+    #[test]
+    fn a_follow_query_and_a_library_refresh_do_not_stop_a_count() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let worker = HeldWorker::start(false);
+        worker.send_count(&path, 1);
+        worker.wait_begun();
+        worker
+            .queries
+            .send(follow(path.clone(), 1, 1, CatalogKeys::default()));
+        worker.queries.send(library(&path));
+        worker.go_on.send(()).unwrap();
+        worker.assert_count(1, &Ok(2));
+        assert_right(&worker.answer("the follow query"), "follow");
+        assert_right(&worker.answer("the library"), "library");
+        assert!(worker.begun.try_recv().is_err(), "the count ran once");
+        worker.end();
+    }
+
+    #[test]
+    fn a_count_stopped_again_and_again_is_answered_once_when_the_user_rests() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let worker = HeldWorker::start(false);
+        worker.send_count(&path, 1);
+        for _ in 0..5 {
+            worker.wait_begun();
+            // Two stops of one count.
+            for (_, request) in users_requests(&path).into_iter().take(2) {
+                worker.queries.send(request);
+            }
+            worker.go_on.send(()).unwrap();
+            assert_right(&worker.answer("the query"), "query");
+            assert_right(&worker.answer("the details"), "details");
+        }
+        worker.wait_begun();
+        worker.go_on.send(()).unwrap();
+        worker.assert_count(1, &Ok(2));
+        worker.assert_no_more_answers(&path);
+        worker.end();
+    }
+
+    #[test]
+    fn a_count_dropped_around_a_stop_does_not_open_the_file_again() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let worker = HeldWorker::start(false);
+        let stopped = Err(CatalogError::Stopped);
+        for (number, dropped_first) in [(1, true), (2, false)] {
+            worker.send_count(&path, number);
+            worker.wait_begun();
+            if dropped_first {
+                assert!(!worker.queries.drop_waiting_collection());
+            }
+            worker.queries.send(query(path.clone(), 1, 1));
+            if !dropped_first {
+                assert!(!worker.queries.drop_waiting_collection());
+            }
+            worker.go_on.send(()).unwrap();
+            worker.assert_count(number, &stopped);
+            assert_right(&worker.answer("the query"), "query");
+            worker.assert_no_more_answers(&path);
+            assert!(worker.begun.try_recv().is_err(), "count {number} ran once");
+        }
+        worker.send_count(&path, 3);
+        worker.wait_begun();
+        assert!(!worker.queries.drop_waiting_collection());
+        worker.go_on.send(()).unwrap();
+        worker.assert_count(3, &Ok(2));
+        worker.end();
+    }
+
+    #[test]
+    fn a_stopped_count_dropped_while_it_waits_again_gets_no_answer() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let worker = HeldWorker::start(true);
+        worker.send_count(&path, 1);
+        worker.next.send(()).unwrap();
+        worker.wait_begun();
+        worker.queries.send(query(path.clone(), 1, 1));
+        worker.go_on.send(()).unwrap();
+        // The worker is held before the query.
+        worker.wait_pending("the stopped count to wait again", |pending| {
+            pending.collection.is_some()
+        });
+        assert!(worker.queries.drop_waiting_collection());
+        assert!(!worker.queries.drop_waiting_collection());
+        worker.next.send(()).unwrap();
+        assert_right(&worker.answer("the query"), "query");
+        worker.next.send(()).unwrap();
+        worker.assert_no_more_answers(&path);
+        assert!(worker.begun.try_recv().is_err(), "the count ran once");
+        worker.end();
+    }
+
+    #[test]
+    fn a_stopped_count_waits_again_only_when_its_file_is_closed() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let renamed = dir.0.join("renamed.sqlite");
+        let worker = HeldWorker::start(true);
+        for number in 1..=20 {
+            worker.send_count(&path, number);
+            worker.next.send(()).unwrap();
+            worker.wait_begun();
+            worker.queries.send(query(path.clone(), 1, 1));
+            worker.go_on.send(()).unwrap();
+            worker.wait_pending("the stopped count to wait again", |pending| {
+                pending.collection.is_some()
+            });
+            // Windows does not rename a file that SQLite has open.
+            fs::rename(&path, &renamed).unwrap();
+            fs::rename(&renamed, &path).unwrap();
+            assert!(worker.queries.drop_waiting_collection());
+            worker.next.send(()).unwrap();
+            assert_right(&worker.answer("the query"), "query");
+        }
+        worker.end();
+    }
+
+    #[test]
+    fn closing_the_worker_stops_a_count_and_does_not_wait_for_it() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let send = |queries: &CatalogQueries| {
+            queries.send(CatalogRequest::CollectionNumber {
+                path: path.clone(),
+                count: count_with_export(1),
+            });
+        };
+
+        // This count reads until it is stopped.
+        let (begin, begun) = mpsc::channel();
+        let (queries, thread) = CatalogQueries::spawn(
+            Box::new(|| {}),
+            || true,
+            move |reader| {
+                let _ = begin.send(());
+                while reader.image_count().is_ok() {}
+            },
+        )
+        .unwrap();
+        send(&queries);
+        begun.recv_timeout(TIMEOUT).expect("the count begins");
+        let inbox = Arc::clone(&queries.inbox);
+        drop(queries);
+        join_worker(thread);
+        assert!(inbox.pending.lock().unwrap().collection.is_none());
+
+        // This one is held until the handle is gone.
+        let HeldWorker {
+            queries,
+            thread,
+            begun,
+            go_on,
+            next: _next,
+        } = HeldWorker::start(false);
+        send(&queries);
+        begun.recv_timeout(TIMEOUT).expect("the held count begins");
+        let (gone, closed) = mpsc::channel();
+        let closing = thread::spawn(move || {
+            drop(queries);
+            let _ = gone.send(());
+        });
+        closed
+            .recv_timeout(TIMEOUT)
+            .expect("the handle is dropped while the count is held");
+        closing.join().unwrap();
+        go_on.send(()).unwrap();
+        join_worker(thread);
+    }
+
+    #[test]
+    fn a_stop_with_no_count_running_reaches_no_later_request() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let worker = HeldWorker::start(false);
+        let own = [
+            ("follow", follow(path.clone(), 1, 1, CatalogKeys::default())),
+            ("library", library(&path)),
+        ];
+        let count = |number| {
+            worker.send_count(&path, number);
+            worker.wait_begun();
+            worker.go_on.send(()).unwrap();
+            worker.assert_count(number, &Ok(2));
+        };
+        // Before the first count, and after a count has ended.
+        for (number, (name, request)) in (1..).zip(users_requests(&path).into_iter().chain(own)) {
+            worker.queries.send(query(path.clone(), 1, 1));
+            assert_right(&worker.answer("the query"), "query");
+            worker.queries.send(request);
+            assert_right(&worker.answer(name), name);
+            count(number);
+        }
+        worker.queries.send(query(path.clone(), 1, 1));
+        assert_right(&worker.answer("the query"), "query");
+        count(100);
+        worker.assert_no_more_answers(&path);
+        worker.end();
+    }
+
+    #[test]
+    fn a_count_stopped_at_any_moment_leaves_a_right_search_and_gets_its_number() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let (begin, begun) = mpsc::channel();
+        let (queries, thread) = CatalogQueries::spawn(
+            Box::new(|| {}),
+            || true,
+            move |_| {
+                let _ = begin.send(());
+            },
+        )
+        .unwrap();
+        for number in 0..300_u64 {
+            queries.send(CatalogRequest::CollectionNumber {
+                path: path.clone(),
+                count: count_with_export(number),
+            });
+            // Half of the stops come while the file is opened, the others while it is read.
+            if number % 2 == 0 {
+                begun.recv_timeout(TIMEOUT).expect("the count begins");
+            }
+            for _ in 0..number * 200 {
+                std::hint::spin_loop();
+            }
+            queries.send(query(path.clone(), 1, number));
+            let mut names = [(); 2].map(|()| {
+                let answer = queries
+                    .answers
+                    .recv_timeout(TIMEOUT)
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "two answers in round {number}: {error}; {:?}",
+                            queries.inbox
+                        )
+                    });
+                match answer {
+                    CatalogAnswer::CollectionNumber {
+                        number: counted,
+                        result,
+                    } => {
+                        assert_eq!((counted, result), (number, Ok(2)));
+                        "count"
+                    }
+                    answer => {
+                        assert_right(&answer, "query");
+                        "query"
+                    }
+                }
+            });
+            names.sort_unstable();
+            assert_eq!(names, ["count", "query"], "round {number}");
+            // Both have ended, so every beginning of this count is told.
+            begun.try_iter().for_each(drop);
+        }
+        drop(queries);
+        join_worker(thread);
+    }
+
+    #[test]
+    fn a_stopped_count_is_told_apart_from_one_of_a_damaged_or_missing_file() {
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let damaged = dir.0.join("damaged.sqlite");
+        fs::write(&damaged, vec![b'x'; 8192]).unwrap();
+        let missing = dir.0.join("missing.sqlite");
+        let worker = HeldWorker::start(true);
+        // Each stop comes before the file is opened.
+        for (number, file) in [(1, &damaged), (2, &missing), (3, &path)] {
+            worker.send_count(file, number);
+            worker.wait_pending("the count to be taken", |pending| pending.running.is_some());
+            worker.queries.send(query(path.clone(), 1, 1));
+            worker.next.send(()).unwrap();
+            worker.next.send(()).unwrap();
+            if number < 3 {
+                let answer = worker.answer("the count that fails");
+                let CatalogAnswer::CollectionNumber { result, .. } = &answer else {
+                    panic!("expected the count's error, got {answer:?}");
+                };
+                match result {
+                    Err(CatalogError::Damaged(_)) => assert_eq!(number, 1),
+                    Err(CatalogError::Sqlite(_)) => assert_eq!(number, 2),
+                    other => panic!("count {number}: {other:?}"),
+                }
+            }
+            assert_right(&worker.answer("the query"), "query");
+        }
+        worker.next.send(()).unwrap();
+        worker.go_on.send(()).unwrap();
+        worker.wait_begun();
+        worker.assert_count(3, &Ok(2));
+        worker.end();
+    }
+
+    #[test]
+    fn a_count_waits_again_only_when_its_own_stop_ended_it() {
+        const STOPPED: Result<u64, CatalogError> = Err(CatalogError::Stopped);
+        let path = PathBuf::from("catalog.sqlite");
+        // Whether it is stopped, its result, what happens while it runs; whether it waits again.
+        type Meanwhile = fn(&mut Pending);
+        let nothing: Meanwhile = |_| {};
+        let closed: Meanwhile = |pending| pending.closed = true;
+        let newer: Meanwhile = |pending| {
+            pending.collection = Some((PathBuf::new(), collection_count(2)));
+        };
+        let damaged = || Err(CatalogError::Damaged("a page".into()));
+        for (index, (stopped, result, meanwhile, again)) in [
+            (true, STOPPED, nothing, true),
+            (true, Ok(3), nothing, false),
+            (true, damaged(), nothing, false),
+            (false, STOPPED, nothing, false),
+            (true, STOPPED, closed, false),
+            (true, STOPPED, newer, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let inbox = Inbox::default();
+            inbox.pending.lock().unwrap().collection = Some((path.clone(), collection_count(1)));
+            let Some((CatalogRequest::CollectionNumber { path, count }, stop)) = inbox.recv()
+            else {
+                panic!("the count is taken");
+            };
+            if stopped {
+                stop.ask();
+            }
+            meanwhile(&mut inbox.pending.lock().unwrap());
+            let had_newer = inbox.pending.lock().unwrap().collection.is_some();
+            let answer = inbox.count_ended(path, count, result.clone());
+            let pending = inbox.pending.lock().unwrap();
+            assert!(pending.running.is_none(), "case {index}");
+            let waiting = pending.collection.as_ref().map(|(_, count)| count.number);
+            if again {
+                assert!(answer.is_none(), "case {index}: {answer:?}");
+                assert_eq!(waiting, Some(1), "case {index}");
+            } else {
+                assert!(
+                    matches!(&answer, Some(CatalogAnswer::CollectionNumber { number: 1, result: given })
+                        if *given == result),
+                    "case {index}: {answer:?}"
+                );
+                assert_eq!(waiting, had_newer.then_some(2), "case {index}");
+            }
+        }
+    }
+
     #[test]
     fn dropping_queries_stops_the_worker() {
-        let (queries, thread) = CatalogQueries::spawn(Box::new(|| {}), || true).unwrap();
+        let (queries, thread) = CatalogQueries::spawn(Box::new(|| {}), || true, |_| {}).unwrap();
         drop(queries);
         join_worker(thread);
     }

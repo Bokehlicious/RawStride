@@ -2,16 +2,16 @@ use std::{
     fs,
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Barrier,
+    sync::{Barrier, mpsc},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, config::DbConfig, types::Value};
 
 use crate::{
-    CatalogError, CatalogIdentity, Change, EditorLink, ImageRecord, LanguageField, Reader,
-    RootCounts, RootRow, SCHEMA_VERSION, StoredLinks, StoredStamp, WriteReport, Writer,
+    CatalogError, CatalogIdentity, Change, EditorLink, ImageRecord, LanguageField, ReadStop,
+    Reader, RootCounts, RootRow, SCHEMA_VERSION, StoredLinks, StoredStamp, WriteReport, Writer,
     check_version, default_path, from_sqlite,
     reader::ImageLists,
     schema::{
@@ -6184,4 +6184,121 @@ fn set_aside_rolls_back_earlier_renames_if_a_sidecar_cannot_move() {
                 .exists()
         );
     }
+}
+
+/// Stops a test that would otherwise hang.
+const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn ask_from_another_thread(stop: &ReadStop) {
+    thread::scope(|scope| {
+        scope.spawn(|| stop.ask());
+    });
+}
+
+#[test]
+fn an_endless_read_is_stopped_from_another_thread() {
+    const NUMBERS: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)";
+
+    let directory = TestDir::new("stop-endless");
+    let path = directory.catalog();
+    Writer::start(&path).unwrap().close().unwrap();
+    // Many rows, and one row that never comes.
+    for select in ["i", "COUNT(*)"] {
+        let stop = ReadStop::default();
+        let (begin, begun) = mpsc::channel();
+        let (end, ended) = mpsc::channel();
+        let reading = thread::spawn({
+            let (path, stop) = (path.clone(), stop.clone());
+            move || {
+                let reader = Reader::open(&path).unwrap();
+                let result = reader.stoppable(&stop, |reader| {
+                    let sql = format!("{NUMBERS} SELECT {select} FROM n");
+                    let mut statement = reader.connection.prepare(&sql).unwrap();
+                    let mut rows = statement.query([]).unwrap();
+                    if select == "i" {
+                        rows.next().unwrap().unwrap();
+                    }
+                    begin.send(()).unwrap();
+                    while rows.next().map_err(from_sqlite)?.is_some() {}
+                    Ok(())
+                });
+                end.send(result).unwrap();
+            }
+        });
+        begun
+            .recv_timeout(STOP_TIMEOUT)
+            .unwrap_or_else(|error| panic!("the read of {select} begins: {error}"));
+        stop.ask();
+        let result = ended
+            .recv_timeout(STOP_TIMEOUT)
+            .unwrap_or_else(|error| panic!("the stopped read of {select} ends: {error}"));
+        assert_eq!(result, Err(CatalogError::Stopped), "{select}");
+        reading.join().unwrap();
+    }
+}
+
+#[test]
+fn a_stop_before_the_first_statement_or_between_two_is_not_forgotten() {
+    let directory = TestDir::new("stop-between");
+    let path = directory.catalog();
+    Writer::start(&path).unwrap().close().unwrap();
+    let count = |connection: &Connection| {
+        connection
+            .query_row("SELECT COUNT(*) FROM images", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(from_sqlite)
+    };
+
+    // Before the read begins.
+    let stop = ReadStop::default();
+    ask_from_another_thread(&stop);
+    assert!(stop.is_asked());
+    let reader = Reader::open(&path).unwrap();
+    let result = reader.stoppable(&stop, |_| -> Result<(), _> { panic!("nothing is read") });
+    assert_eq!(result, Err(CatalogError::Stopped));
+
+    for (statements, in_transaction) in [(0, false), (1, false), (0, true), (1, true)] {
+        let stop = ReadStop::default();
+        let reader = Reader::open(&path).unwrap();
+        let result = reader.stoppable(&stop, |reader| {
+            let transaction =
+                in_transaction.then(|| reader.connection.unchecked_transaction().unwrap());
+            for _ in 0..statements {
+                assert_eq!(count(&reader.connection), Ok(0));
+            }
+            ask_from_another_thread(&stop);
+            let result = count(&reader.connection);
+            drop(transaction);
+            result
+        });
+        assert_eq!(
+            result,
+            Err(CatalogError::Stopped),
+            "after {statements} statements, in a transaction: {in_transaction}"
+        );
+    }
+}
+
+#[test]
+fn a_stop_after_the_read_has_ended_reaches_no_later_read() {
+    let directory = TestDir::new("stop-after");
+    let path = directory.catalog();
+    Writer::start(&path).unwrap().close().unwrap();
+    let reader = Reader::open(&path).unwrap();
+    let stop = ReadStop::default();
+    assert_eq!(reader.stoppable(&stop, Reader::image_count), Ok(0));
+
+    let mut statement = reader
+        .connection
+        .prepare("SELECT 1 UNION ALL SELECT 2")
+        .unwrap();
+    let mut rows = statement.query([]).unwrap();
+    assert!(rows.next().unwrap().is_some());
+    ask_from_another_thread(&stop);
+    assert!(rows.next().unwrap().is_some());
+    assert_eq!(
+        reader.stoppable(&ReadStop::default(), Reader::image_count),
+        Ok(0)
+    );
 }
