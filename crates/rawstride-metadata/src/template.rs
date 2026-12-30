@@ -41,6 +41,7 @@ use std::fmt;
 
 use crate::properties::{self, Occurrence, ValueKind};
 use crate::reconcile::same_value;
+use crate::sidecar_entries::NumberedList;
 use crate::value::{
     LOCATION_POSITION, LangAlt, Metadata, PositionSource, StructValue, Value, ValueError,
 };
@@ -215,7 +216,9 @@ fn apply_sub_field(
     if current.is_some_and(|fields| Value::Struct(fields.clone()) == result) {
         return Ok(());
     }
+    let origin = metadata.list_origin(property);
     metadata.set(property, result)?;
+    metadata.set_field_origin(property, origin, sub, false);
     Ok(())
 }
 
@@ -261,28 +264,23 @@ fn replace_in_first_entry(
         new_field,
         struct_def,
     );
-    let mut list = current.cloned().unwrap_or_default();
-    match list.first_mut() {
-        Some(old) => *old = entry,
-        None => list.push(entry),
-    }
-    let result = Value::StructList(list);
-    if current.is_some_and(|list| Value::StructList(list.clone()) == result) {
+    // The entry that is there keeps its number.
+    let origin = metadata.list_origin(property);
+    let mut list = NumberedList::new(current.cloned().unwrap_or_default(), origin, true);
+    list.set_first(entry);
+    if current.is_some_and(|current| current == list.values()) {
         return Ok(());
     }
-    let mut result = result;
     if !LOCATION_POSITION.contains(&sub)
         && metadata
             .position()
             .is_some_and(|position| position.source == PositionSource::Camera)
-        && let Value::StructList(entries) = &mut result
-        && let Some(first) = entries.first_mut()
     {
-        first
-            .fields
-            .retain(|(id, _)| !LOCATION_POSITION.contains(&id.as_str()));
+        list.clear_first_position();
     }
-    metadata.set(property, result)?;
+    let (entries, origin) = list.into_parts();
+    metadata.set(property, Value::StructList(entries))?;
+    metadata.set_list_origin(property, origin);
     Ok(())
 }
 

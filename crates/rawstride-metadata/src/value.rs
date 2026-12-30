@@ -18,9 +18,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use crate::date::IptcDate;
 use crate::properties::{self, Occurrence, ValueKind};
+use crate::sidecar_entries::{
+    EntriesRead, EntryNumber, EntryRead, FieldOrigin, ListOrigin, Numbers,
+};
 
 /// The language of the default entry of a Lang Alt value.
 const X_DEFAULT: &str = "x-default";
@@ -275,7 +279,9 @@ impl fmt::Display for ValueError {
 impl std::error::Error for ValueError {}
 
 /// The metadata of one image: values keyed by XMP id, the conflicts, and the changed properties.
-#[derive(Clone, Default, PartialEq, Eq)]
+/// Two are the same when they show the same: the sidecar's own structures and where the entries of
+/// a changed list come from are not compared.
+#[derive(Clone, Default)]
 pub struct Metadata {
     values: BTreeMap<String, PropertyValue>,
     conflicts: Vec<Conflict>,
@@ -289,7 +295,46 @@ pub struct Metadata {
     /// Position fields before the reader fills or replaces them from GPS.
     stored_location_position: Option<Box<StructValue>>,
     position_change: Option<PositionChange>,
+    structures: Box<Structures>,
 }
+
+/// What [`Metadata`] keeps beside the values of the structures and the lists of them.
+#[derive(Clone, Default)]
+struct Structures {
+    /// Each one as the sidecar has it, by XMP id.
+    read: BTreeMap<String, Arc<EntriesRead>>,
+    /// What an edit said of where the entries of a changed one come from.
+    origins: BTreeMap<String, ListOrigin>,
+}
+
+impl PartialEq for Metadata {
+    fn eq(&self, other: &Self) -> bool {
+        // Every field is named, so that a new one is not forgotten.
+        let Self {
+            values,
+            conflicts,
+            changed,
+            qualified,
+            position,
+            camera_position,
+            has_xmp_gps,
+            stored_location_position,
+            position_change,
+            structures: _,
+        } = self;
+        *values == other.values
+            && *conflicts == other.conflicts
+            && *changed == other.changed
+            && *qualified == other.qualified
+            && *position == other.position
+            && *camera_position == other.camera_position
+            && *has_xmp_gps == other.has_xmp_gps
+            && *stored_location_position == other.stored_location_position
+            && *position_change == other.position_change
+    }
+}
+
+impl Eq for Metadata {}
 
 impl fmt::Debug for Metadata {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -391,6 +436,77 @@ impl Metadata {
             });
     }
 
+    /// A structure, or a list of them, as the image's sidecar has it, before anything from the
+    /// camera, GPS or Exif was put in; `None` when the sidecar lacks it, or there is none.
+    pub fn entries_read(&self, xmp_id: &str) -> Option<&Arc<EntriesRead>> {
+        self.structures.read.get(xmp_id)
+    }
+
+    pub(crate) fn set_entries_read(&mut self, read: BTreeMap<String, Arc<EntriesRead>>) {
+        self.structures.read = read;
+    }
+
+    /// What is known of a structure or a list of them as it is now: the sidecar's own, and where
+    /// the entries come from.
+    pub(crate) fn list_origin(&self, xmp_id: &str) -> ListOrigin {
+        if let Some(origin) = self.structures.origins.get(xmp_id) {
+            return origin.clone();
+        }
+        let read = self.structures.read.get(xmp_id).cloned();
+        let olds = read.as_deref().map_or(&[][..], EntriesRead::numbered);
+        let value = self.values.get(xmp_id).map(|stored| &stored.value);
+        let count = value.map_or(0, entry_count);
+        let is_edited = self.changed.contains(xmp_id);
+        let is_single = matches!(value, Some(Value::Struct(_)));
+        // A list with nothing at all in its entries is not read, so what is there now came from
+        // elsewhere.
+        let is_blank = olds.iter().all(|old| *old == EntryRead::default());
+        // A single structure is always the one in the file. A list is it as long as nobody edited
+        // it: GPS is put into the first entry, which stays where it is.
+        let numbers = if count == 0 || olds.is_empty() || (is_blank && !is_edited) {
+            Some(Numbers::all_new(count))
+        } else if count == olds.len() && (is_single || !is_edited) {
+            Some(Numbers::as_read(count))
+        } else {
+            None
+        };
+        ListOrigin { read, numbers }
+    }
+
+    /// Says where the entries of a changed property come from. That the sidecar's value was refused
+    /// stays, whatever the edit read.
+    pub(crate) fn set_list_origin(&mut self, xmp_id: &str, mut origin: ListOrigin) {
+        if let Some(read) = self.structures.read.get(xmp_id)
+            && read.is_refused
+        {
+            origin.read = Some(Arc::clone(read));
+        }
+        self.structures.origins.insert(xmp_id.to_string(), origin);
+    }
+
+    /// After an edit of one field of a single structure, whose `origin` was this before it: the
+    /// structure is still the one it was. `removed` says that the field was removed.
+    pub(crate) fn set_field_origin(
+        &mut self,
+        xmp_id: &str,
+        mut origin: ListOrigin,
+        field: &str,
+        removed: bool,
+    ) {
+        if !self.changed.contains(xmp_id) || !self.values.contains_key(xmp_id) {
+            return;
+        }
+        if let Some(numbers) = &mut origin.numbers {
+            if numbers.entries.is_empty() {
+                numbers.entries.push(EntryNumber::default());
+            }
+            for entry in &mut numbers.entries {
+                entry.set_field(field, removed.then_some(FieldOrigin::Removed));
+            }
+        }
+        self.set_list_origin(xmp_id, origin);
+    }
+
     /// The value of a property.
     pub fn get(&self, xmp_id: &str) -> Option<&PropertyValue> {
         self.values.get(xmp_id)
@@ -428,6 +544,9 @@ impl Metadata {
     /// A Lang Alt edit sets `x-default` (Q7) to the text the new value shows
     /// ([`LangAlt::display`]) through [`LangAlt::set_default`] on the existing value, so the other
     /// languages are kept. Without an existing Lang Alt the new value's entries are the start.
+    ///
+    /// It says nothing of where the entries of a list of structures come from, except that they are
+    /// new after [`Metadata::clear`].
     pub fn set(&mut self, xmp_id: &str, value: Value) -> Result<(), ValueError> {
         let def = properties::property(xmp_id)
             .ok_or_else(|| ValueError::UnknownProperty(xmp_id.to_string()))?;
@@ -463,6 +582,14 @@ impl Metadata {
             }
             other => other,
         };
+        let before = self.structures.origins.remove(xmp_id);
+        if !self.values.contains_key(xmp_id)
+            && let Some(mut origin) = before
+            && let Some(numbers) = &mut origin.numbers
+        {
+            numbers.entries = Numbers::all_new(entry_count(&value)).entries;
+            self.structures.origins.insert(xmp_id.to_string(), origin);
+        }
         self.values.insert(
             xmp_id.to_string(),
             PropertyValue {
@@ -479,6 +606,14 @@ impl Metadata {
     pub fn clear(&mut self, xmp_id: &str) -> Result<(), ValueError> {
         if properties::property(xmp_id).is_none() {
             return Err(ValueError::UnknownProperty(xmp_id.to_string()));
+        }
+        if let Some(read) = self.structures.read.get(xmp_id) {
+            let numbers = Numbers::all_removed(read.numbered().len());
+            let origin = ListOrigin {
+                read: Some(Arc::clone(read)),
+                numbers: Some(numbers),
+            };
+            self.structures.origins.insert(xmp_id.to_string(), origin);
         }
         self.values.remove(xmp_id);
         self.changed.insert(xmp_id.to_string());
@@ -519,6 +654,7 @@ impl Metadata {
             }
         }
         self.changed.remove(xmp_id);
+        self.structures.origins.remove(xmp_id);
     }
 }
 

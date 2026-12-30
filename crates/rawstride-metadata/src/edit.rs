@@ -115,6 +115,11 @@
 //!   GPS tags (ADR 0007 §6.7). In the same call, send **Position** after any edit of Location
 //!   Created. Setting can keep a different existing position. Removing an XMP
 //!   position lets the camera's Exif GPS supply it again on the next read.
+//! - **Numbered** is a **Set** of a whole list of structures, or a **Locations**, that also says
+//!   which of the sidecar's entries each entry comes from ([`crate::sidecar_entries`], ADR 0032
+//!   Q-E33). An entry without content is left out; the numbers follow their entries. The other
+//!   edits that change the entry that is there (a field, a position, a template's field) know its
+//!   number themselves. A **Set** or a **Locations** alone says nothing of it.
 //! - **MatchedPosition** sets a position matched from a track (ADR 0028 L7-Q7, L7-Q37), as
 //!   **Position** with `keep_other: false` does, but only to the image that was matched. The image
 //!   and its sidecar are then read as [`ExifTool::read_times_and_positions`] reads them: one that is
@@ -169,6 +174,9 @@ use crate::journal::Journal;
 use crate::properties::{self, Occurrence, ValueKind};
 use crate::reconcile::same_value;
 use crate::safe_write::{Before, ImageCheck, SafeWriteError, WriteReport};
+use crate::sidecar_entries::{
+    EntryRead, FieldOrigin, ListOrigin, NumberedList, Numbers, field as field_of,
+};
 use crate::template::{self, LOCATION_CREATED, TemplateError, has_content};
 use crate::template_file::TemplateFile;
 use crate::time_and_position::{ImagePosition, ImageTime, TimeAndPosition};
@@ -287,6 +295,14 @@ pub enum Edit {
     },
     /// Replaces the places in Location Created, keeping the image's own position.
     Locations { entries: Vec<StructValue> },
+    /// A whole list of structures that says where its entries come from: an [`Edit::Set`] of a
+    /// list without a field, or an [`Edit::Locations`].
+    Numbered {
+        edit: Box<Edit>,
+        /// The list as the reading gave it ([`Metadata::entries_read`]), not the one shown, and
+        /// one number for each entry of `edit`. With another count they say nothing.
+        origin: ListOrigin,
+    },
     /// Sets or removes the position in Location Created and the top-level XMP GPS tags.
     Position {
         position: Option<PositionEdit>,
@@ -357,7 +373,27 @@ fn apply_edit(metadata: &mut Metadata, edit: &Edit) -> Result<(), EditError> {
             read,
             wanted,
         } => return apply_changed_list(metadata, property, read, wanted),
-        Edit::Locations { entries } => return apply_locations(metadata, entries),
+        Edit::Locations { entries } => {
+            let origin = metadata.list_origin(LOCATION_CREATED);
+            // Without places all are removed. Else nothing is said of where they come from.
+            let numbers = entries
+                .is_empty()
+                .then(|| Numbers::all_removed(origin.olds().len()));
+            let origin = ListOrigin { numbers, ..origin };
+            let entries = NumberedList::new(entries.clone(), origin, true);
+            return apply_locations(metadata, entries);
+        }
+        Edit::Numbered { edit, origin } => {
+            let (property, entries) = whole_list(edit)?;
+            let is_created = property == LOCATION_CREATED;
+            let mut list = NumberedList::new(entries.to_vec(), origin.clone(), is_created);
+            list.drop_emptied();
+            return if matches!(**edit, Edit::Locations { .. }) {
+                apply_locations(metadata, list)
+            } else {
+                set_list_or_clear(metadata, property, list)
+            };
+        }
         Edit::Position {
             position,
             keep_other,
@@ -399,6 +435,7 @@ fn apply_edit(metadata: &mut Metadata, edit: &Edit) -> Result<(), EditError> {
                 _ => StructValue::default(),
             };
             let had_field = current.fields.iter().any(|(id, _)| id == field);
+            let origin = metadata.list_origin(property);
             let mut result = current;
             match value {
                 Some(value) => {
@@ -432,7 +469,9 @@ fn apply_edit(metadata: &mut Metadata, edit: &Edit) -> Result<(), EditError> {
                             .unwrap_or(usize::MAX)
                     };
                     result.fields.sort_by_key(|(id, _)| position(id));
-                    set_if_changed(metadata, property, Value::Struct(result))
+                    set_if_changed(metadata, property, Value::Struct(result))?;
+                    metadata.set_field_origin(property, origin, field, false);
+                    Ok(())
                 }
                 None => {
                     if !had_field {
@@ -447,11 +486,29 @@ fn apply_edit(metadata: &mut Metadata, edit: &Edit) -> Result<(), EditError> {
                         Err(EditError::Value(ValueError::Empty(_))) => {
                             metadata.clear(property).map_err(EditError::Value)
                         }
-                        other => other,
+                        other => {
+                            metadata.set_field_origin(property, origin, field, true);
+                            other
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/// The property and the entries of an edit that sets a whole list of structures.
+fn whole_list(edit: &Edit) -> Result<(&str, &[StructValue]), EditError> {
+    match edit {
+        Edit::Set {
+            property,
+            field: None,
+            value: Value::StructList(entries),
+        } => Ok((property, entries)),
+        Edit::Locations { entries } => Ok((LOCATION_CREATED, entries)),
+        _ => Err(EditError::Unsupported(
+            "only a whole list of structures can say where its entries come from".to_string(),
+        )),
     }
 }
 
@@ -587,18 +644,18 @@ fn set_entries(
 
 /// The entries without their position fields, with empty entries dropped and order preserved.
 pub fn locations_without_position(entries: &[StructValue]) -> Vec<StructValue> {
-    entries
+    entries.iter().filter_map(without_position).collect()
+}
+
+/// The entry without its position fields; `None` when it has no others.
+pub(crate) fn without_position(entry: &StructValue) -> Option<StructValue> {
+    let fields: Vec<_> = entry
+        .fields
         .iter()
-        .filter_map(|entry| {
-            let fields: Vec<_> = entry
-                .fields
-                .iter()
-                .filter(|(id, _)| !LOCATION_POSITION.contains(&id.as_str()))
-                .cloned()
-                .collect();
-            (!fields.is_empty()).then_some(StructValue { fields })
-        })
-        .collect()
+        .filter(|(id, _)| !LOCATION_POSITION.contains(&id.as_str()))
+        .cloned()
+        .collect();
+    (!fields.is_empty()).then_some(StructValue { fields })
 }
 
 /// Puts the position fields from `source` into the first position-free entry and sorts its
@@ -634,7 +691,7 @@ pub fn same_locations_without_position(a: &[StructValue], b: &[StructValue]) -> 
     sorted(a) == sorted(b)
 }
 
-fn sort_locations(entries: &mut [StructValue]) {
+pub(crate) fn sort_locations(entries: &mut [StructValue]) {
     if let Some(def) = properties::struct_def("Location") {
         for entry in entries {
             template::sort_fields(entry, def);
@@ -661,55 +718,66 @@ fn has_non_camera_position(metadata: &Metadata) -> bool {
     current_position(metadata).is_some_and(|position| position.source != PositionSource::Camera)
 }
 
-fn remove_first_location_position(entries: &mut Vec<StructValue>) {
-    if let Some(first) = entries.first_mut() {
-        first
-            .fields
-            .retain(|(id, _)| !LOCATION_POSITION.contains(&id.as_str()));
-        if first.fields.is_empty() {
-            entries.remove(0);
-        }
-    }
+/// The places as they are now, with what is known of where they come from.
+fn numbered_locations(metadata: &Metadata) -> NumberedList {
+    let origin = metadata.list_origin(LOCATION_CREATED);
+    NumberedList::new(current_locations(metadata).to_vec(), origin, true)
 }
 
 /// Applies [`Edit::Locations`] to the current entries, already reconciled with GPS.
-fn apply_locations(metadata: &mut Metadata, entries: &[StructValue]) -> Result<(), EditError> {
+fn apply_locations(metadata: &mut Metadata, entries: NumberedList) -> Result<(), EditError> {
     let current = current_locations(metadata);
-    let result = if same_locations_without_position(entries, current) {
+    let result = if same_locations_without_position(entries.values(), current) {
         if !has_open_conflict(metadata, LOCATION_CREATED) {
             return Ok(());
         }
-        let mut places = current.to_vec();
+        let mut places = numbered_locations(metadata);
         if current_position(metadata)
             .is_some_and(|position| position.source == PositionSource::Camera)
         {
-            remove_first_location_position(&mut places);
+            places.remove_first_position();
         }
         places
     } else {
-        let mut places = locations_without_position(entries);
+        let mut places = entries;
+        places.remove_positions();
         if has_non_camera_position(metadata)
             && let Some(first) = current.first()
         {
-            put_location_position(&mut places, first);
+            places.put_position(first);
         }
-        sort_locations(&mut places);
+        places.sort_fields();
         places
     };
-    set_locations_or_clear(metadata, result)
+    set_list_or_clear(metadata, LOCATION_CREATED, result)
 }
 
-fn set_locations_or_clear(
+/// Sets the entries on `property`, or clears it when none has content, and says where they come
+/// from.
+fn set_list_or_clear(
     metadata: &mut Metadata,
-    entries: Vec<StructValue>,
+    property: &str,
+    mut list: NumberedList,
 ) -> Result<(), EditError> {
-    if entries.is_empty() {
-        return clear_if_present(metadata, LOCATION_CREATED);
+    let is_empty = list.values().is_empty() || {
+        let value = Value::StructList(list.values().to_vec());
+        match set_if_changed(metadata, property, value) {
+            Err(EditError::Value(ValueError::Empty(_))) => true,
+            other => {
+                other?;
+                false
+            }
+        }
+    };
+    if is_empty {
+        list.drop_emptied();
+        clear_if_present(metadata, property)?;
     }
-    match set_if_changed(metadata, LOCATION_CREATED, Value::StructList(entries)) {
-        Err(EditError::Value(ValueError::Empty(_))) => clear_if_present(metadata, LOCATION_CREATED),
-        other => other,
+    if is_changed(metadata, property) {
+        let (_, origin) = list.into_parts();
+        metadata.set_list_origin(property, origin);
     }
+    Ok(())
 }
 
 fn apply_position(
@@ -719,9 +787,9 @@ fn apply_position(
 ) -> Result<(), EditError> {
     let Some(edit) = edit else {
         if has_non_camera_position(metadata) {
-            let mut locations = current_locations(metadata).to_vec();
-            remove_first_location_position(&mut locations);
-            set_locations_or_clear(metadata, locations)?;
+            let mut locations = numbered_locations(metadata);
+            locations.remove_first_position();
+            set_list_or_clear(metadata, LOCATION_CREATED, locations)?;
             metadata.set_position(None);
         }
         if metadata.has_xmp_gps()
@@ -756,16 +824,9 @@ fn apply_position(
     if current == Some(&position) && matches_current && matches_stored {
         return Ok(());
     }
-    let mut locations = locations.to_vec();
-    if let Some(first) = locations.first_mut() {
-        first
-            .fields
-            .retain(|(id, _)| !LOCATION_POSITION.contains(&id.as_str()));
-        first.fields.extend(fields.fields);
-        sort_locations(std::slice::from_mut(first));
-    } else {
-        locations.push(fields);
-    }
+    let mut locations = numbered_locations(metadata);
+    locations.replace_first_position(&fields);
+    let (locations, origin) = locations.into_parts();
     let value = Value::StructList(locations);
     if matches_current && !matches_stored {
         // The reconciled entry already shows these GPS values, but they must be stored too.
@@ -774,6 +835,9 @@ fn apply_position(
             .map_err(EditError::Value)?;
     } else {
         set_if_changed(metadata, LOCATION_CREATED, value)?;
+    }
+    if is_changed(metadata, LOCATION_CREATED) {
+        metadata.set_list_origin(LOCATION_CREATED, origin);
     }
     metadata.set_position_change(PositionChange::Set(Box::new(position)));
     Ok(())
@@ -1255,9 +1319,10 @@ pub(crate) fn matched_edits(
 /// edit is left out (no change). The entries an **Entries** adds are filled, those it removes are
 /// not. The wanted entries of a **ChangedList** are filled by the **Set** rules, those read are
 /// not, and an empty wanted list is kept. A **Locations** strips positions before filling and
-/// cleaning by the **Set** rules, and keeps a list already empty before filling. A **Clear** is
+/// cleaning by the **Set** rules, and keeps a list already empty before filling. A **Numbered** is
+/// filled as the edit in it, and its numbers follow the entries. A **Clear** is
 /// kept. The first error is returned.
-fn fill_edits(edits: &[Edit], values: &VariableValues) -> Result<Vec<Edit>, EditError> {
+pub(crate) fn fill_edits(edits: &[Edit], values: &VariableValues) -> Result<Vec<Edit>, EditError> {
     let mut filled = Vec::with_capacity(edits.len());
     for edit in edits {
         match edit {
@@ -1316,12 +1381,103 @@ fn fill_edits(edits: &[Edit], values: &VariableValues) -> Result<Vec<Edit>, Edit
                     filled.push(Edit::Locations { entries });
                 }
             }
+            Edit::Numbered { edit, origin } => {
+                filled.extend(fill_numbered(edit, origin, values)?);
+            }
             Edit::Clear { .. } | Edit::Position { .. } | Edit::MatchedPosition { .. } => {
                 filled.push(edit.clone());
             }
         }
     }
     Ok(filled)
+}
+
+/// Fills an [`Edit::Numbered`] as [`fill_edits`] fills the edit in it, with the numbers of the
+/// entries that are left.
+fn fill_numbered(
+    edit: &Edit,
+    origin: &ListOrigin,
+    values: &VariableValues,
+) -> Result<Option<Edit>, EditError> {
+    let (property, entries) = whole_list(edit)?;
+    let is_locations = matches!(edit, Edit::Locations { .. });
+    let is_created = property == LOCATION_CREATED;
+    let mut list = NumberedList::new(entries.to_vec(), origin.clone(), is_created);
+    if is_locations {
+        list.remove_positions();
+    }
+    let (given, mut origin) = list.into_parts();
+    let raw = variables::fill_value(&Value::StructList(given.clone()), values)
+        .map_err(EditError::Variable)?;
+    let given_value = Value::StructList(given);
+    let new = if raw == given_value {
+        raw
+    } else {
+        let ListOrigin { read, numbers } = &mut origin;
+        let olds = read.as_deref().map_or(&[][..], |read| read.numbered());
+        if let (Value::StructList(given), Value::StructList(raw), Some(numbers)) =
+            (&given_value, &raw, numbers)
+        {
+            clean_numbers(given, raw, numbers, olds, is_created);
+        }
+        let new = clean_filled(&given_value, raw);
+        if !has_content(&new) {
+            return Ok(None);
+        }
+        new
+    };
+    let edit = match new {
+        Value::StructList(entries) if is_locations => Edit::Locations { entries },
+        value => Edit::Set {
+            property: property.to_string(),
+            field: None,
+            value,
+        },
+    };
+    Ok(Some(Edit::Numbered {
+        edit: Box::new(edit),
+        origin,
+    }))
+}
+
+/// Makes the numbers of the entries `given` those of what [`clean_filled`] leaves of `filled`. A
+/// field that is as it was read, but whose list loses items by the cleaning, is noted as not
+/// edited.
+fn clean_numbers(
+    given: &[StructValue],
+    filled: &[StructValue],
+    numbers: &mut Numbers,
+    olds: &[EntryRead],
+    is_created: bool,
+) {
+    for (index, (given, filled)) in given.iter().zip(filled).enumerate().rev() {
+        let Some(entry) = numbers.entries.get_mut(index) else {
+            continue;
+        };
+        let old = entry.from.and_then(|number| olds.get(number));
+        for ((id, before), (_, after)) in given.fields.iter().zip(&filled.fields) {
+            let mut inner = entry.field(id).cloned();
+            if let (Value::StructList(before), Value::StructList(after)) = (before, after)
+                && let Some(FieldOrigin::List(numbers)) = &mut inner
+            {
+                let olds = old.map_or(&[][..], |old| old.list(id));
+                if numbers.entries.len() == before.len() {
+                    clean_numbers(before, after, numbers, olds, false);
+                    entry.set_field(id, inner);
+                } else {
+                    entry.set_field(id, None);
+                }
+            } else if old.is_some_and(|old| field_of(&old.value, id) == Some(after))
+                && clean_filled(before, after.clone()) != *after
+            {
+                entry.set_field(id, Some(FieldOrigin::AsRead));
+            }
+        }
+        if !given.fields.is_empty() && clean_filled_struct(given, filled.clone()).fields.is_empty()
+        {
+            numbers.drop_entry(index, olds, is_created);
+        }
+    }
 }
 
 /// Fills a Set value, keeping an unchanged value and dropping one emptied by filling.
@@ -1518,6 +1674,7 @@ pub(crate) mod tests {
             SidecarChanges::Given(vec![SidecarChange {
                 property: "tiff:Orientation",
                 value: Some(NewValue::Text("6".to_string())),
+                origin: None,
             }])
         );
         // The sidecar already has it.
@@ -1635,6 +1792,7 @@ pub(crate) mod tests {
         let given = |property, value: Option<&str>| SidecarChange {
             property,
             value: value.map(|value| NewValue::Text(value.to_string())),
+            origin: None,
         };
         let stars = |stars| RatingChange::of_stars(stars);
         let label = |label: Option<&str>| RatingChange::of_label(label.map(str::to_string));

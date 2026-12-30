@@ -9,7 +9,7 @@ use super::*;
 use crate::ExifTool;
 use crate::capture_time;
 use crate::date::IptcDate;
-use crate::edit::{self, Edit, PositionEdit, apply_edits};
+use crate::edit::{self, Edit, apply_edits};
 use crate::iim::CodedCharset;
 use crate::properties::{self, Occurrence, ValueKind};
 use crate::reconcile::{FileKind, IimDigest};
@@ -19,24 +19,24 @@ use crate::template::{self, Mode, Template, TemplateField};
 use crate::value::{LangAlt, Metadata, Origin, Position, PositionSource, StructValue};
 use crate::write_plan::{ExifPresent, FileState, WritePlan, WriteSettings, XmpPresent, plan};
 
-fn text(text: &str) -> Value {
+pub(super) fn text(text: &str) -> Value {
     Value::Text(text.to_owned())
 }
 
-fn list(items: &[&str]) -> Value {
+pub(super) fn list(items: &[&str]) -> Value {
     Value::List(items.iter().map(|item| (*item).to_owned()).collect())
 }
 
-fn lang_alt(entries: &[(&str, &str)]) -> Value {
+pub(super) fn lang_alt(entries: &[(&str, &str)]) -> Value {
     let owned = |(language, text): &(&str, &str)| ((*language).to_owned(), (*text).to_owned());
     Value::LangAlt(LangAlt::from_entries(entries.iter().map(owned).collect()))
 }
 
-fn number(text: &str) -> Value {
+pub(super) fn number(text: &str) -> Value {
     Value::Number(text.to_owned())
 }
 
-fn date(xmp: &str) -> Value {
+pub(super) fn date(xmp: &str) -> Value {
     Value::Date(IptcDate::parse_xmp(xmp).unwrap())
 }
 
@@ -57,7 +57,7 @@ fn state(kind: FileKind, xmp_present: bool) -> FileState {
 }
 
 /// The plan for a RAW file that has hierarchical keywords and a rating in percent.
-fn raw_plan(metadata: &Metadata) -> WritePlan {
+pub(super) fn raw_plan(metadata: &Metadata) -> WritePlan {
     plan(
         metadata,
         &state(FileKind::Raw, true),
@@ -88,12 +88,12 @@ fn plan_at(latitude: &str, longitude: &str, altitude: Option<&str>) -> WritePlan
     raw_plan(&metadata)
 }
 
-fn plan_after(metadata: &mut Metadata, edits: &[Edit]) -> WritePlan {
+pub(super) fn plan_after(metadata: &mut Metadata, edits: &[Edit]) -> WritePlan {
     apply_edits(metadata, edits).unwrap();
     raw_plan(metadata)
 }
 
-const REGIONS: &str = "Iptc4xmpExt:ImageRegion";
+pub(super) const REGIONS: &str = "Iptc4xmpExt:ImageRegion";
 const PLUS: &str = "http://ns.useplus.org/ldf/vocab/";
 const PLUS_IDS: [&str; 4] = [
     "plus:ModelReleaseStatus",
@@ -102,33 +102,56 @@ const PLUS_IDS: [&str; 4] = [
     "plus:DataMining",
 ];
 
+/// A structure with a value in every field that ExifTool has a name for.
+pub(super) fn whole_entry(name: &str) -> StructValue {
+    let fields = properties::struct_def(name).unwrap().fields.iter();
+    StructValue {
+        fields: fields
+            .filter(|field| field.et_tag.is_some_and(|tag| !tag.is_empty()))
+            .map(|field| (field.xmp_id.to_owned(), value_in_field(field)))
+            .collect(),
+    }
+}
+
+fn value_in_field(field: &FieldDef) -> Value {
+    match (field.xmp_id, field.kind, field.occurrence) {
+        ("exif:GPSLatitude", ..) => number("-59.325"),
+        ("exif:GPSLongitude", ..) => number("18.0541666667"),
+        ("exif:GPSAltitude", ..) => number("28.5"),
+        ("exif:GPSAltitudeRef", ..) => number("1"),
+        ("plus:LicensorTelephoneType1", ..) => text("cell"),
+        ("plus:LicensorTelephoneType2", ..) => text("pager"),
+        (_, ValueKind::Struct(name), Occurrence::Single) => Value::Struct(whole_entry(name)),
+        (_, ValueKind::Struct(name), Occurrence::Multi) => {
+            Value::StructList(vec![whole_entry(name)])
+        }
+        (_, ValueKind::Integer | ValueKind::Number, _) => number("1"),
+        (_, ValueKind::Date, _) => date("2026-05-17T10:20:30+02:00"),
+        (_, ValueKind::LangAlt, _) => lang_alt(&[
+            ("x-default", "[å], {b}|\n\\c"),
+            ("sv", " ö"),
+            ("en-US", "o=o"),
+        ]),
+        (_, _, Occurrence::Multi) => list(&["[a], b", "c|d}", field.xmp_id]),
+        (_, ValueKind::Uri | ValueKind::Url, _) => text("https://example.com/a,b?c={d}|e"),
+        _ => text(" {a}, [b]|\\ \"c\"\n<&>"),
+    }
+}
+
 /// A value of the kind the table gives. It holds what ExifTool's arguments escape.
-fn value_for(def: &PropertyDef) -> Value {
+pub(super) fn value_for(def: &PropertyDef) -> Value {
     match (def.kind, def.occurrence) {
-        (ValueKind::Struct(name), occurrence) => {
-            let fields = StructValue {
-                fields: properties::struct_def(name)
-                    .unwrap()
-                    .fields
-                    .iter()
-                    .find(|field| !matches!(field.kind, ValueKind::Struct(_) | ValueKind::Date))
-                    .map(|field| {
-                        let value = match (field.occurrence, field.kind) {
-                            (Occurrence::Multi, _) => list(&["a"]),
-                            (Occurrence::Single, ValueKind::LangAlt) => {
-                                lang_alt(&[("x-default", "a")])
-                            }
-                            (Occurrence::Single, _) => text("a"),
-                        };
-                        (field.xmp_id.to_owned(), value)
-                    })
-                    .into_iter()
-                    .collect(),
+        (ValueKind::Struct(name), Occurrence::Single) => Value::Struct(whole_entry(name)),
+        (ValueKind::Struct(name), Occurrence::Multi) => {
+            let first = whole_entry(name);
+            let second = StructValue {
+                fields: first.fields.iter().take(1).cloned().collect(),
             };
-            match occurrence {
-                Occurrence::Single => Value::Struct(fields),
-                Occurrence::Multi => Value::StructList(vec![fields]),
-            }
+            Value::StructList(if properties::max_entries(def.xmp_id) == Some(1) {
+                vec![first]
+            } else {
+                vec![first, second]
+            })
         }
         (ValueKind::Integer, Occurrence::Multi) => list(&["35", "7"]),
         (_, Occurrence::Multi) => list(&["a\\n, [b]|", "x\ny", def.xmp_id]),
@@ -155,12 +178,8 @@ fn vocabulary_code(id: &str) -> &'static str {
 }
 
 /// The properties of the table that can be edited.
-fn table() -> impl Iterator<Item = &'static PropertyDef> {
+pub(super) fn table() -> impl Iterator<Item = &'static PropertyDef> {
     properties::properties().filter(|def| !properties::is_deprecated_iim(def.xmp_id))
-}
-
-fn is_structure(def: &PropertyDef) -> bool {
-    matches!(def.kind, ValueKind::Struct(_))
 }
 
 /// Every kind of write to a sidecar whose changes can be given.
@@ -202,7 +221,7 @@ fn plans() -> Vec<(String, WritePlan)> {
     .collect();
     for def in table() {
         let id = def.xmp_id;
-        if !is_structure(def) {
+        if id != REGIONS {
             plans.push((format!("{id} set"), plan_of(&[(id, Some(value_for(def)))])));
         }
         plans.push((format!("{id} removed"), plan_of(&[(id, None)])));
@@ -210,14 +229,14 @@ fn plans() -> Vec<(String, WritePlan)> {
     let all: Vec<_> = table().map(|def| (def.xmp_id, None)).collect();
     plans.push(("everything removed".to_owned(), plan_of(&all)));
     let all: Vec<_> = table()
-        .filter(|def| !is_structure(def))
+        .filter(|def| def.xmp_id != REGIONS)
         .map(|def| (def.xmp_id, Some(value_for(def))))
         .collect();
     plans.push(("everything set".to_owned(), plan_of(&all)));
     plans
 }
 
-fn position() -> Position {
+pub(super) fn position() -> Position {
     Position {
         latitude: "1".to_owned(),
         longitude: "2".to_owned(),
@@ -278,14 +297,18 @@ fn template() -> Template {
 
 /// What a plan says of one property, in the form it is compared in.
 #[derive(Clone, Debug, PartialEq)]
-enum Said {
+pub(super) enum Said {
     Removed,
     Text(String),
     List(Vec<String>),
     Language(String, String),
     /// A decimal number: digits, and how many of them are decimals.
     Number(i128, u32),
-    Structure,
+    /// Every language of a text in a structure, in the order of their names.
+    Languages(Vec<(String, String)>),
+    /// The entries of a list of structures, or the one structure, each with its fields in the order
+    /// of their names.
+    Entries(Vec<Vec<(String, Said)>>),
 }
 
 const OTHER_TAGS: [(&str, &str); 10] = [
@@ -331,18 +354,97 @@ fn unescaped(text: &str) -> String {
     out
 }
 
+/// A number, also one with an exponent below zero.
 fn decimal(text: &str) -> Said {
+    let (text, moved) = text.split_once("e-").unwrap_or((text, "0"));
     let (sign, digits) = match text.strip_prefix('-') {
         Some(digits) => (-1, digits),
         None => (1, text.trim_start_matches('+')),
     };
     let (whole, decimals) = digits.split_once('.').unwrap_or((digits, ""));
     let digits: i128 = format!("0{whole}{decimals}").parse().unwrap();
-    Said::Number(sign * digits, u32::try_from(decimals.len()).unwrap())
+    let moved: u32 = moved.parse().unwrap();
+    Said::Number(
+        sign * digits,
+        u32::try_from(decimals.len()).unwrap() + moved,
+    )
+}
+
+type SaidFields = Vec<(String, Said)>;
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+/// A structure or a list of them in ExifTool's own syntax.
+fn entries_in_argument(name: &str, chars: &mut Chars<'_>) -> Said {
+    if chars.next_if_eq(&'[').is_none() {
+        return Said::Entries(vec![entry_in_argument(name, chars)]);
+    }
+    let mut entries = Vec::new();
+    while chars.peek() == Some(&'{') {
+        entries.push(entry_in_argument(name, chars));
+        let _ = chars.next_if_eq(&',');
+    }
+    assert_eq!(chars.next(), Some(']'));
+    Said::Entries(entries)
+}
+
+fn entry_in_argument(name: &str, chars: &mut Chars<'_>) -> Vec<(String, Said)> {
+    assert_eq!(chars.next(), Some('{'));
+    let mut said: Vec<(String, Said)> = Vec::new();
+    while chars.next_if_eq(&'}').is_none() {
+        let mut tag = String::new();
+        while let Some(c) = chars.next_if(|c| *c != '=') {
+            tag.push(c);
+        }
+        chars.next();
+        let (tag, language) = match tag.split_once('-') {
+            Some((tag, language)) => (tag, language),
+            None => (tag.as_str(), "x-default"),
+        };
+        let fields = properties::struct_def(name).unwrap().fields;
+        let field = fields
+            .iter()
+            .find(|field| field.et_tag == Some(tag))
+            .unwrap();
+        let value = match field.kind {
+            ValueKind::Struct(name) => entries_in_argument(name, chars),
+            _ if chars.next_if_eq(&'[').is_some() => {
+                let mut items = vec![text_in_argument(chars)];
+                while chars.next_if_eq(&',').is_some() {
+                    items.push(text_in_argument(chars));
+                }
+                assert_eq!(chars.next(), Some(']'));
+                Said::List(items)
+            }
+            ValueKind::LangAlt => {
+                Said::Languages(vec![(language.to_owned(), text_in_argument(chars))])
+            }
+            _ if is_coordinate(field.xmp_id) => decimal(&text_in_argument(chars)),
+            _ => Said::Text(text_in_argument(chars)),
+        };
+        match (said.iter_mut().find(|(id, _)| id == field.xmp_id), value) {
+            (None, value) => said.push((field.xmp_id.to_owned(), value)),
+            (Some((_, Said::Languages(all))), Said::Languages(more)) => {
+                all.extend(more);
+                all.sort();
+            }
+            (Some(old), new) => panic!("{old:?} and then {new:?}"),
+        }
+        let _ = chars.next_if_eq(&',');
+    }
+    said.sort_by(|a, b| a.0.cmp(&b.0));
+    said
+}
+
+fn text_in_argument(chars: &mut Chars<'_>) -> String {
+    let mut text = String::new();
+    while let Some(c) = chars.next_if(|c| !matches!(c, ',' | '}' | ']')) {
+        text.push(if c == '|' { chars.next().unwrap() } else { c });
+    }
+    text
 }
 
 /// What the arguments say, property by property. An argument that is not known here fails the test.
-fn said_by_arguments(plan: &WritePlan) -> Vec<(String, Said)> {
+pub(super) fn said_by_arguments(plan: &WritePlan) -> Vec<(String, Said)> {
     let is_escaped = match plan.options.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => false,
         ["-ec"] => true,
@@ -375,8 +477,11 @@ fn said_by_arguments(plan: &WritePlan) -> Vec<(String, Said)> {
             Said::Removed
         } else if let Some(language) = language {
             Said::Language(language.to_owned(), value.to_owned())
-        } else if properties::property(id).is_some_and(is_structure) {
-            Said::Structure
+        } else if let Some(ValueKind::Struct(name)) = properties::property(id).map(|def| def.kind) {
+            let mut chars = value.chars().peekable();
+            let said = entries_in_argument(name, &mut chars);
+            assert_eq!(chars.next(), None, "{arg}");
+            said
         } else if is_list(id) {
             Said::List(vec![value.to_owned()])
         } else if is_coordinate(id) {
@@ -403,7 +508,21 @@ fn said_by_values(plan: &WritePlan) -> Vec<(String, Said)> {
         SidecarChanges::Given(changes) => changes,
         other => panic!("{other:?}"),
     };
-    let said = |id: &str, value: &NewValue| match value {
+    changes
+        .iter()
+        .map(|change| {
+            let id = change.property;
+            let value = change.value.as_ref();
+            (
+                id.to_owned(),
+                value.map_or(Said::Removed, |value| said_by_value(id, value, true)),
+            )
+        })
+        .collect()
+}
+
+pub(super) fn said_by_value(id: &str, value: &NewValue, at_top: bool) -> Said {
+    match value {
         NewValue::Text(text) => match id {
             "exif:GPSLatitude" => degrees(text, ['N', 'S']),
             "exif:GPSLongitude" => degrees(text, ['E', 'W']),
@@ -414,7 +533,7 @@ fn said_by_values(plan: &WritePlan) -> Vec<(String, Said)> {
                 let decimals = u32::try_from(decimals.len()).unwrap();
                 Said::Number(over.parse().unwrap(), decimals)
             }
-            id if PLUS_IDS.contains(&id) => {
+            id if PLUS_IDS.contains(&id) || id.starts_with("plus:LicensorTelephoneType") => {
                 let code = text.strip_prefix(PLUS).unwrap();
                 assert!(!code.starts_with(PLUS), "{text}");
                 Said::Text(code.to_owned())
@@ -422,23 +541,39 @@ fn said_by_values(plan: &WritePlan) -> Vec<(String, Said)> {
             _ => Said::Text(text.clone()),
         },
         NewValue::List(items) => Said::List(items.clone()),
-        NewValue::Languages(texts) => match &texts[..] {
+        NewValue::Languages(texts) if at_top => match &texts[..] {
             [(language, text)] => Said::Language(language.clone(), text.clone()),
             other => panic!("{id}: {other:?}"),
         },
-        NewValue::Structure(_) | NewValue::Structures(_) => Said::Structure,
-    };
-    changes
+        NewValue::Languages(texts) => {
+            let mut texts = texts.clone();
+            texts.sort();
+            Said::Languages(texts)
+        }
+        NewValue::Structure(fields) => Said::Entries(vec![said_by_fields(fields)]),
+        NewValue::Structures(entries) => Said::Entries(
+            entries
+                .iter()
+                .map(|entry| said_by_fields(&entry.fields))
+                .collect(),
+        ),
+    }
+}
+
+/// What the fields say, in the order of their names. None of them is a kept one.
+fn said_by_fields(fields: &[NewField]) -> Vec<(String, Said)> {
+    let mut said: Vec<_> = fields
         .iter()
-        .map(|change| {
-            let id = change.property;
-            let value = change.value.as_ref();
-            (
-                id.to_owned(),
-                value.map_or(Said::Removed, |value| said(id, value)),
-            )
+        .map(|field| match &field.value {
+            FieldValue::Set(value) => {
+                let said = said_by_value(&field.name, value, false);
+                (field.name.clone(), said)
+            }
+            FieldValue::Kept => panic!("{} is kept", field.name),
         })
-        .collect()
+        .collect();
+    said.sort_by(|a, b| a.0.cmp(&b.0));
+    said
 }
 
 /// `59,19.5N` in degrees times sixty, so that no digit goes.
@@ -462,8 +597,17 @@ fn degrees(text: &str, directions: [char; 2]) -> Said {
 
 /// Whether the two say the same. Coordinates are compared exactly, since the texts here have few
 /// enough digits for that.
-fn is_same(id: &str, argument: &Said, value: &Said) -> bool {
+pub(super) fn is_same(id: &str, argument: &Said, value: &Said) -> bool {
     match (argument, value) {
+        (Said::Entries(a), Said::Entries(b)) => {
+            let is_same_entry = |(a, b): (&SaidFields, &SaidFields)| {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b)
+                        .all(|((id, a), (other, b))| id == other && is_same(id, a, b))
+            };
+            a.len() == b.len() && a.iter().zip(b).all(is_same_entry)
+        }
         (Said::Number(a, a_decimals), Said::Number(b, b_decimals)) => {
             let sixty = if id == "exif:GPSAltitude" { 1 } else { 60 };
             a * sixty * 10_i128.pow(*b_decimals) == b * 10_i128.pow(*a_decimals)
@@ -499,8 +643,7 @@ fn the_arguments_and_the_values_say_the_same() {
         }
     }
     // Every property was both set and removed, except these.
-    let never_set = table().filter(|def| is_structure(def));
-    let never_set: Vec<_> = never_set.map(|def| def.xmp_id).collect();
+    let never_set = [REGIONS];
     let never_removed = [
         "tiff:Orientation",
         "exif:DateTimeOriginal",
@@ -517,11 +660,11 @@ fn the_arguments_and_the_values_say_the_same() {
     }
 }
 
-fn value(text: &str) -> Option<NewValue> {
+pub(super) fn value(text: &str) -> Option<NewValue> {
     Some(NewValue::Text(text.to_owned()))
 }
 
-fn values(items: &[&str]) -> Option<NewValue> {
+pub(super) fn values(items: &[&str]) -> Option<NewValue> {
     Some(NewValue::List(
         items.iter().map(|item| (*item).to_owned()).collect(),
     ))
@@ -532,15 +675,15 @@ fn language(language: &str, text: &str) -> Option<NewValue> {
     Some(NewValue::Languages(vec![text]))
 }
 
-fn assert_given(plan: &WritePlan, expected: &[(&'static str, Option<NewValue>)]) {
-    let changes = expected
+pub(super) fn assert_given(plan: &WritePlan, expected: &[(&'static str, Option<NewValue>)]) {
+    let SidecarChanges::Given(changes) = &plan.sidecar else {
+        panic!("{:?}", plan.sidecar);
+    };
+    let given: Vec<_> = changes
         .iter()
-        .map(|(property, value)| SidecarChange {
-            property,
-            value: value.clone(),
-        })
+        .map(|change| (change.property, change.value.clone()))
         .collect();
-    assert_eq!(plan.sidecar, SidecarChanges::Given(changes));
+    assert_eq!(given, expected);
 }
 
 #[test]
@@ -638,6 +781,7 @@ fn only_the_written_language_is_given() {
         def,
         et_xmp: "XMP-dc:Title",
         value: Some(&title),
+        origin: None,
     });
     assert_eq!(plan.args, ["-XMP-dc:Title-sv=Ny"]);
     assert_given(&plan, &[("dc:title", language("sv", "Ny"))]);
@@ -809,7 +953,7 @@ fn only_a_raw_file_gets_values() {
     assert_given(&nothing, &[]);
 }
 
-fn assert_not_given(plan: &WritePlan, expected: &[(&'static str, NotGivenReason)]) {
+pub(super) fn assert_not_given(plan: &WritePlan, expected: &[(&'static str, NotGivenReason)]) {
     let all = expected
         .iter()
         .map(|&(property, reason)| NotGiven { property, reason })
@@ -819,35 +963,18 @@ fn assert_not_given(plan: &WritePlan, expected: &[(&'static str, NotGivenReason)
 }
 
 #[test]
-fn a_structure_with_a_value_cannot_be_given() {
-    let mut structures = 0;
-    for def in table().filter(|def| is_structure(def)) {
-        structures += 1;
-        let id = def.xmp_id;
-        let reason = (id, NotGivenReason::Structure);
-        assert_not_given(&plan_of(&[(id, Some(value_for(def)))]), &[reason]);
-        assert_given(&plan_of(&[(id, None)]), &[(id, None)]);
-        // One is enough for the whole write, wherever it stands among the others.
-        let others = plan_of(&[
-            ("dc:creator", Some(list(&["a"]))),
-            (id, Some(value_for(def))),
-            ("xmp:Rating", Some(number("3"))),
-        ]);
-        assert_not_given(&others, &[reason]);
-    }
-    assert!(structures > 5, "{structures}");
-
-    // Setting a position also changes Location Created.
-    let edit = Edit::Position {
-        position: Some(PositionEdit {
-            latitude: "59.325".to_owned(),
-            longitude: "18.05".to_owned(),
-            altitude: None,
-        }),
-        keep_other: false,
-    };
-    let created = ("Iptc4xmpExt:LocationCreated", NotGivenReason::Structure);
-    assert_not_given(&plan_after(&mut Metadata::new(), &[edit]), &[created]);
+fn image_regions_with_a_value_cannot_be_given() {
+    let regions = value_for(properties::property(REGIONS).unwrap());
+    let reason = (REGIONS, NotGivenReason::ImageRegion);
+    assert_not_given(&plan_of(&[(REGIONS, Some(regions.clone()))]), &[reason]);
+    assert_given(&plan_of(&[(REGIONS, None)]), &[(REGIONS, None)]);
+    // One is enough for the whole write, wherever it stands among the others.
+    let others = plan_of(&[
+        ("dc:creator", Some(list(&["a"]))),
+        (REGIONS, Some(regions)),
+        ("xmp:Rating", Some(number("3"))),
+    ]);
+    assert_not_given(&others, &[reason]);
 }
 
 #[test]
@@ -863,6 +990,7 @@ fn an_empty_or_unreadable_value_cannot_be_given() {
             def,
             et_xmp: def.et_xmp.unwrap(),
             value: Some(&list(items)),
+            origin: None,
         });
     }
     empty_items.write_xmp(&XmpWrite::HierarchicalSubject(Some(&list(&["a", ""]))));
@@ -871,6 +999,7 @@ fn an_empty_or_unreadable_value_cannot_be_given() {
         def: city,
         et_xmp: city.et_xmp.unwrap(),
         value: Some(&text("Lund")),
+        origin: None,
     });
     assert_not_given(
         &empty_items,
@@ -1033,6 +1162,7 @@ fn a_value_that_does_not_fit_cannot_be_given() {
             def,
             et_xmp: def.et_xmp.unwrap(),
             value: Some(&value),
+            origin: None,
         });
         let not_given = NotGiven {
             property: def.xmp_id,
@@ -1050,7 +1180,7 @@ fn a_value_that_does_not_fit_cannot_be_given() {
     assert_eq!(changes, SidecarChanges::CannotBeGiven(vec![not_given]));
 }
 
-fn given(plan: &WritePlan) -> Vec<Change<'_>> {
+pub(super) fn given(plan: &WritePlan) -> Vec<Change<'_>> {
     match &plan.sidecar {
         SidecarChanges::Given(changes) => changes.iter().map(SidecarChange::as_change).collect(),
         other => panic!("{other:?}"),
@@ -1058,27 +1188,72 @@ fn given(plan: &WritePlan) -> Vec<Change<'_>> {
 }
 
 /// The property as it stands in the file, as it would be given.
-fn found(build: &SidecarBuild, id: &str) -> Option<NewValue> {
+pub(super) fn found(build: &SidecarBuild, id: &str) -> Option<NewValue> {
     let mut properties = build.properties().iter();
     let property = properties.find(|property| name_of(build, property.name) == id)?;
+    Some(value_found(build, property.value.as_ref().unwrap()))
+}
+
+fn value_found(build: &SidecarBuild, value: &sidecar_build::Value) -> NewValue {
     let one = |value: &sidecar_build::Value| match value {
         sidecar_build::Value::Text(text) => build.value(*text).unwrap().into_owned(),
-        other => panic!("{id}: {other:?}"),
+        other => panic!("{other:?}"),
     };
-    Some(match property.value.as_ref().unwrap() {
+    let fields = |structure: &sidecar_build::Structure| -> Vec<NewField> {
+        let fields = structure.fields.iter().map(|field| NewField {
+            name: name_of(build, field.name),
+            value: FieldValue::Set(value_found(build, &field.value)),
+        });
+        fields.collect()
+    };
+    match value {
         sidecar_build::Value::List(list) => {
-            let items = list.items.iter();
-            let texts = items.map(|item| (build.language(item), one(&item.value)));
-            let is_languages = list.items.iter().any(|item| item.language.is_some());
-            if is_languages {
-                let named = texts.map(|(language, text)| (language.unwrap().into_owned(), text));
-                NewValue::Languages(named.collect())
-            } else {
-                NewValue::List(texts.map(|(_, text)| text).collect())
+            let items = &list.items;
+            if items.iter().any(|item| item.language.is_some()) {
+                let named = items.iter().map(|item| {
+                    let language = build.language(item).unwrap().into_owned();
+                    (language, one(&item.value))
+                });
+                return NewValue::Languages(named.collect());
+            }
+            let entries: Option<Vec<_>> = items
+                .iter()
+                .map(|item| match &item.value {
+                    sidecar_build::Value::Structure(structure) => Some(NewEntry {
+                        from: None,
+                        fields: fields(structure),
+                    }),
+                    _ => None,
+                })
+                .collect();
+            match entries {
+                Some(entries) => NewValue::Structures(entries),
+                None => NewValue::List(items.iter().map(|item| one(&item.value)).collect()),
             }
         }
+        sidecar_build::Value::Structure(structure) => NewValue::Structure(fields(structure)),
         value => NewValue::Text(one(value)),
-    })
+    }
+}
+
+/// The value with the fields in the order of their names.
+fn sorted(mut value: NewValue) -> NewValue {
+    fn sort(fields: &mut [NewField]) {
+        fields.sort_by(|a, b| a.name.cmp(&b.name));
+        for field in fields {
+            if let FieldValue::Set(value) = &mut field.value {
+                *value = sorted(value.clone());
+            }
+        }
+    }
+    match &mut value {
+        NewValue::Structure(fields) => sort(fields),
+        NewValue::Structures(entries) => {
+            entries.iter_mut().for_each(|entry| sort(&mut entry.fields));
+        }
+        NewValue::Text(_) | NewValue::List(_) | NewValue::Languages(_) => {}
+    }
+    value
 }
 
 /// A sidecar that has every property a plan can give or remove.
@@ -1125,12 +1300,15 @@ fn the_engine_takes_every_plan_that_can_be_given() {
                 panic!("{name}");
             };
             for change in all {
-                assert_eq!(found(&build, change.property), change.value, "{name}");
+                let found = found(&build, change.property).map(sorted);
+                assert_eq!(found, change.value.clone().map(sorted), "{name}");
             }
         }
     }
 }
 
+const PRODUCT_ID: &str = "Warning: ProductId is not a list in ProductDetails";
+const LICENSOR: &str = "Warning: [minor] Fixed incorrect list type for XMP-plus:Licensor";
 const TOOLKIT: &str = "XMP-x:XMPToolkit";
 /// How far apart, in degrees or metres, two coordinates may be read: a tenth of a millimetre on the
 /// ground, and a millimetre in height.
@@ -1139,9 +1317,25 @@ const METRES: f64 = 1e-3;
 
 /// Whether ExifTool read the same from both files.
 fn reads_the_same(tag: &str, ours: Option<&Json>, own: Option<&Json>) -> bool {
-    let tolerance = match tag {
-        "XMP-exif:GPSLatitude" | "XMP-exif:GPSLongitude" => DEGREES,
-        "XMP-exif:GPSAltitude" => METRES,
+    match (ours, own) {
+        (Some(Json::Object(ours)), Some(Json::Object(own))) => {
+            return ours.len() == own.len()
+                && ours
+                    .iter()
+                    .all(|(tag, ours)| reads_the_same(tag, Some(ours), own.get(tag)));
+        }
+        (Some(Json::Array(ours)), Some(Json::Array(own))) => {
+            return ours.len() == own.len()
+                && ours
+                    .iter()
+                    .zip(own)
+                    .all(|(ours, own)| reads_the_same(tag, Some(ours), Some(own)));
+        }
+        _ => {}
+    }
+    let tolerance = match tag.trim_start_matches("XMP-exif:") {
+        "GPSLatitude" | "GPSLongitude" => DEGREES,
+        "GPSAltitude" => METRES,
         _ => return ours == own,
     };
     let number = |json: Option<&Json>| match json {
@@ -1156,7 +1350,11 @@ fn reads_the_same(tag: &str, ours: Option<&Json>, own: Option<&Json>) -> bool {
 }
 
 /// Makes the plan's arguments write `file`, as RawStride does today.
-fn write_with_exiftool(tool: &mut ExifTool, plan: &WritePlan, file: &std::path::Path) -> String {
+pub(super) fn write_with_exiftool(
+    tool: &mut ExifTool,
+    plan: &WritePlan,
+    file: &std::path::Path,
+) -> String {
     let mut args = plan.options.clone();
     args.push("-overwrite_original".to_owned());
     args.extend(plan.args.iter().cloned());
@@ -1168,7 +1366,11 @@ fn write_with_exiftool(tool: &mut ExifTool, plan: &WritePlan, file: &std::path::
 }
 
 /// Every tag that ExifTool does not read the same from both files.
-fn differences(tool: &mut ExifTool, ours: &std::path::Path, own: &std::path::Path) -> Vec<String> {
+pub(super) fn differences(
+    tool: &mut ExifTool,
+    ours: &std::path::Path,
+    own: &std::path::Path,
+) -> Vec<String> {
     let mut read = |file| -> Map<String, Json> {
         let mut read = read_with_exiftool(tool, file).unwrap_or_else(|error| {
             [("no answer".to_owned(), Json::String(error))]
@@ -1313,9 +1515,12 @@ fn exiftool_reads_the_same_from_the_values_and_the_arguments() {
             };
             std::fs::write(&ours, changed).unwrap();
             let answer = write_with_exiftool(&mut tool, plan, &own);
-            let is_written = answer.contains("1 image files");
-            if !is_written || answer.contains("Warning") {
+            if !answer.contains("1 image files") {
                 found.push(format!("{name}, {start}: ExifTool answers {answer}"));
+            }
+            for line in answer.lines().filter(|line| line.contains("Warning")) {
+                let warning = line.split(" - ").next().unwrap();
+                found.push(format!("{name}, {start}: {warning}"));
             }
             for line in differences(&mut tool, &ours, &own) {
                 found.push(format!("{name}, {start}: {line}"));
@@ -1323,7 +1528,9 @@ fn exiftool_reads_the_same_from_the_values_and_the_arguments() {
         }
     }
     // All that differs. ExifTool's own write takes away one space at the start of a text, and adds
-    // the prefix of a PLUS code also to one that has it.
+    // the prefix of a PLUS code also to one that has it. It warns of the Identifier of a Product in
+    // the Image, which it does not know as a list, and leaves it out; and of the list of Licensors,
+    // which the property table has as a `Bag`.
     let mut expected: Vec<_> = [
         ("a space first", "XMP-photoshop:City", "\" a\"", "\"a\""),
         (
@@ -1355,7 +1562,25 @@ fn exiftool_reads_the_same_from_the_values_and_the_arguments() {
     .flat_map(|(name, tag, ours, own)| {
         ["new", "full"].map(|start| format!("{name}, {start}: {tag}: ours {ours}, own {own}"))
     })
+    .chain([
+        format!("everything set, new: {PRODUCT_ID}"),
+        format!("everything set, full: {PRODUCT_ID}"),
+        format!("everything set, full: {LICENSOR}"),
+        format!("the table removed, full: {LICENSOR}"),
+    ])
     .collect();
+    // Only the Identifier is not the same in the products.
+    let is_product = |line: &String| line.contains("XMP-iptcExt:ProductInImage: ours");
+    let products: Vec<_> = found.iter().filter(|line| is_product(line)).collect();
+    assert_eq!(products.len(), 2);
+    for line in products {
+        let (_, sides) = line.split_once(": ours ").unwrap();
+        let (ours, own) = sides.split_once(", own ").unwrap();
+        let identifier = "\"ProductId\":[\"[a], b\",\"c|d}\",\"Iptc4xmpExt:ProductId\"],";
+        assert!(ours.contains(identifier), "{line}");
+        assert_eq!(ours.replace(identifier, ""), own);
+    }
+    found.retain(|line| !is_product(line));
     found.sort();
     expected.sort();
     assert_eq!(found, expected, "{}", found.join("\n"));

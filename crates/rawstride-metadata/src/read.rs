@@ -40,9 +40,14 @@
 //! `lr:hierarchicalSubject`; for a manufacturer RAW no IIM and no Exif, because the plan never
 //! writes the RAW file and its sidecar holds neither (§4.2). Which entries only that list has is
 //! found after the reconciliation, which gives the file's keywords (§8, Q24).
+//!
+//! The structures of a manufacturer RAW's sidecar are also kept as they are in it
+//! ([`Metadata::entries_read`], ADR 0032 H2), with what the values leave out: empty and unreadable
+//! fields, and the details the table does not know.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Map, Value as Json};
 
@@ -51,14 +56,17 @@ use crate::date::{DateError, IptcDate, XmpCaptureTime};
 use crate::edit::list_entries;
 use crate::iim::{self, CodedCharset, Fallback};
 use crate::iim_read::{iim_values, parse_block};
-use crate::properties::{self, Occurrence, ValueKind};
+use crate::properties::{self, FieldDef, Occurrence, PropertyDef, ValueKind};
 use crate::reconcile::{
-    ExifFields, FileKind, IimDigest, IimRead, Notice, Readings, Reconciled, reconcile, same_value,
+    ExifFields, FileKind, IimDigest, IimRead, Notice, Readings, Reconciled, is_blank_value,
+    reconcile, same_value,
 };
+use crate::sidecar_entries::{EntriesRead, EntryRead};
+use crate::template::has_content;
 use crate::time_and_position::{
     ImagePosition, ImageTime, ImageZone, TimeAndPosition, XmpTimeParts, nanoseconds,
 };
-use crate::value::{LOCATION_POSITION, LangAlt, Metadata, Origin, StructValue, Value};
+use crate::value::{LOCATION_POSITION, LangAlt, Metadata, Origin, StructValue, Value, check_kind};
 use crate::variables::VariableValues;
 use crate::write_plan::{ExifPresent, FileState, KEYWORDS, XmpPresent};
 use crate::{Error, ExifTool, Result};
@@ -725,6 +733,20 @@ fn check_undamaged(
     Ok(())
 }
 
+/// The metadata of a manufacturer RAW from what ExifTool gives for it and for its sidecar.
+#[cfg(test)]
+pub(crate) fn raw_metadata(file: &Json, sidecar: &Json) -> Reconciled {
+    let (read, _) = metadata_from_objects(
+        Path::new("image.ARW"),
+        file.as_object().unwrap(),
+        sidecar.as_object(),
+        Sidecars::default(),
+        FileKind::Raw,
+        Fallback::default(),
+    );
+    read.reconciled
+}
+
 /// The capture time and position of one image. The values are chosen as in
 /// [`metadata_from_objects`], except that an XMP time with a bad fraction or zone is kept.
 fn time_and_position(
@@ -949,6 +971,12 @@ fn metadata_from_objects(
         exif,
     });
     reconciled.notices.extend(unreadable);
+    if kind == FileKind::Raw
+        && let Some(sidecar) = sidecar
+    {
+        let read = structures_read(sidecar);
+        reconciled.metadata.set_entries_read(read);
+    }
     for id in qualified {
         reconciled.metadata.mark_qualified(id);
         file_notices.push(FileNotice::ListWithQualifiers(id.to_string()));
@@ -1413,6 +1441,100 @@ fn build_struct(
         }
     }
     value
+}
+
+/// Each structure, and list of them, as the sidecar has it, by its XMP id.
+fn structures_read(sidecar: &Map<String, Json>) -> BTreeMap<String, Arc<EntriesRead>> {
+    properties::properties()
+        .filter_map(|def| {
+            let ValueKind::Struct(name) = def.kind else {
+                return None;
+            };
+            let read = entries_read(def, name, sidecar.get(def.et_xmp?)?);
+            Some((def.xmp_id.to_string(), Arc::new(read)))
+        })
+        .collect()
+}
+
+/// The entries of one property, or that the reconciliation refuses it.
+fn entries_read(def: &PropertyDef, name: &str, json: &Json) -> EntriesRead {
+    // The dates that cannot be read are kept with their entries instead.
+    let value = build(def.xmp_id, def.kind, def.occurrence, json, &mut Vec::new());
+    let is_refused = value.is_some_and(|value| {
+        !is_blank_value(&value) && check_kind(def.xmp_id, def.kind, def.occurrence, &value).is_err()
+    });
+    EntriesRead {
+        entries: entries_of(name, json),
+        is_refused,
+    }
+}
+
+/// The entries in a structure's or a list's JSON. ExifTool gives an empty entry as an empty text,
+/// and an empty property too, which has no entry.
+fn entries_of(name: &str, json: &Json) -> Vec<EntryRead> {
+    let entry = |json: &Json| match json {
+        Json::Object(object) => entry_read(name, object),
+        json if is_blank_json(json) => EntryRead::default(),
+        // A text where a structure belongs. The value is refused.
+        json => EntryRead {
+            unknown: vec![(String::new(), json.clone())],
+            ..EntryRead::default()
+        },
+    };
+    match json {
+        Json::Array(items) => items.iter().map(entry).collect(),
+        Json::Object(_) => vec![entry(json)],
+        json if is_blank_json(json) => Vec::new(),
+        json => vec![entry(json)],
+    }
+}
+
+fn entry_read(name: &str, object: &Map<String, Json>) -> EntryRead {
+    let mut entry = EntryRead {
+        value: build_struct("", name, object, &mut Vec::new()),
+        ..EntryRead::default()
+    };
+    let fields = properties::struct_def(name).map_or(&[][..], |def| def.fields);
+    for field in fields {
+        let mut found = object.iter().filter(|(key, _)| is_key_of(field, key));
+        let Some((_, first)) = found.next() else {
+            continue;
+        };
+        let value = entry.field(field.xmp_id);
+        if !value.is_some_and(has_content) {
+            // A text in languages has a key for each.
+            let json = if found.next().is_none() {
+                first.clone()
+            } else {
+                let all = object.iter().filter(|(key, _)| is_key_of(field, key));
+                Json::Object(all.map(|(key, json)| (key.clone(), json.clone())).collect())
+            };
+            entry.empty.push((field.xmp_id.to_string(), json));
+        }
+        if let ValueKind::Struct(name) = field.kind {
+            let entries = entries_of(name, first);
+            entry.lists.push((field.xmp_id.to_string(), entries));
+        }
+    }
+    entry.unknown = object
+        .iter()
+        .filter(|(key, _)| !fields.iter().any(|field| is_key_of(field, key)))
+        .map(|(key, json)| (key.clone(), json.clone()))
+        .collect();
+    entry
+}
+
+/// Whether the reader takes the key of a structure's JSON object for the field ([`member`]).
+fn is_key_of(field: &FieldDef, key: &str) -> bool {
+    let Some(rest) = field.et_tag.and_then(|et_tag| key.strip_prefix(et_tag)) else {
+        return false;
+    };
+    rest.is_empty()
+        || (field.kind == ValueKind::LangAlt
+            && field.occurrence == Occurrence::Single
+            && rest
+                .strip_prefix('-')
+                .is_some_and(|language| !language.is_empty()))
 }
 
 /// The text of a JSON string, number or boolean; `None` for anything else.

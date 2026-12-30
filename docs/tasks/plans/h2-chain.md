@@ -221,6 +221,17 @@ What 3b2 must hold, from the cold read. Where it says more than point 2 above, t
 7. **Tests:** an entry added, removed or moved by another program since the reading, also among entries that look alike; a wrong date in an entry without a pair; a field with a known name in another namespace; a position together with a
    list that is left; and over many made-up lists, every old field is kept, changed or removed by the edit, or in the report, and never in another entry.
 
+From T724's build:
+
+- **3b2:** an edit without numbers, or with numbers that cannot be right, gives every field as new, also those nobody edited. 3b2 must pair the entries, and compare their fields with the old ones, before the values are used.
+- **3b2:** a place that is removed and added again with the same texts is no change today, so nothing is written and the old details stay. That is said in the task, or changed.
+- **3b2:** a position can now stand after a first place with only unknown details; point 4 above settles it. The engine refuses an old entry with nothing at all in it, so ExifTool makes that write.
+- **3b3:** the window sends `Edit::Numbered`, and `BatchEdits::lists` (`editor.rs`) must then count it.
+- **4b:** the property table has Licensor as an unordered list, and the engine writes it so. ExifTool then warns that it fixed the list type when it writes that file, a warning the safe write refuses. Which type is right is
+  looked up in the PLUS specification, and tested with a file the engine wrote and ExifTool then changes.
+- **4b:** ExifTool leaves out the Identifier of a Product in the Image, with a warning that it is not a list; the safe write refuses that warning too, so such an edit is probably not saved today (not tried in RawStride). The new
+  values hold it. For a JPEG, TIFF or DNG it stays until H6 and H7.
+
 Today's fault, seen by the cold read with ExifTool: when a template sets City and a later place has only unknown details, an empty entry is left in its place, and RawStride then cannot read the list. It goes with 4b.
 
 ## Edge cases gone through (`reviewing.md` §6)

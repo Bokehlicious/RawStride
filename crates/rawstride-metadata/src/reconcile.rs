@@ -898,7 +898,7 @@ fn present(field: &Option<String>) -> Option<&str> {
 
 /// True for a value without content (§5.1, T79 `is_blank`): a blank text or number, a Lang Alt
 /// whose entries are all blank, a list whose items are all blank. Such a value counts as absent.
-fn is_blank_value(value: &Value) -> bool {
+pub(crate) fn is_blank_value(value: &Value) -> bool {
     match value {
         Value::Text(text) | Value::Number(text) => iim::is_blank(text),
         Value::LangAlt(lang_alt) => lang_alt

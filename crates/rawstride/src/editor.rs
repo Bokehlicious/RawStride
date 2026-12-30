@@ -1519,8 +1519,9 @@ impl BatchEdits {
                         && locations_without_position(entries).is_empty() == clear
                 }
                 // `Entries` and `ChangedList` are never sent for a structure list (`ALL_LISTS`);
-                // the list fields are counted through `list_changes`.
-                Edit::Entries { .. }
+                // the list fields are counted through `list_changes`. `Numbered` is not sent yet.
+                Edit::Numbered { .. }
+                | Edit::Entries { .. }
                 | Edit::ChangedList { .. }
                 | Edit::Position { .. }
                 | Edit::MatchedPosition { .. } => false,

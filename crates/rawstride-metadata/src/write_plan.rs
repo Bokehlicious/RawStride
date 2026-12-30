@@ -50,6 +50,7 @@ use crate::iim_read::iim_format;
 use crate::properties::{self, PropertyDef, ValueKind};
 use crate::reconcile::{self, FileKind, IimDigest};
 use crate::sidecar_changes::SidecarChanges;
+use crate::sidecar_entries::ListOrigin;
 use crate::value::{ConflictRule, LangAlt, Metadata, Origin, PositionChange, StructValue, Value};
 
 /// The language of the Lang Alt entry ExifTool names without a language suffix.
@@ -162,6 +163,9 @@ pub(crate) enum XmpWrite<'a> {
         def: &'static PropertyDef,
         et_xmp: &'static str,
         value: Option<&'a Value>,
+        /// For a structure or a list of them: the sidecar's own, and where the entries come from.
+        /// ExifTool's arguments do not use it.
+        origin: Option<&'a ListOrigin>,
     },
     /// The flat `lr:hierarchicalSubject`, which gets the keywords and keeps its own entries.
     HierarchicalSubject(Option<&'a Value>),
@@ -217,7 +221,9 @@ impl WritePlan {
         self.sidecar.add(write);
         let args = &mut self.args;
         match *write {
-            XmpWrite::Property { def, et_xmp, value } => {
+            XmpWrite::Property {
+                def, et_xmp, value, ..
+            } => {
                 property_args(et_xmp, def.kind, value, args);
             }
             XmpWrite::HierarchicalSubject(value) => {
@@ -243,12 +249,18 @@ impl WritePlan {
         &mut self,
         def: &'static PropertyDef,
         value: Option<&Value>,
+        origin: Option<&ListOrigin>,
         xmp_present: &XmpPresent,
     ) {
         let Some(et_xmp) = def.et_xmp else {
             return;
         };
-        self.write_xmp(&XmpWrite::Property { def, et_xmp, value });
+        self.write_xmp(&XmpWrite::Property {
+            def,
+            et_xmp,
+            value,
+            origin,
+        });
         if def.xmp_id != KEYWORDS || !xmp_present.flat_hierarchical_subject {
             return;
         }
@@ -382,7 +394,9 @@ pub fn plan(
     }
     for (def, value) in &changes {
         writes_xmp_value |= def.et_xmp.is_some() && value.is_some();
-        out.write_property(def, value.as_deref(), &state.xmp_present);
+        let origin =
+            matches!(def.kind, ValueKind::Struct(_)).then(|| metadata.list_origin(def.xmp_id));
+        out.write_property(def, value.as_deref(), origin.as_ref(), &state.xmp_present);
     }
 
     // The rating's percentages and Exif Rating (§6.3 Q16): only those that exist are written.
@@ -404,7 +418,7 @@ pub fn plan(
     };
     for (def, value) in &in_line.to_xmp {
         writes_xmp_value |= def.et_xmp.is_some();
-        out.write_property(def, Some(value), &state.xmp_present);
+        out.write_property(def, Some(value), None, &state.xmp_present);
     }
 
     if state.kind != FileKind::Raw {
