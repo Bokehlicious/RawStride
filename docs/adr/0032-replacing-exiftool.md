@@ -38,7 +38,7 @@
   - **The place in the step plan:** H1 in order 10a, after ADR 0029 and before ADR 0030, so the
     catalog reads and writes through the seam; H2–H9 in order 11b, after ADR 0030 and
     ADR 0028 and before ADR 0021 and ADR 0025. The template files are step **H3b**, after H3.
-    **Changed by the owner, 2026-12-30:** H2 and H3 now come before ADR 0030 K10d; the rest keep their place.
+    **Changed by the owner, 2026-12-30:** H2, H3 and H3b now come before ADR 0030 K10d; the rest keep their place.
   - **Still open, decided later:** Q-E6's list (before H5) and Q-E10 (before H3).
 - **Decided by the owner, 2026-12-03, before H1's tasks were written:** H1's questions Q-E16–Q-E22
   (§5.1), all as proposed. H1 is the chain T425–T430 (H1a–H1f).
