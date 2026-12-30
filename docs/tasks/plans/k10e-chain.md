@@ -111,7 +111,7 @@ by being read.
    - Chain review: when a group's contents change, its number and those of the groups above it are taken away
      at once, and an answer to the old contents is refused.
    - "Start a New Catalog…" is greyed while a count runs, as today; the counting still leaves gaps for it.
-4. **Making, moving, renaming and removing** (`rawstride`: the library, the windows). The user notices: the
+4. **Making, moving, renaming and removing** (T722; `rawstride`: the library, the windows). The user notices: the
    plus sign offers New Smart Collection… and New Group…; Group in the collection's window; Move to Group…
    on a collection and on a group; Rename… and Remove… on a group (K-Q190, K-Q192, K-Q223, K-Q224, K-Q228).
    - Looks like: the menu of a heading's "…"; the collection's window; the question of Remove… on a
