@@ -111,27 +111,29 @@ by being read.
    - Chain review: when a group's contents change, its number and those of the groups above it are taken away
      at once, and an answer to the old contents is refused.
    - "Start a New Catalog…" is greyed while a count runs, as today; the counting still leaves gaps for it.
-4. **Making, moving, renaming and removing** (T722; `rawstride`: the library, the windows). The user notices: the
-   plus sign offers New Smart Collection… and New Group…; Group in the collection's window; Move to Group…
-   on a collection and on a group; Rename… and Remove… on a group (K-Q190, K-Q192, K-Q223, K-Q224, K-Q228).
-   - Looks like: the menu of a heading's "…"; the collection's window; the question of Remove… on a
-     collection. Chain review: the heading keeps its plus sign, which today has no menu and turns into
-     "…" with a second item (`draw_library_band`).
-   - Chain review: the new windows and questions hold keys, dropped folders and other dialogs in every
-     place where the collection's window and question do. Tested through the key loop.
-   - Chain review: a message or question shows the group when the name is not the only one, and two
-     collections with one name are named as two (`save_followed_folders` joins them today).
-   - Chain review: Move to Group… works for a collection that cannot be opened and leaves its rules as
-     they are in the file.
-   - The texts of T717's refusals: a group's name taken, the place gone, a group moved into itself.
-   - Every refusal says why, as K-Q184, K-Q208, K-Q217 and K-Q210 do for a collection: the file changed by
-     another program, the catalog closed, the group gone while the window was open.
-   - A new collection's row is seen: the groups above it are unfolded. A new group opens no tab.
-   - The question of Remove… says that the collections in the group are kept and move up one level.
+4. **The groups in the user's hands**, cut in two after T722's cold read (owner, 2026-12-30). A release waits for both.
+   **4a. Making and renaming** (T722; `rawstride`: the library, the windows). The user notices: the plus sign offers New
+   Smart Collection… and New Group…; the field Group in the collection's window; Rename… on a group (K-Q190, K-Q223, K-Q228).
+   - Chain review: two collections with one name are named as two (`save_followed_folders` joins them today).
    - The window of a collection keeps its group when only the rules are changed.
-   - While a window or a question is open, another change of the same group is noticed before saving.
-   - The glossary, the change log and the hand check's list.
+   **4b. Moving and removing** (`rawstride`: as 4a). The user notices: Move to Group… on a collection and on a group;
+   Remove… on a group (K-Q192, K-Q224, K-Q227).
+   - Looks like: 4a's list of groups; the question of Remove… on a collection.
+   - Move to Group… works for a collection that cannot be opened and leaves its rules as they are in the file. It is
+     refused, with the reason, where the name is taken, for a group itself and for those in it.
+   - The question of Remove… says that the collections and groups in it are kept and move up one level, and that no
+     image is touched.
+   - The hand check's list, by the reviewer before Done.
+
+   For both:
+   - The windows and the question hold keys, dropped folders and other dialogs in every place where the collection's
+     window and question do. `collection_window` and `remove_collection_question` stay the only two fields. Tested
+     through the key loop.
+   - Every refusal says why, as K-Q184, K-Q208, K-Q217 and K-Q210 do for a collection: the file changed by another
+     program, the catalog closed, the group or the place chosen gone or another than when the window opened.
+   - A text shows the group when the name is not the only one. A new or moved row is seen. A new group opens no tab.
+   - The glossary and the change log.
 
 ## The owner's hand check
 
-After task 4, on the owner's catalog; no image is changed. Written with task 4.
+After task 4b, on the owner's catalog; no image is changed. Written with task 4b.
