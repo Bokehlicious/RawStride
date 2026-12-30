@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T723](T723-moving-and-removing-groups.md) | K10e: moving and removing groups | Open |
+| [T723](T723-moving-and-removing-groups.md) | K10e: moving and removing groups | Ready for review |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
 ## Writing a task (owner and reviewer)

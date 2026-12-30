@@ -48,8 +48,8 @@ use metadata::{
 };
 use rawstride::clipping::{ClipChoice, MarkColour, MarkColours, OverlayCache, overlay_uv};
 use rawstride::collection_window::{
-    CollectionDraft, DraftRule, GroupDraft, GroupField, RuleDraft, RuleField, TabBlocked, TabRules,
-    WindowDraft, collection_names, tab_rules,
+    CollectionDraft, DraftRule, GroupDraft, GroupField, MoveDraft, RuleDraft, RuleField,
+    TabBlocked, TabRules, WindowDraft, collection_names, group_name, tab_rules,
 };
 use rawstride::computer_zone::{ComputerZone, computer_zone};
 use rawstride::file_stamp;
@@ -69,11 +69,13 @@ use rawstride::library_catalog::{
 };
 use rawstride::library_text::{
     CollectionText, LibraryText, collection_blocked_text, collection_catalog_closed_text,
-    collection_folders_lost_text, collection_folders_not_saved_text,
+    collection_folders_lost_text, collection_folders_not_saved_text, collection_move_error_text,
     collection_remove_changed_text, collection_remove_error_text, collection_save_error_text,
     collection_text, collections_error_text, folder_rule_text, group_catalog_closed_text,
-    group_save_error_text, library_text, match_text, refresh_hover_text,
-    remove_collection_question_text, tab_blocked_text,
+    group_move_error_text, group_remove_changed_text, group_remove_error_text,
+    group_save_error_text, library_text, match_text, move_blocked_text, move_catalog_closed_text,
+    refresh_hover_text, remove_collection_question_text, remove_group_question_text,
+    tab_blocked_text,
 };
 use rawstride::location_section_text;
 use rawstride::map_draw::{
@@ -936,11 +938,11 @@ struct FilterWindowState {
     escape: bool,
 }
 
-/// The open window of a new or an edited smart collection (ADR 0030 K-Q180, K-Q181), or of a new or
-/// a renamed group (K-Q190, K-Q223). It belongs to no tab.
+/// The open window of a new or an edited smart collection (ADR 0030 K-Q180, K-Q181), of a new or a
+/// renamed group (K-Q190, K-Q223), or of Move to Group… on either (K-Q190). It belongs to no tab.
 struct CollectionWindowState {
     draft: WindowDraft,
-    /// Why the last Save failed.
+    /// Why the last Save or Move failed.
     error: Option<String>,
     focus_name: bool,
     /// Escape seen by the key loop (closes as Cancel).
@@ -3089,12 +3091,64 @@ struct RemoveFolderQuestion {
     focus_cancel: bool,
 }
 
-/// The question of Remove… on a collection (ADR 0030 K-Q185), with the collection as it was asked.
+/// The question of Remove… on a collection (ADR 0030 K-Q185) or on a group (K-Q192).
 struct RemoveCollectionQuestion {
-    collection: SmartCollection,
-    /// Its name, with its group when another collection has the name.
+    asked: AskedToRemove,
+    /// Its name, with its group when it is not the only one with the name.
     name: String,
     focus_cancel: bool,
+}
+
+/// What Remove… asks about, as it was then.
+enum AskedToRemove {
+    Collection(SmartCollection),
+    Group {
+        id: GroupId,
+        /// The group itself with those above it; what it holds may change.
+        path: GroupField,
+        empty: bool,
+    },
+}
+
+impl AskedToRemove {
+    fn question_text(&self, name: &str) -> String {
+        match self {
+            Self::Collection(_) => remove_collection_question_text(name),
+            Self::Group { empty, .. } => remove_group_question_text(name, *empty),
+        }
+    }
+
+    /// Whether it is in the list as it was.
+    fn unchanged(&self, list: &SmartCollections) -> bool {
+        match self {
+            Self::Collection(asked) => {
+                let mut all = list.collections().iter();
+                all.find(|now| now.id() == asked.id()) == Some(asked)
+            }
+            Self::Group { path, .. } => path.check(list).is_ok(),
+        }
+    }
+
+    fn remove(&self, list: &mut SmartCollections) -> Result<(), CollectionError> {
+        match self {
+            Self::Collection(asked) => list.remove(asked.id()),
+            Self::Group { id, .. } => list.remove_group(*id),
+        }
+    }
+
+    fn error_text(&self, name: &str, error: &CollectionError) -> String {
+        match self {
+            Self::Collection(_) => collection_remove_error_text(name, error),
+            Self::Group { .. } => group_remove_error_text(name, error),
+        }
+    }
+
+    fn changed_text(&self, name: &str) -> String {
+        match self {
+            Self::Collection(_) => collection_remove_changed_text(name),
+            Self::Group { .. } => group_remove_changed_text(name),
+        }
+    }
 }
 
 /// The queued write of Locate Folder… (ADR 0030 K6d, T533): its number, the catalog folder as
@@ -7498,10 +7552,8 @@ impl Loupe {
         if let Some(window) = &mut self.collection_window {
             // It was about the list before.
             window.error = None;
-            if let Some(Ok(read)) = &self.collections
-                && let Some(group) = window.draft.group_mut()
-            {
-                group.read_again(&read.list);
+            if let Some(Ok(read)) = &self.collections {
+                window.draft.read_again(&read.list);
             }
         }
         self.collections_changed();
@@ -7626,6 +7678,20 @@ impl Loupe {
         }
     }
 
+    /// Opens the window of Move to Group… on a collection, also one that cannot be opened, or on a
+    /// group (ADR 0030 K-Q190).
+    fn open_move_window(&mut self, row: NumberedRow) {
+        if self.dialog_open() {
+            return;
+        }
+        let Ok(ReadCollections { list, .. }) = self.open_collections() else {
+            return;
+        };
+        if let Some(draft) = MoveDraft::new(list, row) {
+            self.show_collection_window(WindowDraft::Move(draft));
+        }
+    }
+
     fn show_collection_window(&mut self, draft: WindowDraft) {
         self.collection_window = Some(CollectionWindowState {
             draft,
@@ -7699,13 +7765,14 @@ impl Loupe {
         folder_rule_text(&path, &catalog_disk_text(&name, &state))
     }
 
-    /// Saves what the window makes or edits, in one write; everything that shows the collections
-    /// follows. The row of a new or moved one is brought into view, and a new collection's tab is
-    /// opened. Nothing is changed when it fails.
+    /// Saves what the window makes, edits or moves, in one write; everything that shows the
+    /// collections follows. The row of a new or moved one is brought into view, and a new
+    /// collection's tab is opened. Nothing is changed when it fails.
     fn save_collection_window(&mut self, draft: &WindowDraft) -> Result<(), String> {
         let saved = match draft {
             WindowDraft::Collection(draft) => self.save_collection(draft)?,
             WindowDraft::Group(draft) => self.save_group(draft)?,
+            WindowDraft::Move(draft) => Some(self.save_move(draft)?),
         };
         self.collections_saved();
         if let Some((row, place)) = saved {
@@ -7756,11 +7823,37 @@ impl Loupe {
         saved.map_err(|error| group_save_error_text(&error))
     }
 
-    /// Why Save is greyed in the window.
-    fn collection_window_blocked(&self, draft: &WindowDraft) -> Option<String> {
+    /// Writes the new place of what Move to Group… moves: its row and the group it is in now.
+    fn save_move(&mut self, draft: &MoveDraft) -> Result<PlacedRow, String> {
+        // It is greyed where there is no reason to give.
+        self.can_be_moved(draft)
+            .map_err(Option::unwrap_or_default)?;
+        let Some(Ok(read)) = &mut self.collections else {
+            return Err(move_catalog_closed_text().to_owned());
+        };
+        let place = draft.place();
+        match draft.row() {
+            NumberedRow::Collection(id) => {
+                let moved = read.list.move_collection(id, place);
+                moved.map_err(|error| collection_move_error_text(&error))?;
+            }
+            NumberedRow::Group(id) => {
+                let moved = read.list.move_group(id, place);
+                moved.map_err(|error| group_move_error_text(&error))?;
+            }
+        }
+        Ok((draft.row(), place))
+    }
+
+    /// Whether Save or Move can be clicked in the window, or why it is greyed; `Err(None)` where
+    /// nothing needs to be said.
+    fn collection_window_blocked(&self, draft: &WindowDraft) -> Result<(), Option<String>> {
         match draft {
-            WindowDraft::Collection(draft) => self.collection_rules(draft).err(),
-            WindowDraft::Group(draft) => self.group_can_be_saved(draft).err(),
+            WindowDraft::Collection(draft) => {
+                self.collection_rules(draft).map(|_| ()).map_err(Some)
+            }
+            WindowDraft::Group(draft) => self.group_can_be_saved(draft).map_err(Some),
+            WindowDraft::Move(draft) => self.can_be_moved(draft),
         }
     }
 
@@ -7776,6 +7869,13 @@ impl Loupe {
         draft
             .check(&read.list)
             .map_err(|blocked| collection_blocked_text(blocked).to_owned())
+    }
+
+    fn can_be_moved(&self, draft: &MoveDraft) -> Result<(), Option<String>> {
+        let read = self.open_collections_or(move_catalog_closed_text())?;
+        draft
+            .check(&read.list)
+            .map_err(|blocked| move_blocked_text(blocked).map(str::to_owned))
     }
 
     /// Unfolds the section Collections and the groups down to `place`, and has the row in it
@@ -7824,16 +7924,40 @@ impl Loupe {
             collection
                 .zip(name)
                 .map(|(collection, name)| RemoveCollectionQuestion {
-                    collection,
+                    asked: AskedToRemove::Collection(collection),
                     name,
                     focus_cancel: true,
                 });
     }
 
+    /// Remove… on a group: asks first, also for an empty one (ADR 0030 K-Q192).
+    fn ask_to_remove_group(&mut self, id: GroupId) {
+        if self.dialog_open() {
+            return;
+        }
+        let Ok(ReadCollections { list, .. }) = self.open_collections() else {
+            return;
+        };
+        let mut groups = list.groups().iter().map(|group| group.place());
+        let mut collections = list.collections().iter().map(SmartCollection::place);
+        let holds = |place| place == Some(id);
+        let empty = !groups.any(holds) && !collections.any(holds);
+        self.remove_collection_question =
+            group_name(list, id).map(|name| RemoveCollectionQuestion {
+                asked: AskedToRemove::Group {
+                    id,
+                    path: GroupField::at(list, Some(id)),
+                    empty,
+                },
+                name,
+                focus_cancel: true,
+            });
+    }
+
+    /// Removes what the question of Remove… asked about, a collection or a group.
     fn confirm_remove_collection(&mut self) {
-        let Some(RemoveCollectionQuestion {
-            collection, name, ..
-        }) = self.remove_collection_question.take()
+        let Some(RemoveCollectionQuestion { asked, name, .. }) =
+            self.remove_collection_question.take()
         else {
             return;
         };
@@ -7842,15 +7966,13 @@ impl Loupe {
             return;
         }
         let name = name.as_str();
-        let unchanged = self.collection(collection.id()) == Some(&collection);
         let removed = match &mut self.collections {
-            Some(Ok(_)) if !unchanged => Err(collection_remove_changed_text(name)),
-            Some(Ok(read)) => read
-                .list
-                .remove(collection.id())
-                .map_err(|error| collection_remove_error_text(name, &error)),
+            Some(Ok(read)) if !asked.unchanged(&read.list) => Err(asked.changed_text(name)),
+            Some(Ok(read)) => asked
+                .remove(&mut read.list)
+                .map_err(|error| asked.error_text(name, &error)),
             Some(Err(text)) => Err(text.clone()),
-            None => Err(collection_remove_error_text(name, &CollectionError::Closed)),
+            None => Err(asked.error_text(name, &CollectionError::Closed)),
         };
         match removed {
             Ok(()) => self.collections_saved(),
@@ -7883,24 +8005,30 @@ impl Loupe {
     }
 
     /// The catalog has made the change `number`: when it moved a folder or a disk, the Folder rules
-    /// on it follow in every collection, and in the copies that the window of a collection and the
-    /// question of Remove… hold (ADR 0030 K-Q207, K-Q211). Gives the collections that it moved;
-    /// nothing is written.
+    /// on it follow in every collection, and in the copies that the window of a collection, that of
+    /// Move to Group… and the question of Remove… hold (ADR 0030 K-Q207, K-Q211). Gives the
+    /// collections that it moved; nothing is written.
     fn follow_folder_move(&mut self, number: u64) -> Vec<CollectionId> {
         let Some(change) = self.sent_folder_move(number) else {
             return Vec::new();
         };
         self.library_rows_old = true;
         if let Some(mut window) = self.collection_window.take() {
-            if let WindowDraft::Collection(draft) = &mut window.draft {
-                draft.follow(&change, |volume_key, folder| {
-                    self.rule_folder_text(volume_key, folder)
-                });
+            match &mut window.draft {
+                WindowDraft::Collection(draft) => {
+                    draft.follow(&change, |volume_key, folder| {
+                        self.rule_folder_text(volume_key, folder)
+                    });
+                }
+                WindowDraft::Move(draft) => draft.follow(&change),
+                WindowDraft::Group(_) => {}
             }
             self.collection_window = Some(window);
         }
-        if let Some(question) = &mut self.remove_collection_question {
-            question.collection.follow(&change);
+        if let Some(question) = &mut self.remove_collection_question
+            && let AskedToRemove::Collection(collection) = &mut question.asked
+        {
+            collection.follow(&change);
         }
         match &mut self.collections {
             Some(Ok(read)) => read.list.follow_ids(&change),
@@ -16031,13 +16159,22 @@ impl Loupe {
     /// Draws the window of a new or an edited collection, as `draw_filter_window`: the name, how
     /// many of the rules must match, the group, the rules and Save, greyed with its reason (ADR
     /// 0030 K-Q180, K-Q184, K-Q217, K-Q228); or that of a new or a renamed group, with the name and,
-    /// for a new one, the group (K-Q190, K-Q223). Escape, the close button and Cancel change nothing.
+    /// for a new one, the group (K-Q190, K-Q223); or that of Move to Group…. Escape, the close
+    /// button and Cancel change nothing.
     fn draw_collection_window(&mut self, ctx: &egui::Context) {
         let Some(mut window) = self.collection_window.take() else {
             return;
         };
         if window.escape {
             release_window(ctx);
+            return;
+        }
+        if matches!(window.draft, WindowDraft::Move(_)) {
+            if self.draw_move_window(ctx, &mut window) {
+                self.collection_window = Some(window);
+            } else {
+                release_window(ctx);
+            }
             return;
         }
         // The whole catalog, whatever tab is active.
@@ -16070,6 +16207,7 @@ impl Loupe {
                 },
                 420.0,
             ),
+            WindowDraft::Move(_) => return,
         };
         draw_filter_backdrop(
             ctx,
@@ -16091,16 +16229,15 @@ impl Loupe {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let label = ui.label(collection_text(CollectionText::Name));
-                    let name = with_field_border(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(window.draft.name_mut())
-                                .desired_width(260.0),
-                        )
-                    })
-                    .labelled_by(label.id);
-                    if std::mem::take(&mut window.focus_name) {
-                        name.request_focus();
+                    if let Some(name) = window.draft.name_mut() {
+                        let label = ui.label(collection_text(CollectionText::Name));
+                        let name = with_field_border(ui, |ui| {
+                            ui.add(egui::TextEdit::singleline(name).desired_width(260.0))
+                        })
+                        .labelled_by(label.id);
+                        if std::mem::take(&mut window.focus_name) {
+                            name.request_focus();
+                        }
                     }
                     let WindowDraft::Collection(draft) = &mut window.draft else {
                         return;
@@ -16138,17 +16275,18 @@ impl Loupe {
                     draw_collection_rules(ui, draft, lists, folder_rows, screen.height() * 0.55);
                 }
                 let blocked = self.collection_window_blocked(&window.draft);
-                if blocked.is_some() {
+                if blocked.is_err() {
                     window.error = None;
                 }
-                if let Some(text) = blocked.as_ref().or(window.error.as_ref()) {
+                let reason = blocked.as_ref().err().and_then(Option::as_ref);
+                if let Some(text) = reason.or(window.error.as_ref()) {
                     let text = egui::RichText::new(text).color(ui.visuals().error_fg_color);
                     ui.add(egui::Label::new(text).wrap());
                 }
                 ui.horizontal_wrapped(|ui| {
                     save = ui
                         .add_enabled(
-                            blocked.is_none(),
+                            blocked.is_ok(),
                             egui::Button::new(collection_text(CollectionText::Save)),
                         )
                         .clicked();
@@ -16181,6 +16319,56 @@ impl Loupe {
         self.collection_window = Some(window);
     }
 
+    /// Draws the window of Move to Group… (ADR 0030 K-Q190, K-Q224): what is moved, the list of the
+    /// groups, and Move, greyed with its reason for the selected group. Cancel, and a click beside
+    /// the window, change nothing; Escape is the key loop's. Whether the window stays open.
+    fn draw_move_window(
+        &mut self,
+        ctx: &egui::Context,
+        window: &mut CollectionWindowState,
+    ) -> bool {
+        let WindowDraft::Move(draft) = &mut window.draft else {
+            return false;
+        };
+        let colours = palette(self.settings.shell.theme);
+        let about = draft.text();
+        let error = &mut window.error;
+        let click = draw_window_list(
+            ctx,
+            egui::Id::unique("move-to-group"),
+            (CollectionText::MoveTitle, Some(&about)),
+            CollectionText::Move,
+            |ui| {
+                // Without the file's groups there are no rows, and Move says why.
+                if let Ok(read) = self.open_collections()
+                    && let Some(list) = draft.list_mut()
+                    && draw_group_list(ui, (&read.list, &read.tree), list, &colours)
+                {
+                    draft.choose_selected(&read.list);
+                }
+                match self.can_be_moved(draft) {
+                    Ok(()) => (true, error.clone()),
+                    Err(reason) => {
+                        *error = None;
+                        (false, reason)
+                    }
+                }
+            },
+        );
+        match click {
+            None => true,
+            Some(ChoiceClick::Close) => false,
+            Some(ChoiceClick::Choose) => match self.save_collection_window(&window.draft) {
+                Ok(()) => false,
+                Err(text) => {
+                    window.error = Some(text);
+                    ctx.request_repaint();
+                    true
+                }
+            },
+        }
+    }
+
     /// Draws the open list of the catalog's folders for a rule of the collection's window, over it as
     /// `draw_folder_choice` over the program. Escape and Cancel close the list alone.
     fn draw_folder_list(&self, ctx: &egui::Context, draft: &mut CollectionDraft) {
@@ -16195,13 +16383,16 @@ impl Loupe {
         let click = draw_window_list(
             ctx,
             egui::Id::unique("rule-folders"),
-            CollectionText::FoldersTitle,
-            Some(CollectionText::FoldersAbout),
+            (
+                CollectionText::FoldersTitle,
+                Some(collection_text(CollectionText::FoldersAbout)),
+            ),
+            CollectionText::Choose,
             |ui| {
                 if !draw_rule_folders(ui, rows, list, &colours) {
                     ui.label(collection_text(CollectionText::NoFolders));
                 }
-                list.selected.is_some()
+                (list.selected.is_some(), None)
             },
         );
         match click {
@@ -16227,11 +16418,11 @@ impl Loupe {
         let click = draw_window_list(
             ctx,
             egui::Id::unique("collection-groups"),
-            CollectionText::GroupsTitle,
-            None,
+            (CollectionText::GroupsTitle, None),
+            CollectionText::Choose,
             |ui| {
                 draw_group_list(ui, (&read.list, &read.tree), list, &colours);
-                true
+                (true, None)
             },
         );
         match click {
@@ -21083,7 +21274,8 @@ impl Loupe {
         }
     }
 
-    /// The question of Remove… on a collection (ADR 0030 K-Q185), as `draw_remove_folder_question`.
+    /// The question of Remove… on a collection (ADR 0030 K-Q185) or on a group (K-Q192), as
+    /// `draw_remove_folder_question`.
     fn draw_remove_collection_question(&mut self, ctx: &egui::Context) {
         if self.other_dialog_open() || self.delete_window_shown() {
             return;
@@ -21094,7 +21286,7 @@ impl Loupe {
         let modal =
             egui::Modal::new(egui::Id::unique("remove-collection-confirmation")).show(ctx, |ui| {
                 ui.set_max_width((ctx.content_rect().width() * 0.9).min(DELETE_WINDOW_WIDTH));
-                ui.label(remove_collection_question_text(&question.name));
+                ui.label(question.asked.question_text(&question.name));
                 ui.add_space(PANEL_ROW_SPACING);
                 ui.horizontal(|ui| {
                     let remove = ui.button(catalog_text(CatalogText::Remove));
@@ -24157,6 +24349,8 @@ impl Loupe {
             LibraryAction::NewCollection => self.open_collection_window(None),
             LibraryAction::NewGroup => self.open_group_window(None),
             LibraryAction::RenameGroup(id) => self.open_group_window(Some(id)),
+            LibraryAction::RemoveGroup(id) => self.ask_to_remove_group(id),
+            LibraryAction::MoveToGroup(row) => self.open_move_window(row),
             LibraryAction::ScrolledToCollection => self.scroll_to_collection = None,
             LibraryAction::EditCollection(id) => self.open_collection_window(Some(id)),
             LibraryAction::RemoveCollection(id) => self.ask_to_remove_collection(id),
@@ -28490,31 +28684,32 @@ enum ChoiceClick {
 }
 
 /// Draws a list in which one row is chosen, over the window that opened it, as `draw_folder_choice`
-/// over the program. `add_rows` tells whether a row is selected, so that it can be chosen. Escape and
-/// Cancel close the list alone.
+/// over the program, or as a window of its own. `add_rows` tells whether `button` can be clicked, and
+/// gives a text for the user under the list. Escape and Cancel close the list alone.
 fn draw_window_list(
     ctx: &egui::Context,
     id: egui::Id,
-    title: CollectionText,
-    about: Option<CollectionText>,
-    add_rows: impl FnOnce(&mut egui::Ui) -> bool,
+    (title, about): (CollectionText, Option<&str>),
+    button: CollectionText,
+    add_rows: impl FnOnce(&mut egui::Ui) -> (bool, Option<String>),
 ) -> Option<ChoiceClick> {
     let modal = egui::Modal::new(id).show(ctx, |ui| {
         ui.set_width((ctx.content_rect().width() * 0.9).min(DELETE_WINDOW_WIDTH));
         ui.heading(collection_text(title));
         if let Some(about) = about {
-            ui.label(collection_text(about));
+            ui.label(about);
         }
-        let selected = egui::ScrollArea::both()
+        let (enabled, text) = egui::ScrollArea::both()
             .max_height(ctx.content_rect().height() * 0.55)
             .auto_shrink([false, true])
             .show(ui, add_rows)
             .inner;
+        if let Some(text) = text {
+            let text = egui::RichText::new(text).color(ui.visuals().error_fg_color);
+            ui.add(egui::Label::new(text).wrap());
+        }
         ui.horizontal_wrapped(|ui| {
-            let choose = ui.add_enabled(
-                selected,
-                egui::Button::new(collection_text(CollectionText::Choose)),
-            );
+            let choose = ui.add_enabled(enabled, egui::Button::new(collection_text(button)));
             let cancel = ui.button(filter_text(FilterText::Cancel));
             (choose.clicked(), cancel.clicked())
         })
@@ -54743,7 +54938,7 @@ mod tests {
                                 w.loupe.remove_collection_question =
                                     Some(crate::RemoveCollectionQuestion {
                                         name: collection.name().to_owned(),
-                                        collection: collection.clone(),
+                                        asked: crate::AskedToRemove::Collection(collection.clone()),
                                         focus_cancel: false,
                                     });
                             }),
@@ -77892,7 +78087,7 @@ mod tests {
                                 }
 
                                 /// The file as a newer version could write the collection `name`.
-                                fn make_unopenable(&self, names: &[&str]) {
+                                pub(super) fn make_unopenable(&self, names: &[&str]) {
                                     let text = std::fs::read(self.collections_file()).unwrap();
                                     let mut file: serde_json::Value =
                                         serde_json::from_slice(&text).unwrap();
@@ -84810,7 +85005,7 @@ mod tests {
                                     }
 
                                     fn type_name(&mut self, name: &str) {
-                                        *self.window_draft().name_mut() = name.into();
+                                        *self.window_draft().name_mut().unwrap() = name.into();
                                     }
 
                                     /// The group that the window's field shows.
@@ -84892,13 +85087,22 @@ mod tests {
 
                                     /// The texts of the open list of groups, from the top, with the left of each one.
                                     fn listed(&mut self) -> Vec<(String, f32)> {
+                                        self.listed_under(LIST, "Choose")
+                                    }
+
+                                    /// `listed` of the list between a heading and a button.
+                                    fn listed_under(
+                                        &mut self,
+                                        heading: &str,
+                                        button: &str,
+                                    ) -> Vec<(String, f32)> {
                                         let shapes = (0..4)
                                             .map(|_| self.windows_alone(Vec::new()))
                                             .last()
                                             .unwrap();
-                                        let heading = visible_menu_label(&shapes, LIST)
+                                        let heading = visible_menu_label(&shapes, heading)
                                             .expect("the list's heading");
-                                        let choose = visible_menu_label(&shapes, "Choose")
+                                        let choose = visible_menu_label(&shapes, button)
                                             .expect("the list's button");
                                         let mut rows: Vec<_> = shapes
                                             .iter()
@@ -85190,7 +85394,7 @@ mod tests {
                                         "the name alone"
                                     );
                                     assert!(search.window_draft().group_mut().is_none());
-                                    assert_eq!(search.window_draft().name_mut(), "Owls");
+                                    assert_eq!(search.window_draft().name_mut().unwrap(), "Owls");
                                     search.type_name("Night");
                                     search.click_label("Save");
                                     assert!(!search.window_open());
@@ -86081,6 +86285,1651 @@ mod tests {
                                         start.elapsed().as_millis(),
                                         collection_text(CollectionText::GroupsTitle),
                                     );
+                                }
+
+                                /// T723: Move to Group… on a collection and on a group, and Remove… on a group (ADR 0030 K-Q190,
+                                /// K-Q192, K-Q224, K-Q227).
+                                mod moving {
+                                    use super::*;
+                                    use rawstride::NumberedRow;
+                                    use rawstride::collection_window::{MoveBlocked, MoveDraft};
+                                    use rawstride::library_text::{
+                                        collection_move_error_text, group_move_error_text,
+                                        group_remove_changed_text, group_remove_error_text,
+                                        move_blocked_text, move_catalog_closed_text,
+                                        remove_group_question_text,
+                                    };
+
+                                    const MOVE_TO_GROUP: &str = "Move to Group…";
+                                    /// The heading of the window.
+                                    const MOVE_TITLE: &str = "Move to Group";
+
+                                    /// The start of each text `name` that is seen, from the top: a long or deep name can go on
+                                    /// outside the column, and a scroll bar lies over the last row's lower edge.
+                                    fn starts_of(
+                                        shapes: &[egui::epaint::ClippedShape],
+                                        name: &str,
+                                    ) -> Vec<egui::Pos2> {
+                                        let mut starts: Vec<_> = shapes
+                                            .iter()
+                                            .filter_map(|shape| match &shape.shape {
+                                                egui::Shape::Text(text)
+                                                    if text.galley.text() == name =>
+                                                {
+                                                    let start =
+                                                        text.visual_bounding_rect().left_top()
+                                                            + egui::vec2(3.0, 2.0);
+                                                    shape.clip_rect.contains(start).then_some(start)
+                                                }
+                                                _ => None,
+                                            })
+                                            .collect();
+                                        starts.sort_by(|a, b| a.y.total_cmp(&b.y));
+                                        starts
+                                    }
+
+                                    impl SearchWindow {
+                                        /// Chooses `item` in the right-click menu of the `index`th row named `name`.
+                                        #[track_caller]
+                                        fn choose_in_row_menu(
+                                            &mut self,
+                                            name: &str,
+                                            index: usize,
+                                            item: &str,
+                                        ) {
+                                            let shapes = self.draw_frame(Vec::new());
+                                            let heading = visible_menu_label(&shapes, &band())
+                                                .expect("the heading");
+                                            let row = starts_of(&shapes, name)
+                                                .into_iter()
+                                                .filter(|pos| pos.y > heading.y)
+                                                .nth(index);
+                                            self.right_click_at(row.unwrap_or_else(|| {
+                                                panic!("no row {index} of {name}")
+                                            }));
+                                            self.click_label(item);
+                                        }
+
+                                        #[track_caller]
+                                        fn open_move(&mut self, name: &str, index: usize) {
+                                            self.choose_in_row_menu(name, index, MOVE_TO_GROUP);
+                                            self.move_draft();
+                                        }
+
+                                        fn open_move_of(&mut self, row: impl Into<NumberedRow>) {
+                                            let action = LibraryAction::MoveToGroup(row.into());
+                                            self.window.loupe.library_action(action);
+                                            self.move_draft();
+                                        }
+
+                                        #[track_caller]
+                                        fn move_draft(&mut self) -> &mut MoveDraft {
+                                            match self.window_draft() {
+                                                WindowDraft::Move(draft) => draft,
+                                                other => panic!(
+                                                    "not the window of Move to Group…: {other:?}"
+                                                ),
+                                            }
+                                        }
+
+                                        /// Clicks the row of the group at `path`, Top Level for none, and unfolds those above it.
+                                        fn select(&mut self, path: &[&str]) {
+                                            let Some((last, above)) = path.split_last() else {
+                                                return self.click_listed("Top Level");
+                                            };
+                                            for name in above {
+                                                let id = group_in(self.list(), name);
+                                                if !self
+                                                    .move_draft()
+                                                    .list_mut()
+                                                    .unwrap()
+                                                    .unfolded
+                                                    .contains(&id)
+                                                {
+                                                    self.click_listed_triangle(name);
+                                                }
+                                            }
+                                            self.click_listed(last);
+                                        }
+
+                                        #[track_caller]
+                                        fn move_to(&mut self, path: &[&str]) {
+                                            self.select(path);
+                                            self.click_label("Move");
+                                            assert!(!self.window_open(), "{path:?}");
+                                        }
+
+                                        /// The window once it has faded in, so that its colours are the ones chosen.
+                                        fn settled_window(
+                                            &mut self,
+                                        ) -> Vec<egui::epaint::ClippedShape>
+                                        {
+                                            (0..20)
+                                                .map(|_| self.windows_alone(Vec::new()))
+                                                .last()
+                                                .unwrap()
+                                        }
+
+                                        /// The texts in the colour of an error in the window.
+                                        fn reasons(&mut self) -> Vec<String> {
+                                            let shapes = self.settled_window();
+                                            let colour = self
+                                                .window
+                                                .ctx
+                                                .global_style()
+                                                .visuals
+                                                .error_fg_color;
+                                            shapes
+                                                .iter()
+                                                .filter_map(|shape| match &shape.shape {
+                                                    egui::Shape::Text(text) => {
+                                                        let job = &text.galley.job;
+                                                        let red = job.sections.iter().any(|part| {
+                                                            part.format.color == colour
+                                                        });
+                                                        red.then(|| text.galley.text().to_owned())
+                                                    }
+                                                    _ => None,
+                                                })
+                                                .collect()
+                                        }
+
+                                        /// Move is greyed with `reason` alone, and a click on it changes nothing.
+                                        #[track_caller]
+                                        fn assert_move_greyed(&mut self, reason: Option<&str>) {
+                                            let file = self.file();
+                                            assert_eq!(self.reasons(), Vec::from_iter(reason));
+                                            self.click_alone("Move");
+                                            assert!(self.window_open(), "{reason:?}");
+                                            assert_eq!(self.file(), file, "{reason:?}");
+                                            assert_eq!(
+                                                self.reasons(),
+                                                Vec::from_iter(reason),
+                                                "after the click"
+                                            );
+                                        }
+
+                                        #[track_caller]
+                                        fn assert_move_blocked(&mut self, blocked: MoveBlocked) {
+                                            self.assert_move_greyed(move_blocked_text(blocked));
+                                        }
+
+                                        fn listed_groups(&mut self) -> Vec<String> {
+                                            let rows =
+                                                self.listed_under(MOVE_TITLE, "Move").into_iter();
+                                            rows.map(|(name, _)| name).collect()
+                                        }
+
+                                        /// The highlighted rows of the window's list.
+                                        fn listed_selected(&mut self) -> Vec<String> {
+                                            let shapes = self.settled_window();
+                                            let fill =
+                                                palette(self.window.loupe.settings.shell.theme)
+                                                    .selection;
+                                            let highlighted = |pos| {
+                                                shapes.iter().any(|shape| {
+                                                    matches!(&shape.shape, egui::Shape::Rect(rect)
+                        if rect.fill == fill && rect.rect.contains(pos))
+                                                })
+                                            };
+                                            shapes
+                                                .iter()
+                                                .filter_map(|shape| match &shape.shape {
+                                                    egui::Shape::Text(text)
+                                                        if highlighted(
+                                                            text.visual_bounding_rect().center(),
+                                                        ) =>
+                                                    {
+                                                        Some(text.galley.text().to_owned())
+                                                    }
+                                                    _ => None,
+                                                })
+                                                .collect()
+                                        }
+
+                                        /// The collections as the file has them, each whole.
+                                        fn entries(&self) -> serde_json::Value {
+                                            let file = self.file().unwrap();
+                                            let file: serde_json::Value =
+                                                serde_json::from_slice(&file).unwrap();
+                                            file["collections"].clone()
+                                        }
+
+                                        /// Gives two groups or collections each other's identity in the file, and reads it again.
+                                        fn read_swapped(
+                                            &mut self,
+                                            one: impl Into<NumberedRow>,
+                                            other: impl Into<NumberedRow>,
+                                        ) {
+                                            let text = |list: &SmartCollections, row| {
+                                                let file = match row {
+                                                    NumberedRow::Group(id) => {
+                                                        return format!("\"{id}\"");
+                                                    }
+                                                    NumberedRow::Collection(id) => {
+                                                        let mut all = list.collections().iter();
+                                                        all.position(|entry| entry.id() == id)
+                                                            .unwrap()
+                                                    }
+                                                };
+                                                self.entries()[file]["id"].to_string()
+                                            };
+                                            let one = text(self.list(), one.into());
+                                            let other = text(self.list(), other.into());
+                                            self.lose_catalog();
+                                            self.replace_in_file(&one, "\"x\"");
+                                            self.replace_in_file(&other, &one);
+                                            self.replace_in_file("\"x\"", &other);
+                                            self.open_again(Again::Settings);
+                                        }
+
+                                        fn ask_remove_group(&mut self, name: &str) {
+                                            let id = self.group(name);
+                                            self.window
+                                                .loupe
+                                                .library_action(LibraryAction::RemoveGroup(id));
+                                            assert!(self.question_open());
+                                        }
+
+                                        fn question_open(&self) -> bool {
+                                            self.window.loupe.remove_collection_question.is_some()
+                                        }
+
+                                        /// The images on the disk are the ones there were.
+                                        fn assert_images_kept(&self) {
+                                            for (index, path) in self.paths.iter().enumerate() {
+                                                assert!(path.is_file());
+                                                self.record(index);
+                                            }
+                                        }
+                                    }
+
+                                    fn sorted(paths: &[&str]) -> Vec<String> {
+                                        let mut paths: Vec<_> =
+                                            paths.iter().map(|&path| path.to_owned()).collect();
+                                        paths.sort();
+                                        paths
+                                    }
+
+                                    // ---------- Move to Group… ----------
+
+                                    #[test]
+                                    fn a_collection_moves_in_out_and_to_top_level_and_the_rows_tabs_and_numbers_follow()
+                                     {
+                                        let Some(mut search) =
+                                            SearchWindow::with_birds("moving-collection")
+                                        else {
+                                            return;
+                                        };
+                                        search.unfold(&["Birds"]);
+                                        let hawks = search.open_collection("Hawks");
+                                        let birds = search.open_group_tab("Birds");
+                                        let request = search.search().request;
+                                        search.count_collections();
+                                        let (entries, tabs) = (search.entries(), search.tabs());
+
+                                        // Into a group in its own: the group's images stay, and are not searched again.
+                                        search.open_move("Hawks (1)", 0);
+                                        assert!(search.draws_text_with(MOVE_TITLE));
+                                        assert!(search.draws_text_with(
+                                            "Choose where to move the collection Hawks."
+                                        ));
+                                        assert_eq!(
+                                            search.listed_groups(),
+                                            ["Top Level", "Birds", "Trips"]
+                                        );
+                                        assert_eq!(search.listed_selected(), ["Birds"]);
+                                        search.assert_move_greyed(None);
+                                        search.move_to(&["Birds", "Owls"]);
+                                        assert_eq!(
+                                            search.saved_paths(),
+                                            sorted(&[
+                                                "Best",
+                                                "Birds/",
+                                                "Birds/Best",
+                                                "Birds/Owls/",
+                                                "Birds/Owls/Hawks",
+                                                "Birds/Owls/Tawny",
+                                                "Trips/",
+                                            ])
+                                        );
+                                        assert_eq!(search.unfolded_names(), ["Birds", "Owls"]);
+                                        search.assert_row_seen("Hawks");
+                                        assert_eq!(
+                                            (search.search().id, search.search().request),
+                                            (birds, request)
+                                        );
+                                        assert_eq!(search.names().len(), 3);
+                                        search.count_collections();
+                                        assert!(search.draws_text_with("Owls (2)"));
+                                        assert!(search.draws_text_with("Birds (3)"));
+
+                                        // Out of both to the top level.
+                                        search.open_move("Tawny (1)", 0);
+                                        assert_eq!(
+                                            search.listed_groups(),
+                                            ["Top Level", "Birds", "Owls", "Trips"]
+                                        );
+                                        assert_eq!(search.listed_selected(), ["Owls"]);
+                                        search.move_to(&[]);
+                                        assert!(search.saved_paths().contains(&"Tawny".into()));
+                                        search.assert_row_seen("Tawny");
+                                        assert_ne!(
+                                            search.search().request,
+                                            request,
+                                            "the group's tab is searched again"
+                                        );
+                                        assert!(search.names().is_empty());
+                                        search.wait_for_answer(
+                                            "the group's images without the moved collection's",
+                                        );
+                                        assert_eq!(
+                                            search.sorted_names(),
+                                            ["sample-alder.jpg", "sample-birch.jpg"]
+                                        );
+                                        search.count_collections();
+                                        assert!(search.draws_text_with("Owls (1)"));
+                                        assert!(search.draws_text_with("Birds (2)"));
+
+                                        // From the top level into a group that was folded and empty.
+                                        search.open_move("Tawny (1)", 0);
+                                        assert_eq!(
+                                            search.listed_groups(),
+                                            ["Top Level", "Birds", "Trips"]
+                                        );
+                                        assert_eq!(search.listed_selected(), ["Top Level"]);
+                                        search.assert_move_greyed(None);
+                                        search.move_to(&["Trips"]);
+                                        search.assert_row_seen("Tawny");
+                                        assert_eq!(
+                                            search.unfolded_names(),
+                                            ["Birds", "Owls", "Trips"]
+                                        );
+                                        search.count_collections();
+                                        assert!(search.draws_text_with("Trips (1)"));
+
+                                        assert_eq!(
+                                            search.entries(),
+                                            entries,
+                                            "names and rules are as they were"
+                                        );
+                                        assert!(search.has_tab(hawks) && search.has_tab(birds));
+                                        assert_eq!(
+                                            search.tabs(),
+                                            tabs,
+                                            "no tab is opened or closed"
+                                        );
+                                        search.assert_images_kept();
+                                    }
+
+                                    #[test]
+                                    fn a_group_moves_with_all_it_holds_and_keeps_its_folding_and_its_tab()
+                                     {
+                                        let Some(mut search) =
+                                            SearchWindow::with_birds("moving-group")
+                                        else {
+                                            return;
+                                        };
+                                        search.unfold(&["Birds"]);
+                                        let owls = search.open_group_tab("Owls");
+                                        let birds = search.open_group_tab("Birds");
+                                        assert_eq!(search.names().len(), 3);
+                                        let tabs = search.tabs();
+
+                                        search.open_move("Owls", 0);
+                                        let line = "Choose where to move the group Owls with everything in it.";
+                                        assert!(search.draws_text_with(line));
+                                        assert_eq!(search.listed_selected(), ["Birds"]);
+                                        search.move_to(&["Trips"]);
+                                        let saved = search.saved_paths();
+                                        assert!(
+                                            saved.contains(&"Trips/Owls/Tawny".into()),
+                                            "{saved:?}"
+                                        );
+                                        search.wait_for_answer(
+                                            "the group's images without the moved group's",
+                                        );
+                                        assert_eq!(
+                                            search.sorted_names(),
+                                            ["sample-alder.jpg", "sample-birch.jpg"]
+                                        );
+                                        assert_eq!(
+                                            search.kind_and_images(owls).1,
+                                            1,
+                                            "its own tab is as it was"
+                                        );
+                                        search.assert_row_seen("Owls");
+                                        assert_eq!(
+                                            search.unfolded_names(),
+                                            ["Birds", "Owls", "Trips"]
+                                        );
+                                        search.count_collections();
+                                        for row in ["Birds (2)", "Trips (1)", "Owls (1)"] {
+                                            assert!(search.draws_text_with(row), "{row}");
+                                        }
+
+                                        search.open_move("Owls (1)", 0);
+                                        search.move_to(&[]);
+                                        assert!(
+                                            search.saved_paths().contains(&"Owls/Tawny".into())
+                                        );
+                                        search.count_collections();
+                                        assert_eq!(
+                                            search.drawn_rows(),
+                                            [
+                                                (0, "Birds (2)", Some(true)),
+                                                (1, "Best (1)", None),
+                                                (1, "Hawks (1)", None),
+                                                (0, "Owls (1)", Some(true)),
+                                                (1, "Tawny (1)", None),
+                                                (0, "Trips (0)", Some(true)),
+                                                (0, "Best (1)", None),
+                                            ]
+                                            .map(
+                                                |(depth, name, open)| (
+                                                    depth,
+                                                    name.to_owned(),
+                                                    open
+                                                )
+                                            )
+                                        );
+
+                                        search.open_move("Owls (1)", 0);
+                                        search.move_to(&["Birds"]);
+                                        assert_eq!(search.saved_paths(), BIRDS);
+                                        search.wait_for_answer(
+                                            "the group's images with the moved group's again",
+                                        );
+                                        assert_eq!(
+                                            (search.search().id, search.names().len()),
+                                            (birds, 3)
+                                        );
+                                        assert_eq!(search.tabs(), tabs);
+                                    }
+
+                                    #[test]
+                                    fn a_moved_row_is_unfolded_and_scrolled_into_view_however_far_and_deep_it_is()
+                                     {
+                                        let Some(mut search) =
+                                            SearchWindow::with_groups("moving-scroll", |list| {
+                                                let mut place = None;
+                                                for depth in 0..30 {
+                                                    place = Some(
+                                                        list.add_group(
+                                                            place,
+                                                            &format!("Deep {depth}"),
+                                                        )
+                                                        .unwrap(),
+                                                    );
+                                                }
+                                                for index in 0..40 {
+                                                    list.add_group(
+                                                        None,
+                                                        &format!("Beside {index:02}"),
+                                                    )
+                                                    .unwrap();
+                                                }
+                                                list.add_group(None, "Moved").unwrap();
+                                                list.add("Subject", any(&[1])).unwrap();
+                                            })
+                                        else {
+                                            return;
+                                        };
+                                        search.show_catalog_mode();
+                                        let (moved, subject) = (
+                                            search.group("Moved"),
+                                            collection_in(search.list(), "Subject"),
+                                        );
+                                        for (row, name) in [
+                                            (NumberedRow::from(moved), "Moved"),
+                                            (NumberedRow::from(subject), "Subject"),
+                                        ] {
+                                            for deep in [true, false] {
+                                                search
+                                                    .window
+                                                    .loupe
+                                                    .settings
+                                                    .shell
+                                                    .library_collections = ColumnState::Collapsed;
+                                                search.open_move_of(row);
+                                                if deep {
+                                                    search.select_far(Some("Deep 29"));
+                                                } else {
+                                                    search.select_far(None);
+                                                }
+                                                search.click_label("Move");
+                                                assert!(!search.window_open());
+                                                search.assert_row_seen(name);
+                                                assert_eq!(
+                                                    search.unfolded().len(),
+                                                    30,
+                                                    "the groups above it"
+                                                );
+                                            }
+                                        }
+                                    }
+
+                                    impl SearchWindow {
+                                        /// Unfolds the window's list down to a group, scrolls to its row and clicks it; Top Level for
+                                        /// none.
+                                        fn select_far(&mut self, name: Option<&str>) {
+                                            let id = name.map(|name| self.group(name));
+                                            let above: Vec<_> = {
+                                                let path = self.list().path(id);
+                                                path.iter().map(|group| group.id()).collect()
+                                            };
+                                            let list = self.move_draft().list_mut().unwrap();
+                                            list.unfolded.extend(
+                                                above
+                                                    .into_iter()
+                                                    .filter(|&group| Some(group) != id),
+                                            );
+                                            // As when the window opens there; only the click below is a choice.
+                                            list.selected = id;
+                                            list.reveal = true;
+                                            let name = name.unwrap_or("Top Level");
+                                            let mut last = None;
+                                            // Until it no longer moves.
+                                            let still = (0..200).any(|_| {
+                                                let now = starts_of(
+                                                    &self.windows_alone(Vec::new()),
+                                                    name,
+                                                )
+                                                .pop();
+                                                let still = now.is_some() && now == last;
+                                                last = now;
+                                                still
+                                            });
+                                            assert!(still, "{name} is seen in the list");
+                                            self.click_place(last.unwrap());
+                                        }
+                                    }
+
+                                    #[test]
+                                    fn a_collection_that_cannot_be_opened_moves_with_its_rules_as_they_are_in_the_file()
+                                     {
+                                        let Some(mut search) =
+                                            SearchWindow::with_birds("moving-unopenable")
+                                        else {
+                                            return;
+                                        };
+                                        search.make_unopenable(&["Tawny"]);
+                                        search.window.loupe.read_collections();
+                                        search.unfold(&["Birds", "Owls"]);
+                                        search.open_group_tab("Birds");
+                                        let entries = search.entries();
+                                        assert_eq!(entries[2]["mode"], "future");
+                                        let row = "Tawny (cannot be opened)";
+                                        search.open_move(row, 0);
+                                        assert!(search.draws_text_with(
+                                            "Choose where to move the collection Tawny."
+                                        ));
+                                        search.assert_move_greyed(None);
+                                        search.move_to(&["Trips"]);
+                                        assert_eq!(search.entries(), entries);
+                                        assert!(
+                                            search.saved_paths().contains(&"Trips/Tawny".into())
+                                        );
+                                        search.assert_row_seen(row);
+                                        search.open_move(row, 0);
+                                        search.move_to(&[]);
+                                        assert_eq!(search.entries(), entries);
+                                        assert!(search.saved_paths().contains(&"Tawny".into()));
+
+                                        search.assert_row_seen(row);
+                                        // Changed by another program meanwhile: it is another one.
+                                        search.open_move(row, 0);
+                                        search.select(&["Trips"]);
+                                        search.lose_catalog();
+                                        search.replace_in_file("\"future\"", "\"later\"");
+                                        search.open_again(Again::Settings);
+                                        search.assert_move_blocked(MoveBlocked::Changed);
+                                    }
+
+                                    #[test]
+                                    fn move_is_greyed_with_its_reason_for_the_selected_group_alone()
+                                    {
+                                        let Some(mut search) =
+                                            SearchWindow::with_birds("moving-refused")
+                                        else {
+                                            return;
+                                        };
+                                        search.change_list(|list| {
+                                            let owls = group_in(list, "Owls");
+                                            let trips = group_in(list, "Trips");
+                                            list.add_group(Some(owls), "Snowy").unwrap();
+                                            list.add_group(Some(trips), "OWLS").unwrap();
+                                            list.add_in(Some(trips), "birds", any(&[1])).unwrap();
+                                            // Itself in a place where its name is taken.
+                                            list.add_group(Some(owls), "BIRDS").unwrap();
+                                        });
+                                        let file = search.file();
+
+                                        // A collection: only another collection there has its name.
+                                        let best = search.list().collections()[3].id();
+                                        search.open_move_of(best);
+                                        search.assert_move_greyed(None);
+                                        search.select(&["Birds"]);
+                                        search.assert_move_blocked(MoveBlocked::NameInUse);
+                                        search.select(&["Birds", "Owls"]);
+                                        assert_eq!(search.reasons(), [""; 0]);
+                                        search.select(&[]);
+                                        search.assert_move_greyed(None);
+                                        // Every way to leave changes nothing.
+                                        search.select(&["Trips"]);
+                                        search.click_label("Cancel");
+                                        assert!(!search.window_open());
+                                        assert_eq!(search.file(), file);
+
+                                        // A group: where it is, itself and those in it, and another group there with its name.
+                                        let owls = search.list().groups()[1].id();
+                                        search.open_move_of(owls);
+                                        search.assert_move_greyed(None);
+                                        search.select(&["Birds", "Owls"]);
+                                        search.assert_move_blocked(MoveBlocked::IntoItself);
+                                        search.select(&["Birds", "Owls", "Snowy"]);
+                                        search.assert_move_blocked(MoveBlocked::IntoItself);
+                                        search.select(&["Trips"]);
+                                        search.assert_move_blocked(MoveBlocked::GroupNameInUse);
+                                        search.select(&[]);
+                                        assert_eq!(search.reasons(), [""; 0]);
+                                        search.select(&["Birds"]);
+                                        search.assert_move_greyed(None);
+                                        search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                                        assert!(!search.window_open());
+
+                                        // In itself comes before the name taken there; a collection's name is no hindrance (K-Q229).
+                                        let birds = search.list().groups()[0].id();
+                                        search.open_move_of(birds);
+                                        search.select(&["Birds", "Owls"]);
+                                        search.assert_move_blocked(MoveBlocked::IntoItself);
+                                        assert_eq!(search.file(), file);
+                                        search.move_to(&["Trips"]);
+                                        assert!(
+                                            search
+                                                .saved_paths()
+                                                .contains(&"Trips/Birds/Owls/Snowy/".into())
+                                        );
+                                        assert!(
+                                            search.saved_paths().contains(&"Trips/birds".into())
+                                        );
+                                    }
+
+                                    #[test]
+                                    fn a_moved_collection_or_group_that_is_gone_or_another_is_not_moved()
+                                     {
+                                        for (what, blocked) in [
+                                            ("collection gone", Some(MoveBlocked::Gone)),
+                                            ("collection renamed", Some(MoveBlocked::Changed)),
+                                            ("collection rules", Some(MoveBlocked::Changed)),
+                                            ("collection moved", Some(MoveBlocked::Changed)),
+                                            ("collection identity", Some(MoveBlocked::Changed)),
+                                            ("group gone", Some(MoveBlocked::GroupGone)),
+                                            ("group renamed", Some(MoveBlocked::GroupChanged)),
+                                            ("group moved", Some(MoveBlocked::GroupChanged)),
+                                            ("group identity", Some(MoveBlocked::GroupChanged)),
+                                            // What it holds goes with it, whatever that is.
+                                            ("group contents", None),
+                                        ] {
+                                            let name =
+                                                format!("moving-other-{}", what.replace(' ', "-"));
+                                            let Some(mut search) = SearchWindow::with_birds(&name)
+                                            else {
+                                                return;
+                                            };
+                                            let (hawks, tawny) = (
+                                                collection_in(search.list(), "Hawks"),
+                                                collection_in(search.list(), "Tawny"),
+                                            );
+                                            let (owls, trips) =
+                                                (search.group("Owls"), search.group("Trips"));
+                                            if what.starts_with("group") {
+                                                search.open_move_of(owls);
+                                            } else {
+                                                search.open_move_of(hawks);
+                                            }
+                                            search.select(&["Trips"]);
+                                            match what {
+                                                "collection gone" => search.read_changed(|list| {
+                                                    list.remove(hawks).unwrap()
+                                                }),
+                                                "collection renamed" => {
+                                                    search.read_changed(|list| {
+                                                        list.change(hawks, "Day", any(&[1]))
+                                                            .unwrap()
+                                                    });
+                                                }
+                                                "collection rules" => {
+                                                    search.read_changed(|list| {
+                                                        list.change(hawks, "Hawks", any(&[2]))
+                                                            .unwrap()
+                                                    });
+                                                }
+                                                "collection moved" => {
+                                                    search.read_changed(|list| {
+                                                        list.move_collection(hawks, None).unwrap()
+                                                    });
+                                                }
+                                                "collection identity" => {
+                                                    search.read_swapped(hawks, tawny)
+                                                }
+                                                "group gone" => search.read_changed(|list| {
+                                                    list.remove_group(owls).unwrap()
+                                                }),
+                                                "group renamed" => {
+                                                    search.read_changed(|list| {
+                                                        list.rename_group(owls, "Day").unwrap()
+                                                    });
+                                                }
+                                                "group moved" => {
+                                                    search.read_changed(|list| {
+                                                        list.move_group(owls, None).unwrap()
+                                                    });
+                                                }
+                                                "group identity" => {
+                                                    // Not with Trips, which is chosen.
+                                                    let birds = search.group("Birds");
+                                                    search.read_swapped(owls, birds);
+                                                    assert_eq!(search.group("Birds"), owls);
+                                                }
+                                                _ => search.read_changed(|list| {
+                                                    list.change(tawny, "Day", any(&[2])).unwrap();
+                                                    list.add_group(Some(owls), "More").unwrap();
+                                                }),
+                                            }
+                                            let Some(blocked) = blocked else {
+                                                search.click_label("Move");
+                                                assert!(!search.window_open(), "{what}");
+                                                let saved = search.saved_paths();
+                                                for path in ["Trips/Owls/Day", "Trips/Owls/More/"] {
+                                                    assert!(
+                                                        saved.contains(&path.into()),
+                                                        "{what}: {saved:?}"
+                                                    );
+                                                }
+                                                continue;
+                                            };
+                                            search.assert_move_blocked(blocked);
+                                            // No other choice helps.
+                                            search.select(&[]);
+                                            search.assert_move_blocked(blocked);
+                                            assert_eq!(search.group("Trips"), trips, "{what}");
+                                        }
+                                    }
+
+                                    #[test]
+                                    fn a_selected_group_that_is_gone_or_another_is_refused_until_a_row_is_clicked()
+                                     {
+                                        for moves_group in [false, true] {
+                                            for (what, blocked, click, saved) in [
+                                                ("gone", SaveBlocked::PlaceGone, "Trips", "Trips/"),
+                                                (
+                                                    "renamed",
+                                                    SaveBlocked::PlaceChanged,
+                                                    "Day",
+                                                    "Birds/Day/",
+                                                ),
+                                                (
+                                                    "replaced",
+                                                    SaveBlocked::PlaceChanged,
+                                                    "Night",
+                                                    "Birds/Night/",
+                                                ),
+                                                (
+                                                    "moved",
+                                                    SaveBlocked::PlaceChanged,
+                                                    "Owls",
+                                                    "Trips/Owls/",
+                                                ),
+                                                (
+                                                    "above renamed",
+                                                    SaveBlocked::PlaceChanged,
+                                                    "Owls",
+                                                    "Day/Owls/",
+                                                ),
+                                                (
+                                                    "above moved",
+                                                    SaveBlocked::PlaceChanged,
+                                                    "Owls",
+                                                    "Trips/Birds/Owls/",
+                                                ),
+                                                (
+                                                    "above gone",
+                                                    SaveBlocked::PlaceChanged,
+                                                    "Owls",
+                                                    "Owls/",
+                                                ),
+                                                (
+                                                    "identity",
+                                                    SaveBlocked::PlaceChanged,
+                                                    "Trips",
+                                                    "Trips/",
+                                                ),
+                                            ] {
+                                                let name = format!(
+                                                    "moving-chosen-{moves_group}-{}",
+                                                    what.replace(' ', "-")
+                                                );
+                                                let Some(mut search) =
+                                                    SearchWindow::with_birds(&name)
+                                                else {
+                                                    return;
+                                                };
+                                                search.change_list(|list| {
+                                                    list.add_group(None, "Subject").unwrap();
+                                                    list.add("Subject", any(&[1])).unwrap();
+                                                });
+                                                let birds = search.group("Birds");
+                                                let (owls, trips) =
+                                                    (search.group("Owls"), search.group("Trips"));
+                                                if moves_group {
+                                                    search.open_move_of(search.group("Subject"));
+                                                } else {
+                                                    search.open_move_of(collection_in(
+                                                        search.list(),
+                                                        "Subject",
+                                                    ));
+                                                }
+                                                search.select(&["Birds", "Owls"]);
+                                                assert_eq!(search.reasons(), [""; 0]);
+                                                match what {
+                                                    "gone" => search.read_changed(|list| {
+                                                        list.remove_group(owls).unwrap()
+                                                    }),
+                                                    "renamed" => {
+                                                        search.read_changed(|list| {
+                                                            list.rename_group(owls, "Day").unwrap()
+                                                        });
+                                                    }
+                                                    "replaced" => {
+                                                        search.read_replaced("Owls", "Night")
+                                                    }
+                                                    "moved" => {
+                                                        search.read_changed(|list| {
+                                                            list.move_group(owls, Some(trips))
+                                                                .unwrap()
+                                                        });
+                                                    }
+                                                    "above renamed" => {
+                                                        search.read_changed(|list| {
+                                                            list.rename_group(birds, "Day").unwrap()
+                                                        });
+                                                    }
+                                                    "above moved" => {
+                                                        search.read_changed(|list| {
+                                                            list.move_group(birds, Some(trips))
+                                                                .unwrap()
+                                                        });
+                                                    }
+                                                    "above gone" => search.read_changed(|list| {
+                                                        // Its Best would come beside the one at the top.
+                                                        list.remove_group(birds).unwrap();
+                                                    }),
+                                                    _ => {
+                                                        search.read_swapped(owls, trips);
+                                                        assert_eq!(search.group("Trips"), owls);
+                                                    }
+                                                }
+                                                let kind = what;
+                                                let what = format!("{what}, group: {moves_group}");
+                                                // The list is made of the new groups and shows the row that has the identity.
+                                                let selected = search.listed_selected();
+                                                if blocked == SaveBlocked::PlaceGone {
+                                                    assert!(
+                                                        selected.is_empty(),
+                                                        "{what}: {selected:?}"
+                                                    );
+                                                } else {
+                                                    assert_eq!(selected, [click], "{what}");
+                                                }
+                                                search.assert_move_blocked(MoveBlocked::Place(
+                                                    blocked,
+                                                ));
+                                                // A fold is no choice.
+                                                let folds = |list: &SmartCollections| {
+                                                    let mut all = list.groups().iter();
+                                                    birds == group_in(list, "Birds")
+                                                        && all.any(|group| {
+                                                            group.place() == Some(birds)
+                                                        })
+                                                };
+                                                if !matches!(kind, "above renamed" | "above gone")
+                                                    && folds(search.list())
+                                                {
+                                                    search.click_listed_triangle("Birds");
+                                                    search.assert_move_blocked(MoveBlocked::Place(
+                                                        blocked,
+                                                    ));
+                                                    search.click_listed_triangle("Birds");
+                                                }
+                                                // The same row, clicked again, is a choice.
+                                                search.click_listed(click);
+                                                assert_eq!(search.reasons(), [""; 0], "{what}");
+                                                search.click_label("Move");
+                                                assert!(!search.window_open(), "{what}");
+                                                let end = if moves_group {
+                                                    "Subject/"
+                                                } else {
+                                                    "Subject"
+                                                };
+                                                let path = format!("{saved}{end}");
+                                                let saved = search.saved_paths();
+                                                assert!(
+                                                    saved.contains(&path),
+                                                    "{what}: {path} is not in {saved:?}"
+                                                );
+                                            }
+                                        }
+                                    }
+
+                                    #[test]
+                                    fn a_move_that_cannot_be_written_says_why_and_leaves_everything_as_it_was()
+                                     {
+                                        for moves_group in [false, true] {
+                                            for changed in [false, true] {
+                                                let what = format!(
+                                                    "moving-failed-{moves_group}-{changed}"
+                                                );
+                                                let Some(mut search) =
+                                                    SearchWindow::with_birds(&what)
+                                                else {
+                                                    return;
+                                                };
+                                                if moves_group {
+                                                    search.open_move_of(search.group("Owls"));
+                                                } else {
+                                                    search.open_move_of(collection_in(
+                                                        search.list(),
+                                                        "Hawks",
+                                                    ));
+                                                }
+                                                search.select(&["Trips"]);
+                                                let blocked =
+                                                    (!changed).then(|| search.block_file());
+                                                if changed {
+                                                    search.change_collection(
+                                                        "Tawny",
+                                                        "By another program",
+                                                        any(&[1]),
+                                                    );
+                                                }
+                                                let file = search.file();
+                                                search.click_label("Move");
+                                                let error = CollectionError::FileChanged;
+                                                let reason = match (changed, moves_group) {
+                                                    (true, false) => {
+                                                        collection_move_error_text(&error)
+                                                    }
+                                                    (true, true) => group_move_error_text(&error),
+                                                    (false, false) => {
+                                                        "The collection could not be moved: "
+                                                            .to_owned()
+                                                    }
+                                                    (false, true) => {
+                                                        "The group could not be moved: ".to_owned()
+                                                    }
+                                                };
+                                                let shown = search.reasons();
+                                                assert!(
+                                                    shown.len() == 1
+                                                        && shown[0].starts_with(&reason),
+                                                    "{shown:?}"
+                                                );
+                                                assert!(!shown[0].contains("typed"), "{shown:?}");
+                                                assert_eq!(search.file(), file, "{what}");
+                                                assert_eq!(paths(search.list()), BIRDS, "{what}");
+                                                assert!(search.unfolded().is_empty(), "{what}");
+                                                if let Some(blocked) = blocked {
+                                                    std::fs::remove_dir(blocked).unwrap();
+                                                    search.click_label("Move");
+                                                    assert!(!search.window_open(), "{what}");
+                                                    assert_ne!(
+                                                        search.saved_paths(),
+                                                        BIRDS,
+                                                        "{what}"
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    #[test]
+                                    fn move_is_greyed_while_the_catalog_is_lost_or_the_file_unreadable_and_works_when_it_is_back()
+                                     {
+                                        let Some(mut search) =
+                                            SearchWindow::with_birds("moving-lost")
+                                        else {
+                                            return;
+                                        };
+                                        search.open_move_of(collection_in(search.list(), "Hawks"));
+                                        search.select(&["Birds", "Owls"]);
+                                        let file = search.file().unwrap();
+                                        search.lose_catalog();
+                                        assert_eq!(search.listed_groups(), [""; 0]);
+                                        search.assert_move_greyed(Some(move_catalog_closed_text()));
+
+                                        std::fs::write(search.collections_file(), b"{\n?").unwrap();
+                                        search.open_again(Again::Settings);
+                                        let reasons = search.reasons();
+                                        assert!(
+                                            reasons[0].contains("could not be read from"),
+                                            "{reasons:?}"
+                                        );
+                                        search.assert_move_greyed(Some(&reasons[0]));
+                                        assert_eq!(search.listed_groups(), [""; 0]);
+
+                                        search.lose_catalog();
+                                        std::fs::write(search.collections_file(), file).unwrap();
+                                        search.open_again(Again::Settings);
+                                        // The choice is as it was, and its row is in the list that is made again.
+                                        assert_eq!(search.listed_selected(), ["Owls"]);
+                                        search.click_label("Move");
+                                        assert!(!search.window_open());
+                                        assert!(
+                                            search
+                                                .saved_paths()
+                                                .contains(&"Birds/Owls/Hawks".into())
+                                        );
+                                    }
+
+                                    // ---------- Remove… on a group ----------
+
+                                    /// Outer holds the groups Mid and Same and the collection Best (5 stars). Mid holds another
+                                    /// Same and Sub, another Best (1 star) and Later, which cannot be opened. Sub holds Low (3
+                                    /// stars).
+                                    fn nested(name: &str) -> Option<SearchWindow> {
+                                        let mut search = SearchWindow::with_groups(name, |list| {
+                                            let outer = list.add_group(None, "Outer").unwrap();
+                                            let mid = list.add_group(Some(outer), "Mid").unwrap();
+                                            list.add_group(Some(outer), "Same").unwrap();
+                                            list.add_group(Some(mid), "Same").unwrap();
+                                            let sub = list.add_group(Some(mid), "Sub").unwrap();
+                                            list.add_in(Some(outer), "Best", any(&[5])).unwrap();
+                                            list.add_in(Some(mid), "Best", any(&[1])).unwrap();
+                                            list.add_in(Some(mid), "Later", any(&[3])).unwrap();
+                                            list.add_in(Some(sub), "Low", any(&[3])).unwrap();
+                                        })?;
+                                        search.make_unopenable(&["Later"]);
+                                        search.window.loupe.read_collections();
+                                        search.show_catalog_mode();
+                                        search.unfold(&["Outer", "Mid"]);
+                                        Some(search)
+                                    }
+
+                                    const NESTED: [&str; 9] = [
+                                        "Outer/",
+                                        "Outer/Best",
+                                        "Outer/Mid/",
+                                        "Outer/Mid/Best",
+                                        "Outer/Mid/Later",
+                                        "Outer/Mid/Same/",
+                                        "Outer/Mid/Sub/",
+                                        "Outer/Mid/Sub/Low",
+                                        "Outer/Same/",
+                                    ];
+
+                                    #[test]
+                                    fn a_removed_groups_content_moves_up_one_level_and_only_its_tab_is_closed()
+                                     {
+                                        let Some(mut search) = nested("moving-remove") else {
+                                            return;
+                                        };
+                                        let low = search.open_collection("Low");
+                                        let outer = search.open_group_tab("Outer");
+                                        let outer_images = search.kind_and_images(outer);
+                                        assert_eq!(outer_images.1, 3);
+                                        let sub = search.open_group_tab("Sub");
+                                        let mid = search.open_group_tab("Mid");
+                                        let (file, entries) = (search.file(), search.entries());
+                                        let question = "Remove the group Mid? The collections and groups in it are kept and move up one level. No image is removed.";
+                                        for how in ["Cancel", "Escape", "Enter"] {
+                                            search.choose_in_row_menu("Mid", 0, "Remove…");
+                                            assert!(search.draws_text_with(question), "{how}");
+                                            match how {
+                                                "Cancel" => search.click_label("Cancel"),
+                                                "Escape" => search.press(
+                                                    egui::Key::Escape,
+                                                    egui::Modifiers::NONE,
+                                                ),
+                                                // Cancel has the keyboard.
+                                                _ => search
+                                                    .press(egui::Key::Enter, egui::Modifiers::NONE),
+                                            }
+                                            assert!(!search.question_open(), "{how}");
+                                            assert_eq!(search.file(), file, "{how}");
+                                            assert_eq!(
+                                                paths(search.list()),
+                                                sorted(&NESTED),
+                                                "{how}"
+                                            );
+                                            assert!(search.has_tab(mid), "{how}");
+                                        }
+
+                                        search.choose_in_row_menu("Mid", 0, "Remove…");
+                                        search.draw_frame(Vec::new());
+                                        search.click_label("Remove");
+                                        assert!(!search.question_open());
+                                        assert_eq!(search.window.loupe.message, None);
+                                        // Every one is left, one level up with its name, also the two that Outer had already.
+                                        assert_eq!(
+                                            search.saved_paths(),
+                                            [
+                                                "Outer/",
+                                                "Outer/Best",
+                                                "Outer/Best",
+                                                "Outer/Later",
+                                                "Outer/Same/",
+                                                "Outer/Same/",
+                                                "Outer/Sub/",
+                                                "Outer/Sub/Low",
+                                            ]
+                                        );
+                                        assert_eq!(paths(search.list()), search.saved_paths());
+                                        assert_eq!(
+                                            search.entries(),
+                                            entries,
+                                            "the rules, also those not known"
+                                        );
+                                        assert!(!search.has_tab(mid));
+                                        for (id, name) in
+                                            [(low, "Low"), (outer, "Outer"), (sub, "Sub")]
+                                        {
+                                            assert!(search.has_tab(id), "{name}");
+                                        }
+                                        search.wait_for_answer("the tab that is now active");
+                                        assert_eq!(search.kind_and_images(outer), outer_images);
+                                        assert_eq!(
+                                            search.unfolded_names(),
+                                            ["Outer", "Sub"],
+                                            "the folding is kept"
+                                        );
+                                        search.count_collections();
+                                        assert_eq!(
+                                            search.drawn_rows(),
+                                            [
+                                                (0, "Outer", Some(true)),
+                                                (1, "Same (0)", Some(false)),
+                                                (1, "Same (0)", Some(false)),
+                                                (1, "Sub (1)", Some(true)),
+                                                (2, "Low (1)", None),
+                                                (1, "Best (1)", None),
+                                                (1, "Best (1)", None),
+                                                (1, "Later (cannot be opened)", None),
+                                            ]
+                                            .map(
+                                                |(depth, name, open)| (
+                                                    depth,
+                                                    name.to_owned(),
+                                                    open
+                                                )
+                                            )
+                                        );
+
+                                        // At the top: what it held is at Top Level.
+                                        search.choose_in_row_menu("Outer", 0, "Remove…");
+                                        search.click_label("Remove");
+                                        assert_eq!(
+                                            search.saved_paths(),
+                                            [
+                                                "Best", "Best", "Later", "Same/", "Same/", "Sub/",
+                                                "Sub/Low"
+                                            ]
+                                        );
+                                        assert_eq!(search.entries(), entries);
+                                        assert!(
+                                            !search.has_tab(outer)
+                                                && search.has_tab(sub)
+                                                && search.has_tab(low)
+                                        );
+                                        assert_eq!(search.unfolded_names(), ["Sub"]);
+                                        search.assert_images_kept();
+                                    }
+
+                                    #[test]
+                                    fn an_empty_group_is_asked_about_too_and_one_with_a_group_in_it_is_not_empty()
+                                     {
+                                        let Some(mut search) =
+                                            SearchWindow::with_birds("moving-remove-empty")
+                                        else {
+                                            return;
+                                        };
+                                        let file = search.file();
+                                        search.choose_in_row_menu("Trips (0)", 0, "Remove…");
+                                        assert_eq!(search.file(), file, "it asks first");
+                                        assert!(search.draws_text_with(
+                                            "Remove the group Trips? No image is removed."
+                                        ));
+                                        assert!(!search.draws_text_with("are kept"));
+                                        search.click_label("Remove");
+                                        assert!(!search.question_open());
+                                        let mut left = BIRDS.to_vec();
+                                        left.retain(|path| *path != "Trips/");
+                                        assert_eq!(search.saved_paths(), left);
+
+                                        search.change_list(|list| {
+                                            let nest = list.add_group(None, "Nest").unwrap();
+                                            list.add_group(Some(nest), "Egg").unwrap();
+                                        });
+                                        search.ask_remove_group("Nest");
+                                        assert!(search.draws_text_with(
+                                            &remove_group_question_text("Nest", false)
+                                        ));
+                                    }
+
+                                    #[test]
+                                    fn a_group_to_remove_that_is_gone_or_another_or_lies_elsewhere_is_not_removed()
+                                     {
+                                        for what in [
+                                            "lost",
+                                            "gone",
+                                            "renamed",
+                                            "moved",
+                                            "above renamed",
+                                            "above replaced",
+                                            "above moved",
+                                            "above gone",
+                                            "identity",
+                                            "contents",
+                                        ] {
+                                            let name =
+                                                format!("moving-remove-{}", what.replace(' ', "-"));
+                                            let Some(mut search) = SearchWindow::with_birds(&name)
+                                            else {
+                                                return;
+                                            };
+                                            search.unfold(&["Birds"]);
+                                            let tab = search.open_group_tab("Owls");
+                                            let birds = search.group("Birds");
+                                            let (owls, trips) =
+                                                (search.group("Owls"), search.group("Trips"));
+                                            search.ask_remove_group("Owls");
+                                            match what {
+                                                "lost" => search.lose_catalog(),
+                                                "gone" => search.read_changed(|list| {
+                                                    list.remove_group(owls).unwrap()
+                                                }),
+                                                "renamed" => {
+                                                    search.read_changed(|list| {
+                                                        list.rename_group(owls, "Day").unwrap()
+                                                    });
+                                                }
+                                                "moved" => search.read_changed(|list| {
+                                                    list.move_group(owls, None).unwrap()
+                                                }),
+                                                "above renamed" => {
+                                                    search.read_changed(|list| {
+                                                        list.rename_group(birds, "Day").unwrap()
+                                                    });
+                                                }
+                                                "above replaced" => {
+                                                    search.read_replaced("Birds", "Boats")
+                                                }
+                                                "above moved" => {
+                                                    search.read_changed(|list| {
+                                                        list.move_group(birds, Some(trips)).unwrap()
+                                                    });
+                                                }
+                                                "above gone" => search.read_changed(|list| {
+                                                    list.remove_group(birds).unwrap()
+                                                }),
+                                                "identity" => search.read_swapped(owls, trips),
+                                                _ => search.read_changed(|list| {
+                                                    list.add_in(Some(owls), "Snowy", any(&[1]))
+                                                        .unwrap();
+                                                    list.remove(collection_in(list, "Tawny"))
+                                                        .unwrap();
+                                                }),
+                                            }
+                                            let file = search.file();
+                                            search.click_alone("Remove");
+                                            assert!(!search.question_open(), "{what}");
+                                            if what == "contents" {
+                                                // What it holds may be another: all of it moves up.
+                                                assert_eq!(
+                                                    search.saved_paths(),
+                                                    sorted(&[
+                                                        "Best",
+                                                        "Birds/",
+                                                        "Birds/Best",
+                                                        "Birds/Hawks",
+                                                        "Birds/Snowy",
+                                                        "Trips/",
+                                                    ])
+                                                );
+                                                assert!(!search.has_tab(tab));
+                                                continue;
+                                            }
+                                            let expected = if what == "lost" {
+                                                rawstride::catalog_search_off_text().to_owned()
+                                            } else {
+                                                group_remove_changed_text("Owls")
+                                            };
+                                            assert_eq!(search.message(), expected, "{what}");
+                                            assert_eq!(search.file(), file, "{what}");
+                                            assert_eq!(
+                                                search.has_tab(tab),
+                                                what != "gone",
+                                                "{what}"
+                                            );
+                                        }
+                                    }
+
+                                    #[test]
+                                    fn a_group_that_cannot_be_removed_from_the_file_says_why_and_stays()
+                                     {
+                                        for changed in [false, true] {
+                                            let what = format!("moving-remove-failed-{changed}");
+                                            let Some(mut search) = SearchWindow::with_birds(&what)
+                                            else {
+                                                return;
+                                            };
+                                            search.unfold(&["Birds"]);
+                                            let tab = search.open_group_tab("Owls");
+                                            search.ask_remove_group("Owls");
+                                            if changed {
+                                                search.change_collection(
+                                                    "Hawks",
+                                                    "By another program",
+                                                    any(&[1]),
+                                                );
+                                            } else {
+                                                search.block_file();
+                                            }
+                                            let file = search.file();
+                                            search.click_label("Remove");
+                                            let message = search.message();
+                                            if changed {
+                                                let error = CollectionError::FileChanged;
+                                                assert_eq!(
+                                                    message,
+                                                    group_remove_error_text("Owls", &error)
+                                                );
+                                            } else {
+                                                assert!(
+                                                    message.starts_with(
+                                                        "The group Owls was not removed: "
+                                                    ),
+                                                    "{message}"
+                                                );
+                                            }
+                                            assert_eq!(search.file(), file, "{what}");
+                                            assert_eq!(paths(search.list()), BIRDS, "{what}");
+                                            assert_eq!(
+                                                search.unfolded_names(),
+                                                ["Birds", "Owls"],
+                                                "{what}"
+                                            );
+                                            assert!(
+                                                search.has_tab(tab)
+                                                    && search.names() == ["cedar.jpg"],
+                                                "{what}"
+                                            );
+                                        }
+                                    }
+
+                                    // ---------- the names in the texts ----------
+
+                                    #[test]
+                                    fn two_groups_or_collections_of_one_name_are_named_with_the_groups_above_them()
+                                     {
+                                        let Some(mut search) =
+                                            SearchWindow::with_birds("moving-names")
+                                        else {
+                                            return;
+                                        };
+                                        search.change_list(|list| {
+                                            let trips = group_in(list, "Trips");
+                                            list.add_group(Some(trips), "OWLS").unwrap();
+                                            let deeper =
+                                                list.add_group(Some(trips), "Deeper").unwrap();
+                                            list.add_group(Some(deeper), "Trips").unwrap();
+                                        });
+                                        // Trips is before the one in Deeper in the list, and Best in Birds before that at the top.
+                                        let bests: Vec<_> = {
+                                            let all = search.list().collections().iter();
+                                            all.filter(|entry| entry.name() == "Best")
+                                                .map(|entry| entry.id())
+                                                .collect()
+                                        };
+                                        for (row, line) in [
+                                            (
+                                                NumberedRow::from(search.group("Owls")),
+                                                "group Owls (in Birds) with",
+                                            ),
+                                            (
+                                                search.group("OWLS").into(),
+                                                "group OWLS (in Trips) with",
+                                            ),
+                                            (
+                                                search.group("Trips").into(),
+                                                "group Trips (at Top Level) with",
+                                            ),
+                                            (search.group("Birds").into(), "group Birds with"),
+                                            (bests[0].into(), "collection Best (in Birds)."),
+                                            (bests[1].into(), "collection Best (at Top Level)."),
+                                        ] {
+                                            search.open_move_of(row);
+                                            let line = format!("Choose where to move the {line}");
+                                            assert!(search.draws_text_with(&line), "{line}");
+                                            search.click_label("Cancel");
+                                        }
+                                        for (name, shown) in [
+                                            ("Owls", "Owls (in Birds)"),
+                                            ("OWLS", "OWLS (in Trips)"),
+                                            ("Trips", "Trips (at Top Level)"),
+                                            ("Birds", "Birds"),
+                                        ] {
+                                            search.ask_remove_group(name);
+                                            let question =
+                                                remove_group_question_text(shown, name == "OWLS");
+                                            assert!(search.draws_text_with(&question), "{shown}");
+                                            search.click_label("Cancel");
+                                        }
+                                    }
+
+                                    // ---------- a folder that moves ----------
+
+                                    #[test]
+                                    fn a_folder_that_moves_meanwhile_is_followed_by_the_moved_collection_and_the_question()
+                                     {
+                                        for (question, fails) in [
+                                            (false, false),
+                                            (false, true),
+                                            (true, false),
+                                            (true, true),
+                                        ] {
+                                            let name = format!("moving-folder-{question}-{fails}");
+                                            let mut search =
+                                                SearchWindow::on_made_up_disk(&name, &[]);
+                                            search.change_list(|list| {
+                                                let birds = list.add_group(None, "Birds").unwrap();
+                                                list.add_group(None, "Trips").unwrap();
+                                                list.add_in(
+                                                    Some(birds),
+                                                    "There",
+                                                    on_disk(r"Sommar\Dag"),
+                                                )
+                                                .unwrap();
+                                            });
+                                            if question {
+                                                search.ask_remove_group("Birds");
+                                            } else {
+                                                search.open_move_of(collection_in(
+                                                    search.list(),
+                                                    "There",
+                                                ));
+                                                search.select(&["Trips"]);
+                                            }
+                                            let blocked = fails.then(|| search.block_file());
+                                            search.follow_move("Sommar", "Nytt");
+                                            if let Some(blocked) = blocked {
+                                                std::fs::remove_dir(blocked).unwrap();
+                                            }
+                                            if question {
+                                                search.click_alone("Remove");
+                                                assert!(!search.question_open(), "{name}");
+                                                assert_eq!(
+                                                    search.saved_paths(),
+                                                    ["There", "Trips/"],
+                                                    "{name}"
+                                                );
+                                            } else {
+                                                assert_eq!(search.reasons(), [""; 0], "{name}");
+                                                search.click_alone("Move");
+                                                assert!(!search.window_open(), "{name}");
+                                                let saved = search.saved_paths();
+                                                assert_eq!(
+                                                    saved,
+                                                    ["Birds/", "Trips/", "Trips/There"],
+                                                    "{name}"
+                                                );
+                                            }
+                                            let saved = search.saved();
+                                            assert_eq!(
+                                                saved,
+                                                [("There".into(), Some(on_disk(r"Nytt\Dag")))],
+                                                "{name}"
+                                            );
+                                        }
+                                    }
+
+                                    // ---------- the program is held ----------
+
+                                    #[test]
+                                    fn keys_and_a_dropped_file_do_nothing_under_move_to_group_and_the_question_on_a_group()
+                                     {
+                                        let Some(mut search) =
+                                            SearchWindow::with_birds("moving-held")
+                                        else {
+                                            return;
+                                        };
+                                        search.open_group_tab("Birds");
+                                        let owls = search.group("Owls");
+                                        let hawks = collection_in(search.list(), "Hawks");
+                                        let actions = [
+                                            LibraryAction::MoveToGroup(hawks.into()),
+                                            LibraryAction::MoveToGroup(owls.into()),
+                                            LibraryAction::RemoveGroup(owls),
+                                        ];
+                                        // Neither opens over another dialog.
+                                        search.command(Command::FilterWindow);
+                                        for action in &actions {
+                                            search.window.loupe.library_action(action.clone());
+                                            assert!(
+                                                !search.window_open() && !search.question_open()
+                                            );
+                                        }
+                                        search.click_label("Cancel");
+
+                                        for (index, action) in actions.iter().enumerate() {
+                                            let question = index == 2;
+                                            search.window.loupe.library_action(action.clone());
+                                            search.draw_frame(Vec::new());
+                                            search
+                                                .keys_and_a_drop_do_nothing(&format!("{action:?}"));
+                                            // Nor when no button has the keyboard any more.
+                                            search.window.ctx.memory_mut(|memory| {
+                                                if let Some(id) = memory.focused() {
+                                                    memory.surrender_focus(id);
+                                                }
+                                            });
+                                            search.keys_and_a_drop_do_nothing(&format!(
+                                                "{action:?}, nothing focused"
+                                            ));
+                                            // Nor another window over it.
+                                            let Window { ctx, loupe, .. } = &mut search.window;
+                                            loupe.run_command(ctx, Command::FilterWindow);
+                                            assert!(loupe.filter_window.is_none());
+                                            for other in &actions {
+                                                loupe.library_action(other.clone());
+                                            }
+                                            assert_eq!(
+                                                search.window_open(),
+                                                !question,
+                                                "{action:?}"
+                                            );
+                                            assert_eq!(
+                                                search.question_open(),
+                                                question,
+                                                "{action:?}"
+                                            );
+                                            if !question {
+                                                assert_eq!(
+                                                    &LibraryAction::MoveToGroup(
+                                                        search.move_draft().row()
+                                                    ),
+                                                    action
+                                                );
+                                                search.select(&["Trips"]);
+                                            }
+                                            // Escape closes the whole window at once: its list is the window itself.
+                                            search.draw_frame(Vec::new());
+                                            search.press(egui::Key::Escape, egui::Modifiers::NONE);
+                                            assert!(
+                                                !search.window.loupe.dialog_open(),
+                                                "{action:?}"
+                                            );
+                                        }
+                                        assert_eq!(search.saved_paths(), BIRDS);
+                                    }
+
+                                    // ---------- very deep ----------
+
+                                    #[test]
+                                    fn ten_thousand_groups_in_each_other_are_refused_as_a_place_for_the_top_one_and_lose_it()
+                                     {
+                                        const DEPTH: usize = 10_000;
+                                        let Some(mut search) =
+                                            SearchWindow::with_collections("moving-deep", &[])
+                                        else {
+                                            return;
+                                        };
+                                        search.write_deep_groups(DEPTH);
+                                        search.window.loupe.read_collections();
+                                        search.show_catalog_mode();
+                                        let all: Vec<_> = search
+                                            .list()
+                                            .groups()
+                                            .iter()
+                                            .map(|group| group.id())
+                                            .collect();
+                                        search.unfolded().extend(all.iter().copied());
+                                        search.draw_frame(Vec::new());
+                                        let top = search.group("Group 1");
+                                        search.open_move_of(top);
+                                        search.assert_move_greyed(None);
+                                        let list = search.move_draft().list_mut().unwrap();
+                                        list.unfolded.extend(all.iter().copied());
+                                        let file = search.file();
+                                        for name in ["Group 1", "Group 5000", "Group 10000"] {
+                                            search.select_far(Some(name));
+                                            assert_eq!(
+                                                search.move_draft().place(),
+                                                Some(search.group(name))
+                                            );
+                                            search.assert_move_blocked(MoveBlocked::IntoItself);
+                                        }
+                                        search.click_alone("Cancel");
+                                        assert!(!search.window_open());
+                                        assert_eq!(search.file(), file);
+
+                                        search.ask_remove_group("Group 1");
+                                        search.click_alone("Remove");
+                                        assert!(!search.question_open());
+                                        assert_eq!(search.window.loupe.message, None);
+                                        search.draw_frame(Vec::new());
+                                        let saved =
+                                            SmartCollections::open(Some(search.collections_file()))
+                                                .unwrap();
+                                        for list in [&saved, search.list()] {
+                                            assert_eq!(list.groups().len(), DEPTH - 1);
+                                            assert_eq!(list.groups()[0].name(), "Group 2");
+                                            assert_eq!(list.groups()[0].place(), None);
+                                            let deepest = list.collections()[0].place();
+                                            assert_eq!(list.path(deepest).len(), DEPTH - 1);
+                                        }
+                                        assert_eq!(search.unfolded().len(), DEPTH - 1);
+                                    }
                                 }
                             }
                         }

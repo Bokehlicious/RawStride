@@ -57,6 +57,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 - Collections can lie in groups, and groups in groups. The plus sign on the heading Collections now
   opens a menu with New Smart Collection… and New Group…, and Rename… is in a group's right-click
   menu. A collection's group is chosen in its window; another one there moves the collection.
+  Move to Group… in the right-click menu of a collection and of a group moves it, a group with
+  everything in it. Remove… on a group removes the group alone: the collections and groups in it
+  move up one level, and no image is removed.
 
 #### Interface
 

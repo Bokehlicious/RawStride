@@ -10,7 +10,7 @@ use std::path::Path;
 pub use crate::catalog_text::catalog_opening_hover;
 use crate::catalog_text::{catalog_disk_text, month_name_text};
 use crate::catalog_volumes::RootState;
-use crate::collection_window::{SaveBlocked, TabBlocked};
+use crate::collection_window::{MoveBlocked, SaveBlocked, TabBlocked};
 use crate::shell::KeyChord;
 use crate::shell_text::key_text;
 use crate::smart_collections::CollectionError;
@@ -36,8 +36,11 @@ pub enum LibraryText {
     /// The right-click menu of a collection (ADR 0030 K-Q181, K-Q185).
     EditCollection,
     RemoveCollection,
-    /// The right-click menu of a group of collections (ADR 0030 K-Q223).
+    /// The right-click menu of a group of collections (ADR 0030 K-Q192, K-Q223).
     RenameGroup,
+    RemoveGroup,
+    /// In the right-click menu of a collection and of a group (ADR 0030 K-Q190).
+    MoveToGroup,
     /// The folder tree's section heading.
     Folders,
     /// The favourites' section heading.
@@ -82,6 +85,8 @@ pub fn library_text(text: LibraryText) -> &'static str {
         LibraryText::EditCollection => "Edit…",
         LibraryText::RemoveCollection => "Remove…",
         LibraryText::RenameGroup => "Rename…",
+        LibraryText::RemoveGroup => "Remove…",
+        LibraryText::MoveToGroup => "Move to Group…",
         LibraryText::Folders => "Folders",
         LibraryText::Favourites => "Favorites",
         LibraryText::Recent => "Recent",
@@ -226,14 +231,17 @@ pub fn collections_error_text(path: Option<&Path>, error: &CollectionError) -> S
     )
 }
 
-/// A fixed text of the windows that make or edit a collection or a group (ADR 0030 K-Q180, K-Q190,
-/// K-Q223).
+/// A fixed text of the windows that make, edit or move a collection or a group (ADR 0030 K-Q180,
+/// K-Q190, K-Q223).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollectionText {
     NewTitle,
     EditTitle,
     NewGroupTitle,
     RenameGroupTitle,
+    /// The window of Move to Group… and its button.
+    MoveTitle,
+    Move,
     Name,
     /// The field with the group that a collection or a group is in, its button, the list of the
     /// groups that the button opens, and what stands for no group (ADR 0030 K-Q228).
@@ -266,6 +274,8 @@ pub fn collection_text(text: CollectionText) -> &'static str {
         CollectionText::EditTitle => "Edit Collection",
         CollectionText::NewGroupTitle => "New Group",
         CollectionText::RenameGroupTitle => "Rename Group",
+        CollectionText::MoveTitle => "Move to Group",
+        CollectionText::Move => "Move",
         CollectionText::Name => "Name",
         CollectionText::Group => "Group",
         CollectionText::ChooseGroup => "Choose Group…",
@@ -321,8 +331,8 @@ pub fn group_path_text(names: &[&str]) -> String {
     }
 }
 
-/// A collection whose name another one has too, with its group (ADR 0030 K-Q191); `groups` as
-/// `group_path_text` takes them.
+/// A collection or a group whose name another one has too, with the group it is in (ADR 0030
+/// K-Q191); `groups` as `group_path_text` takes them.
 pub fn collection_in_group_text(name: &str, groups: &[&str]) -> String {
     if groups.is_empty() {
         format!("{name} (at Top Level)")
@@ -358,6 +368,66 @@ pub fn collection_blocked_text(blocked: SaveBlocked) -> &'static str {
         SaveBlocked::GroupNameInUse => "Another group in the same place already has this name.",
         SaveBlocked::NoRules => "Add at least one rule.",
         SaveBlocked::Incomplete => "A rule is not complete.",
+    }
+}
+
+/// The line above the groups in the window of Move to Group… on a collection.
+pub fn move_collection_text(name: &str) -> String {
+    format!("Choose where to move the collection {name}.")
+}
+
+/// `move_collection_text` for a group.
+pub fn move_group_text(name: &str) -> String {
+    format!("Choose where to move the group {name} with everything in it.")
+}
+
+/// Why Move is greyed in the window of Move to Group…; `None` where what is moved is already.
+pub fn move_blocked_text(blocked: MoveBlocked) -> Option<&'static str> {
+    Some(match blocked {
+        MoveBlocked::Here => return None,
+        MoveBlocked::Gone => {
+            "This collection is no longer in the file of collections, so it cannot be moved. Close this window."
+        }
+        MoveBlocked::Changed => {
+            "This collection has been changed in the file of collections since this window was opened, so it cannot be moved here. Close this window and choose Move to Group… again."
+        }
+        MoveBlocked::GroupGone => {
+            "This group is no longer in the file of collections, so it cannot be moved. Close this window."
+        }
+        MoveBlocked::GroupChanged => {
+            "This group has been changed in the file of collections since this window was opened, so it cannot be moved here. Close this window and choose Move to Group… again."
+        }
+        MoveBlocked::Place(blocked) => collection_blocked_text(blocked),
+        MoveBlocked::IntoItself => "A group cannot be moved into itself or into a group in it.",
+        MoveBlocked::NameInUse => "Another collection there already has this name.",
+        MoveBlocked::GroupNameInUse => "Another group there already has this name.",
+    })
+}
+
+/// Why Move is greyed while the catalog is not open in this window (ADR 0030 K-Q217).
+pub fn move_catalog_closed_text() -> &'static str {
+    "Nothing can be moved while the catalog is not open here. Close this window and turn the catalog on in Settings, or start RawStride again."
+}
+
+/// A collection that could not be moved to a group, as `collection_save_error_text`.
+pub fn collection_move_error_text(error: &CollectionError) -> String {
+    match error {
+        CollectionError::FileChanged => "The collection could not be moved: another program has changed the file of collections. Close this window, then turn the catalog off and on in Settings, or start RawStride again.".to_owned(),
+        error => {
+            let reason = collection_write_reason(error);
+            format!("The collection could not be moved: {reason}.")
+        }
+    }
+}
+
+/// `collection_move_error_text` for a group.
+pub fn group_move_error_text(error: &CollectionError) -> String {
+    match error {
+        CollectionError::FileChanged => "The group could not be moved: another program has changed the file of collections. Close this window, then turn the catalog off and on in Settings, or start RawStride again.".to_owned(),
+        error => {
+            let reason = collection_write_reason(error);
+            format!("The group could not be moved: {reason}.")
+        }
     }
 }
 
@@ -441,6 +511,38 @@ pub fn collection_remove_error_text(name: &str, error: &CollectionError) -> Stri
 pub fn collection_remove_changed_text(name: &str) -> String {
     format!(
         "The collection {name} was not removed: it has been changed or removed in the file of collections."
+    )
+}
+
+/// The question of Remove… on a group (ADR 0030 K-Q192); `empty` when it holds nothing.
+pub fn remove_group_question_text(name: &str, empty: bool) -> String {
+    if empty {
+        format!("Remove the group {name}? No image is removed.")
+    } else {
+        format!(
+            "Remove the group {name}? The collections and groups in it are kept and move up one level. No image is removed."
+        )
+    }
+}
+
+/// A group that could not be removed.
+pub fn group_remove_error_text(name: &str, error: &CollectionError) -> String {
+    match error {
+        CollectionError::FileChanged => format!(
+            "The group {name} was not removed: another program has changed the file of collections. Turn the catalog off and on in Settings, or start RawStride again."
+        ),
+        error => {
+            let reason = collection_write_reason(error);
+            format!("The group {name} was not removed: {reason}.")
+        }
+    }
+}
+
+/// A group that is gone from the file, or is another there or lies under another one, since its
+/// question was asked.
+pub fn group_remove_changed_text(name: &str) -> String {
+    format!(
+        "The group {name} was not removed: it, or a group above it, has been changed or removed in the file of collections."
     )
 }
 
@@ -695,6 +797,8 @@ mod tests {
             (LibraryText::NewCollection, "New Smart Collection…"),
             (LibraryText::NewGroup, "New Group…"),
             (LibraryText::RenameGroup, "Rename…"),
+            (LibraryText::RemoveGroup, "Remove…"),
+            (LibraryText::MoveToGroup, "Move to Group…"),
             (LibraryText::EditCollection, "Edit…"),
             (LibraryText::RemoveCollection, "Remove…"),
         ] {
@@ -705,6 +809,8 @@ mod tests {
             (CollectionText::EditTitle, "Edit Collection"),
             (CollectionText::NewGroupTitle, "New Group"),
             (CollectionText::RenameGroupTitle, "Rename Group"),
+            (CollectionText::MoveTitle, "Move to Group"),
+            (CollectionText::Move, "Move"),
             (CollectionText::Name, "Name"),
             (CollectionText::Group, "Group"),
             (CollectionText::ChooseGroup, "Choose Group…"),
@@ -823,6 +929,111 @@ mod tests {
             let text = collection_blocked_text(blocked);
             assert!(text.contains(part), "{text}");
         }
+    }
+
+    #[test]
+    fn a_move_that_is_refused_says_why_and_speaks_of_moving() {
+        assert_eq!(
+            move_collection_text("Best (in Birds)"),
+            "Choose where to move the collection Best (in Birds)."
+        );
+        assert_eq!(
+            move_group_text("Owls"),
+            "Choose where to move the group Owls with everything in it."
+        );
+        assert_eq!(move_blocked_text(MoveBlocked::Here), None);
+        for (blocked, part) in [
+            (
+                MoveBlocked::Gone,
+                "This collection is no longer in the file",
+            ),
+            (
+                MoveBlocked::Changed,
+                "This collection has been changed in the file",
+            ),
+            (
+                MoveBlocked::GroupGone,
+                "This group is no longer in the file",
+            ),
+            (
+                MoveBlocked::GroupChanged,
+                "This group has been changed in the file",
+            ),
+            (
+                MoveBlocked::Place(SaveBlocked::PlaceGone),
+                "The chosen group is no longer in the file",
+            ),
+            (
+                MoveBlocked::Place(SaveBlocked::PlaceChanged),
+                "The chosen group, or one above it, has been changed",
+            ),
+            (
+                MoveBlocked::IntoItself,
+                "into itself or into a group in it.",
+            ),
+            (
+                MoveBlocked::NameInUse,
+                "Another collection there already has this name.",
+            ),
+            (
+                MoveBlocked::GroupNameInUse,
+                "Another group there already has this name.",
+            ),
+        ] {
+            let text = move_blocked_text(blocked).unwrap();
+            assert!(text.contains(part), "{text}");
+            for other in ["saved", "typed", "Edit…", "Rename…"] {
+                assert!(!text.contains(other), "{text}");
+            }
+        }
+        let changed = CollectionError::FileChanged;
+        for text in [
+            collection_move_error_text(&changed),
+            group_move_error_text(&changed),
+            move_catalog_closed_text().to_owned(),
+        ] {
+            assert!(
+                text.contains("in Settings, or start RawStride again."),
+                "{text}"
+            );
+            assert!(!text.contains("typed") && !text.contains("saved"), "{text}");
+        }
+        let full = CollectionError::Save(io::Error::from(io::ErrorKind::StorageFull));
+        assert_eq!(
+            collection_move_error_text(&full),
+            "The collection could not be moved: the disk is full."
+        );
+        assert_eq!(
+            group_move_error_text(&full),
+            "The group could not be moved: the disk is full."
+        );
+    }
+
+    #[test]
+    fn the_question_and_the_refusals_of_removing_a_group_have_their_own_texts() {
+        assert_eq!(
+            remove_group_question_text("Owls (in Birds)", false),
+            "Remove the group Owls (in Birds)? The collections and groups in it are kept and move up one level. No image is removed."
+        );
+        assert_eq!(
+            remove_group_question_text("Owls", true),
+            "Remove the group Owls? No image is removed."
+        );
+        let text = group_remove_error_text("Owls", &CollectionError::FileChanged);
+        assert!(
+            text.starts_with("The group Owls was not removed: another program has changed")
+                && text.contains("in Settings, or start RawStride again."),
+            "{text}"
+        );
+        let full = CollectionError::Save(io::Error::from(io::ErrorKind::StorageFull));
+        assert_eq!(
+            group_remove_error_text("Owls", &full),
+            "The group Owls was not removed: the disk is full."
+        );
+        assert_eq!(
+            group_remove_changed_text("Owls"),
+            "The group Owls was not removed: it, or a group above it, has been changed or removed in the file of collections."
+        );
     }
 
     #[test]

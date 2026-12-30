@@ -70,8 +70,11 @@ pub(crate) enum LibraryAction {
     /// folds it (ADR 0030 K-Q189).
     ToggleGroup(GroupId),
     OpenGroup(GroupId),
-    /// "Rename…" on a group (ADR 0030 K-Q223).
+    /// "Rename…" and "Remove…" on a group (ADR 0030 K-Q192, K-Q223).
     RenameGroup(GroupId),
+    RemoveGroup(GroupId),
+    /// "Move to Group…" on a collection or a group (ADR 0030 K-Q190).
+    MoveToGroup(NumberedRow),
     /// The rows of Collections have been drawn with the row to scroll to, if it is there.
     ScrolledToCollection,
     /// A triangle in the tree.
@@ -921,7 +924,7 @@ fn draw_catalog_rows(
 
 /// The rows of the Collections section (ADR 0030 K-Q179), as `draw_catalog_rows` draws the
 /// catalog's, without icon; only a group has a triangle, also an empty one. A collection that
-/// cannot be opened has a weak row that opens nothing; it can be removed and not edited.
+/// cannot be opened has a weak row that opens nothing; it can be moved and removed and not edited.
 fn draw_collection_rows(
     ui: &mut egui::Ui,
     rows: Vec<(usize, CollectionTreeRow<'_>)>,
@@ -1028,6 +1031,10 @@ fn draw_collection_rows(
                 ui.close();
             }
             edit.on_disabled_hover_text(library_text(LibraryText::CollectionUnavailable));
+            if ui.button(library_text(LibraryText::MoveToGroup)).clicked() {
+                actions.push(LibraryAction::MoveToGroup(row.id.into()));
+                ui.close();
+            }
             if ui
                 .button(library_text(LibraryText::RemoveCollection))
                 .clicked()
@@ -1087,6 +1094,14 @@ fn group_row(
     response.union(triangle.clone()).context_menu(|ui| {
         if ui.button(library_text(LibraryText::RenameGroup)).clicked() {
             actions.push(LibraryAction::RenameGroup(row.id));
+            ui.close();
+        }
+        if ui.button(library_text(LibraryText::MoveToGroup)).clicked() {
+            actions.push(LibraryAction::MoveToGroup(row.id.into()));
+            ui.close();
+        }
+        if ui.button(library_text(LibraryText::RemoveGroup)).clicked() {
+            actions.push(LibraryAction::RemoveGroup(row.id));
             ui.close();
         }
     });
@@ -1430,7 +1445,7 @@ pub(crate) fn draw_rule_folders(
         })
         .collect();
     let any = !rows.is_empty();
-    let toggled = draw_choice_rows(
+    let (toggled, _) = draw_choice_rows(
         ui,
         "rule-folder",
         rows,
@@ -1444,15 +1459,15 @@ pub(crate) fn draw_rule_folders(
     any
 }
 
-/// The groups for the field Group of a window (ADR 0030 K-Q228), as `draw_rule_folders`: Top Level
-/// first, then the groups by name, without their numbers. Only a group that holds groups has a
-/// triangle.
+/// The groups for the field Group of a window (ADR 0030 K-Q228) or for Move to Group…, as
+/// `draw_rule_folders`: Top Level first, then the groups by name, without their numbers. Only a
+/// group that holds groups has a triangle. True when a row was clicked, also the selected one.
 pub(crate) fn draw_group_list(
     ui: &mut egui::Ui,
     (groups, tree): (&SmartCollections, &CollectionTree),
     list: &mut GroupList,
     colours: &Palette,
-) {
+) -> bool {
     let holding: HashSet<_> = groups
         .groups()
         .iter()
@@ -1481,7 +1496,7 @@ pub(crate) fn draw_group_list(
         });
     let rows = std::iter::once(top).chain(rows).collect();
     let mut selected = Some(list.selected);
-    let toggled = draw_choice_rows(
+    let (toggled, clicked) = draw_choice_rows(
         ui,
         "collection-group",
         rows,
@@ -1495,6 +1510,7 @@ pub(crate) fn draw_group_list(
     {
         list.unfolded.insert(id);
     }
+    clicked
 }
 
 /// A row of a folding list in which one is chosen.
@@ -1507,8 +1523,9 @@ struct ChoiceRow<'a, Id> {
     icon: Option<LibraryIcon>,
 }
 
-/// The rows of a folding list; a click selects. Gives the row whose triangle was clicked. With
-/// `reveal` the selected row, or the first one, is scrolled to and given the keyboard.
+/// The rows of a folding list; a click selects. Gives the row whose triangle was clicked, and
+/// whether a row was clicked, also the selected one. With `reveal` the selected row, or the first
+/// one, is scrolled to and given the keyboard.
 fn draw_choice_rows<Id: Clone + PartialEq + std::fmt::Debug + std::hash::Hash>(
     ui: &mut egui::Ui,
     salt: &str,
@@ -1516,7 +1533,7 @@ fn draw_choice_rows<Id: Clone + PartialEq + std::fmt::Debug + std::hash::Hash>(
     chosen: &mut Option<Id>,
     reveal_chosen: &mut bool,
     colours: &Palette,
-) -> Option<Id> {
+) -> (Option<Id>, bool) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let height = ui.spacing().interact_size.y;
     let triangle_width = ui.spacing().icon_width;
@@ -1540,12 +1557,14 @@ fn draw_choice_rows<Id: Clone + PartialEq + std::fmt::Debug + std::hash::Hash>(
     // A floating area's first frame only measures it.
     let reveal = *reveal_chosen && !ui.is_sizing_pass();
     let mut toggled = None;
+    let mut clicked = false;
     for (index, (row, triangle_x, name_x, galley)) in rows.into_iter().enumerate() {
         let (_, rect) = ui.allocate_space(egui::vec2(width, height));
         let id = ui.make_persistent_id((salt, &row.id));
         let response = ui.interact(rect, id, egui::Sense::click());
         if response.clicked() {
             *chosen = Some(row.id.clone());
+            clicked = true;
         }
         let selected = chosen.as_ref() == Some(&row.id);
         response.widget_info(|| {
@@ -1584,7 +1603,7 @@ fn draw_choice_rows<Id: Clone + PartialEq + std::fmt::Debug + std::hash::Hash>(
     if reveal {
         *reveal_chosen = false;
     }
-    toggled
+    (toggled, clicked)
 }
 
 /// The favourites or the recent folders (U4-Q3, U4-Q4): each by a folder's icon (U19-Q8) and its

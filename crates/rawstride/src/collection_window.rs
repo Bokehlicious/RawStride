@@ -1,6 +1,7 @@
 //! The drafts of the windows that make or edit a smart collection (ADR 0030 §5.10, K-Q180, K-Q181,
-//! K-Q184) or a group of them (K-Q190, K-Q223, K-Q228), without UI or I/O, and what a tab fills a
-//! collection's in with (K-Q183). A rule the user has not touched is saved exactly as it was.
+//! K-Q184) or a group of them (K-Q190, K-Q223, K-Q228) or move one to a group (K-Q224), without UI
+//! or I/O, and what a tab fills a collection's in with (K-Q183). A rule the user has not touched is
+//! saved exactly as it was.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -10,9 +11,12 @@ use rawstride_core::rating_filter::{Filter, LabelFilter, StarCondition, StarFilt
 use rawstride_core::smart_collection::{Match, Rule, RuleError, RuleSet};
 
 use crate::catalog_tab::CatalogKind;
+use crate::collection_numbers::NumberedRow;
 use crate::filter_window::{DraftRow, Missing};
 use crate::library_catalog::{CatalogRow, CatalogRowId, LibraryCatalog};
-use crate::library_text::{collection_in_group_text, group_path_text};
+use crate::library_text::{
+    collection_in_group_text, group_path_text, move_collection_text, move_group_text,
+};
 use crate::meta_filter::Field;
 use crate::smart_collections::{
     CollectionError, CollectionGroup, CollectionId, GroupId, SmartCollection, SmartCollections,
@@ -207,16 +211,31 @@ pub fn collection_names(list: &SmartCollections, ids: &[CollectionId]) -> Vec<St
         .collect()
 }
 
+/// The name of a group for a text to the user, with the groups above it when another group has the
+/// name too, as `collection_names`; `None` for one that is not in the list.
+pub fn group_name(list: &SmartCollections, id: GroupId) -> Option<String> {
+    let group = list.groups().iter().find(|group| group.id() == id)?;
+    let key = normalized_text(group.name());
+    let mut others = list.groups().iter().filter(|other| other.id() != id);
+    Some(
+        if others.any(|other| normalized_text(other.name()) == key) {
+            collection_in_group_text(group.name(), &names(list.path(group.place())))
+        } else {
+            group.name().to_owned()
+        },
+    )
+}
+
 fn names<'a>(groups: impl IntoIterator<Item = &'a CollectionGroup>) -> Vec<&'a str> {
     groups.into_iter().map(CollectionGroup::name).collect()
 }
 
-/// The open list of the groups for the field Group. It has a folding of its own, so that nothing
-/// in the library is unfolded by it.
+/// The open list of the groups for the field Group, or of the window of Move to Group…. It has a
+/// folding of its own, so that nothing in the library is unfolded by it.
 #[derive(Clone, Debug)]
 pub struct GroupList {
     pub unfolded: BTreeSet<GroupId>,
-    /// The selected group; `None` for Top Level.
+    /// The selected group; `None` for Top Level. One that is gone has no row.
     pub selected: Option<GroupId>,
     /// The selected row is to be shown and given the keyboard.
     pub reveal: bool,
@@ -263,7 +282,7 @@ impl GroupField {
     }
 
     /// Whether the group and all those above it are in `list` as they were.
-    fn check(&self, list: &SmartCollections) -> Result<(), SaveBlocked> {
+    pub fn check(&self, list: &SmartCollections) -> Result<(), SaveBlocked> {
         let now = list.path(self.place());
         if now.len() == self.chosen.len() && now.into_iter().eq(&self.chosen) {
             Ok(())
@@ -372,18 +391,180 @@ impl GroupDraft {
     }
 }
 
+/// What Move to Group… moves, as it was when the window opened.
+#[derive(Clone, Debug)]
+enum Moved {
+    Collection(SmartCollection),
+    Group(CollectionGroup),
+}
+
+/// The draft of the window of Move to Group… (ADR 0030 K-Q190, K-Q224). Its list of the groups is
+/// open for as long as the window is.
+#[derive(Clone, Debug)]
+pub struct MoveDraft {
+    moved: Moved,
+    /// The name with its group when it is not the only one.
+    name: String,
+    /// The group of the row that was clicked last, as it was then; where the moved one is until a
+    /// row is clicked.
+    to: GroupField,
+}
+
+impl MoveDraft {
+    /// `None` when `row` is not in the list.
+    pub fn new(list: &SmartCollections, row: NumberedRow) -> Option<Self> {
+        let (moved, place, name) = match row {
+            NumberedRow::Collection(id) => {
+                let collection = list.collections().iter().find(|now| now.id() == id)?;
+                (
+                    Moved::Collection(collection.clone()),
+                    collection.place(),
+                    collection_names(list, &[id]).pop()?,
+                )
+            }
+            NumberedRow::Group(id) => {
+                let group = list.groups().iter().find(|now| now.id() == id)?;
+                (
+                    Moved::Group(group.clone()),
+                    group.place(),
+                    group_name(list, id)?,
+                )
+            }
+        };
+        let mut to = GroupField::at(list, place);
+        to.open_list(list);
+        Some(Self { moved, name, to })
+    }
+
+    pub fn row(&self) -> NumberedRow {
+        match &self.moved {
+            Moved::Collection(collection) => collection.id().into(),
+            Moved::Group(group) => group.id().into(),
+        }
+    }
+
+    /// The chosen group; `None` for Top Level.
+    pub fn place(&self) -> Option<GroupId> {
+        self.to.place()
+    }
+
+    /// The line that names what is moved.
+    pub fn text(&self) -> String {
+        match &self.moved {
+            Moved::Collection(_) => move_collection_text(&self.name),
+            Moved::Group(_) => move_group_text(&self.name),
+        }
+    }
+
+    pub fn list_mut(&mut self) -> Option<&mut GroupList> {
+        self.to.list_mut()
+    }
+
+    /// A row of the list was clicked, also the one that was selected already: its group is the
+    /// choice, with those above it as they are now.
+    pub fn choose_selected(&mut self, list: &SmartCollections) {
+        if let Some(open) = &self.to.list {
+            let chosen = list.path(open.selected);
+            self.to.chosen = chosen.into_iter().cloned().collect();
+        }
+    }
+
+    /// The file has been read again: the list is made of the new groups and opens at the choice.
+    /// The choice itself stays as it was, so one that is gone or another is refused until a row is
+    /// clicked; one that is gone leaves no row selected.
+    fn read_again(&mut self, list: &SmartCollections) {
+        self.to.open_list(list);
+        let place = self.to.place();
+        if let Some(open) = self.to.list_mut() {
+            open.selected = place;
+        }
+    }
+
+    /// Follows a folder that the catalog has moved, as the collections do.
+    pub fn follow(&mut self, change: &Change) {
+        if let Moved::Collection(collection) = &mut self.moved {
+            collection.follow(change);
+        }
+    }
+
+    /// Why nothing can be moved to the chosen group in `list`, that of the file as last read.
+    pub fn check(&self, list: &SmartCollections) -> Result<(), MoveBlocked> {
+        let from = match &self.moved {
+            Moved::Collection(moved) => {
+                let mut all = list.collections().iter();
+                match all.find(|now| now.id() == moved.id()) {
+                    None => return Err(MoveBlocked::Gone),
+                    Some(now) if now != moved => return Err(MoveBlocked::Changed),
+                    Some(now) => now.place(),
+                }
+            }
+            Moved::Group(moved) => {
+                let mut all = list.groups().iter();
+                match all.find(|now| now.id() == moved.id()) {
+                    None => return Err(MoveBlocked::GroupGone),
+                    Some(now) if now != moved => return Err(MoveBlocked::GroupChanged),
+                    Some(now) => now.place(),
+                }
+            }
+        };
+        self.to.check(list).map_err(MoveBlocked::Place)?;
+        let place = self.to.place();
+        if place == from {
+            return Err(MoveBlocked::Here);
+        }
+        match &self.moved {
+            Moved::Collection(moved) => {
+                checked_name(list.collections(), place, None, moved.name())
+                    .map_err(|_| MoveBlocked::NameInUse)?;
+            }
+            Moved::Group(moved) => {
+                if self.to.chosen.iter().any(|group| group.id() == moved.id()) {
+                    return Err(MoveBlocked::IntoItself);
+                }
+                checked_group_name(list.groups(), place, None, moved.name())
+                    .map_err(|_| MoveBlocked::GroupNameInUse)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Why Move is greyed in the window of Move to Group….
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveBlocked {
+    /// The moved collection or group is no longer in the file, or is another there than when the
+    /// window opened.
+    Gone,
+    Changed,
+    GroupGone,
+    GroupChanged,
+    /// The chosen group is gone or another.
+    Place(SaveBlocked),
+    /// It is there already.
+    Here,
+    /// The chosen group is the moved one or lies in it.
+    IntoItself,
+    /// Another collection in the chosen group has the name.
+    NameInUse,
+    /// Another group in the chosen group has the name.
+    GroupNameInUse,
+}
+
 /// What the one window of the collections and their groups is about.
 #[derive(Clone, Debug)]
 pub enum WindowDraft {
     Collection(CollectionDraft),
     Group(GroupDraft),
+    Move(MoveDraft),
 }
 
 impl WindowDraft {
-    pub fn name_mut(&mut self) -> &mut String {
+    /// The field Name; `None` in a window without it.
+    pub fn name_mut(&mut self) -> Option<&mut String> {
         match self {
-            Self::Collection(draft) => &mut draft.name,
-            Self::Group(draft) => &mut draft.name,
+            Self::Collection(draft) => Some(&mut draft.name),
+            Self::Group(draft) => Some(&mut draft.name),
+            Self::Move(_) => None,
         }
     }
 
@@ -392,15 +573,26 @@ impl WindowDraft {
         match self {
             Self::Collection(draft) => Some(&mut draft.group),
             Self::Group(draft) if draft.edited.is_none() => Some(&mut draft.group),
-            Self::Group(_) => None,
+            Self::Group(_) | Self::Move(_) => None,
         }
     }
 
-    /// Whether a list that takes Escape for itself is open over the window.
+    /// The file has been read again as `list`.
+    pub fn read_again(&mut self, list: &SmartCollections) {
+        if let Self::Move(draft) = self {
+            draft.read_again(list);
+        } else if let Some(group) = self.group_mut() {
+            group.read_again(list);
+        }
+    }
+
+    /// Whether a list that takes Escape for itself is open over the window. The list of Move to
+    /// Group… is the window itself.
     pub fn list_open(&self) -> bool {
         match self {
             Self::Collection(draft) => draft.folders_open() || draft.group.list_open(),
             Self::Group(draft) => draft.group.list_open(),
+            Self::Move(_) => false,
         }
     }
 
@@ -408,7 +600,7 @@ impl WindowDraft {
     pub fn value_list_fields(&self) -> Vec<Field> {
         match self {
             Self::Collection(draft) => draft.value_list_fields(),
-            Self::Group(_) => Vec::new(),
+            Self::Group(_) | Self::Move(_) => Vec::new(),
         }
     }
 }
@@ -1802,6 +1994,126 @@ mod tests {
             );
             // Also when it is the only one to name.
             assert_eq!(collection_names(list, &ids[..1]), ["Best (in Birds)"]);
+        });
+    }
+
+    #[test]
+    fn a_group_is_named_with_those_above_it_when_another_has_the_name() {
+        with_groups("group-labels", |list, [birds, owls, trips]| {
+            let other = list.add_group(Some(trips), "OWLS").unwrap();
+            let names = [birds, owls, trips, other].map(|id| group_name(list, id).unwrap());
+            assert_eq!(
+                names,
+                ["Birds", "Owls (in Birds)", "Trips", "OWLS (in Trips)"]
+            );
+            list.move_group(other, None).unwrap();
+            assert_eq!(group_name(list, other).unwrap(), "OWLS (at Top Level)");
+            // A collection's name does not count.
+            list.rename_group(trips, "Best").unwrap();
+            assert_eq!(group_name(list, trips).unwrap(), "Best");
+            list.remove_group(other).unwrap();
+            assert_eq!(group_name(list, other), None);
+            assert_eq!(group_name(list, owls).unwrap(), "Owls");
+        });
+    }
+
+    /// The draft with the row of `place` clicked.
+    fn moving(
+        list: &SmartCollections,
+        row: impl Into<NumberedRow>,
+        place: Option<GroupId>,
+    ) -> MoveDraft {
+        let mut draft = MoveDraft::new(list, row.into()).unwrap();
+        draft.list_mut().unwrap().selected = place;
+        draft.choose_selected(list);
+        draft
+    }
+
+    #[test]
+    fn a_move_is_checked_for_the_chosen_group_alone_and_in_order() {
+        with_groups("moves", |list, [birds, owls, trips]| {
+            let inner = list.add_group(Some(owls), "Birds").unwrap();
+            let same = list.add_group(Some(trips), "owls").unwrap();
+            let [best, osprey, top] = [0, 1, 2].map(|index| list.collections()[index].id());
+            for (id, place, result) in [
+                (best, Some(birds), Err(MoveBlocked::Here)),
+                (best, None, Err(MoveBlocked::NameInUse)),
+                (top, Some(birds), Err(MoveBlocked::NameInUse)),
+                (top, Some(owls), Ok(())),
+                (osprey, None, Ok(())),
+            ] {
+                let draft = moving(list, id, place);
+                assert_eq!(draft.check(list), result, "{id:?} to {place:?}");
+                assert_eq!((draft.row(), draft.place()), (id.into(), place));
+            }
+            for (id, place, result) in [
+                (owls, Some(birds), Err(MoveBlocked::Here)),
+                (owls, Some(owls), Err(MoveBlocked::IntoItself)),
+                (owls, Some(inner), Err(MoveBlocked::IntoItself)),
+                (owls, Some(trips), Err(MoveBlocked::GroupNameInUse)),
+                (owls, None, Ok(())),
+                (owls, Some(same), Ok(())),
+                // Owls has a Birds, and lies in the moved one.
+                (birds, Some(owls), Err(MoveBlocked::IntoItself)),
+                (birds, None, Err(MoveBlocked::Here)),
+            ] {
+                let draft = moving(list, id, place);
+                assert_eq!(draft.check(list), result, "{id} to {place:?}");
+            }
+            // A collection's name does not stand in a group's way, nor the other way round.
+            list.rename_group(trips, "Best").unwrap();
+            assert_eq!(moving(list, trips, Some(birds)).check(list), Ok(()));
+            list.rename_group(same, "Osprey").unwrap();
+            assert_eq!(moving(list, osprey, Some(trips)).check(list), Ok(()));
+            assert!(MoveDraft::new(list, NumberedRow::Group(birds)).is_some());
+            list.remove_group(inner).unwrap();
+            assert!(MoveDraft::new(list, NumberedRow::Group(inner)).is_none());
+        });
+    }
+
+    #[test]
+    fn the_choice_of_a_move_is_kept_from_the_click_and_its_list_is_made_again() {
+        with_groups("move-again", |list, [birds, owls, trips]| {
+            let mut open = MoveDraft::new(list, NumberedRow::Group(trips)).unwrap();
+            assert_eq!(open.list_mut().unwrap().selected, None);
+            let draft = moving(list, trips, Some(owls));
+            assert_eq!(draft.check(list), Ok(()));
+            let elsewhere = list.add_group(None, "Elsewhere").unwrap();
+            list.move_group(birds, Some(elsewhere)).unwrap();
+            let changed = Err(MoveBlocked::Place(SaveBlocked::PlaceChanged));
+            let mut draft = WindowDraft::Move(draft);
+            draft.read_again(list);
+            assert!(!draft.list_open(), "Escape is the window's");
+            assert!(draft.name_mut().is_none() && draft.group_mut().is_none());
+            let WindowDraft::Move(draft) = &mut draft else {
+                panic!("another window");
+            };
+            let open = draft.list_mut().unwrap();
+            assert_eq!(open.unfolded, [birds, elsewhere].into());
+            assert_eq!((open.selected, open.reveal), (Some(owls), true));
+            assert_eq!(draft.check(list), changed);
+            // The same row again.
+            draft.choose_selected(list);
+            assert_eq!(draft.check(list), Ok(()));
+
+            list.remove_group(owls).unwrap();
+            draft.read_again(list);
+            let gone = Err(MoveBlocked::Place(SaveBlocked::PlaceGone));
+            assert_eq!(draft.check(list), gone);
+            assert_eq!(
+                draft.list_mut().unwrap().selected,
+                Some(owls),
+                "no row has it"
+            );
+            draft.list_mut().unwrap().selected = None;
+            draft.choose_selected(list);
+            assert_eq!(draft.check(list), Err(MoveBlocked::Here));
+
+            // What is moved comes first.
+            list.rename_group(trips, "Travel").unwrap();
+            assert_eq!(draft.check(list), Err(MoveBlocked::GroupChanged));
+            list.remove_group(trips).unwrap();
+            assert_eq!(draft.check(list), Err(MoveBlocked::GroupGone));
         });
     }
 }
