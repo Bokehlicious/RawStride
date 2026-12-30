@@ -112,7 +112,7 @@ by being read.
      at once, and an answer to the old contents is refused.
    - "Start a New Catalog…" is greyed while a count runs, as today; the counting still leaves gaps for it.
 4. **The groups in the user's hands**, cut in two after T722's cold read (owner, 2026-12-30). A release waits for both.
-   **4a. Making and renaming** (T722; `rawstride`: the library, the windows). The user notices: the plus sign offers New
+   **4a. Making and renaming** (T722, done; `rawstride`: the library, the windows). The user notices: the plus sign offers New
    Smart Collection… and New Group…; the field Group in the collection's window; Rename… on a group (K-Q190, K-Q223, K-Q228).
    - Chain review: two collections with one name are named as two (`save_followed_folders` joins them today).
    - The window of a collection keeps its group when only the rules are changed.

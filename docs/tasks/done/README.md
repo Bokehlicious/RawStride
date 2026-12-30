@@ -718,3 +718,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T719](T719-a-count-gives-way-to-an-opened-tab.md) | A collection's count gives way to an opened tab |
 | [T720](T720-the-groups-in-the-list-and-their-tab.md) | K10e: the groups in the list, and a group's tab |
 | [T721](T721-the-groups-numbers.md) | K10e: the groups' numbers |
+| [T722](T722-making-and-renaming-groups.md) | K10e: making and renaming groups |
