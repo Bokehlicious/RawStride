@@ -17,7 +17,7 @@ rows (`library_catalog.rs`, `draw_collection_rows`); a collection's tab (`Catalo
 
 ## The split
 
-Five tasks (four until task 3 was split), one hand check after the last. No collection file from before is converted or changed
+Six tasks (four until task 3 was split; 2b added by the owner, 2026-12-30), one hand check after the last. No collection file from before is converted or changed
 by being read.
 
 1. **The groups in the file** (T717, done; `rawstride`, `smart_collections.rs`). The user notices nothing yet.
@@ -64,6 +64,16 @@ by being read.
    - Chain review: past a limit of SQLite there is an error and no number, never a part of the images.
 
    Protects the files: read only; no schema change.
+   **2b. A count gives way to what the user asks for** (`rawstride-catalog`, the catalog's worker; owner,
+   2026-12-30, after T718's measurement: behind the slowest group's number All Photos waited 1.9 s longer and a month
+   1.3 s, on 500,000 images). The user notices: a tab, its details and a value list no longer wait for a number.
+   - A running count is stopped when the worker is asked for anything else, and is made again afterwards. The cost: a
+     number can come later.
+   - A stopped count is no error and no answer: no number is shown for it, and it is not put off as a failed one is.
+   - Only a count is ever stopped, never a tab's search, a delete's lookup or a write; a stop that comes just as the
+     count ends never hits what comes next.
+   - A count that is stopped again and again is still made when the user rests.
+
 3. **The groups in the list**, in two tasks: 3b is reviewed by itself, as K10a's 4b.
 
    **3a. The rows, the folding and the tab** (`rawstride`: the library, the catalog tab). The
