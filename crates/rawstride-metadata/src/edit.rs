@@ -375,11 +375,14 @@ fn apply_edit(metadata: &mut Metadata, edit: &Edit) -> Result<(), EditError> {
         } => return apply_changed_list(metadata, property, read, wanted),
         Edit::Locations { entries } => {
             let origin = metadata.list_origin(LOCATION_CREATED);
-            // Without places all are removed. Else nothing is said of where they come from.
-            let numbers = entries
-                .is_empty()
-                .then(|| Numbers::all_removed(origin.olds().len()));
-            let origin = ListOrigin { numbers, ..origin };
+            // Without places the property is cleared. Else nothing is said of where they come from.
+            let is_cleared = entries.is_empty();
+            let numbers = is_cleared.then(|| Numbers::all_removed(origin.olds().len()));
+            let origin = ListOrigin {
+                numbers,
+                is_cleared: is_cleared || origin.is_cleared,
+                ..origin
+            };
             let entries = NumberedList::new(entries.clone(), origin, true);
             return apply_locations(metadata, entries);
         }
@@ -792,6 +795,7 @@ fn apply_position(
             set_list_or_clear(metadata, LOCATION_CREATED, locations)?;
             metadata.set_position(None);
         }
+        metadata.set_position_removed(true);
         if metadata.has_xmp_gps()
             || matches!(metadata.position_change(), Some(PositionChange::Set(_)))
         {
@@ -840,6 +844,7 @@ fn apply_position(
         metadata.set_list_origin(LOCATION_CREATED, origin);
     }
     metadata.set_position_change(PositionChange::Set(Box::new(position)));
+    metadata.set_position_removed(false);
     Ok(())
 }
 
@@ -1413,7 +1418,7 @@ fn fill_numbered(
     let new = if raw == given_value {
         raw
     } else {
-        let ListOrigin { read, numbers } = &mut origin;
+        let ListOrigin { read, numbers, .. } = &mut origin;
         let olds = read.as_deref().map_or(&[][..], |read| read.numbered());
         if let (Value::StructList(given), Value::StructList(raw), Some(numbers)) =
             (&given_value, &raw, numbers)

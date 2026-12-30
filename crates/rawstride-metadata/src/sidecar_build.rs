@@ -38,8 +38,11 @@ use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 
+use crate::properties::{FieldDef, StructDef};
+
 pub use change::{Action, Change, ChangeError, ChangeRefusal, new_sidecar};
 pub use check::CheckFault;
+pub(crate) use values::is_default;
 pub use values::{FieldValue, NewEntry, NewField, NewValue};
 
 /// The largest file that is read, in bytes.
@@ -608,6 +611,23 @@ impl SidecarBuild {
         self.properties.iter().find(|property| {
             self.local_name(property.name) == name && self.address(property.name) == address
         })
+    }
+
+    /// The property that the property table names so, for example `xmp:Rating`.
+    pub(crate) fn property_named(&self, property: &str) -> Option<&Property> {
+        let (prefix, name) = property.split_once(':')?;
+        self.property(namespace_address(prefix)?, name)
+    }
+
+    /// The table's field that a field of a structure is; `None` when RawStride does not know it.
+    pub(crate) fn known_field(
+        &self,
+        definition: &StructDef,
+        name: Name,
+    ) -> Option<&'static FieldDef> {
+        let mut known = NAMESPACES.iter().map(|(_, address)| address);
+        let address = known.find(|address| **address == self.address(name));
+        values::field_at(definition, address, self.local_name(name))
     }
 
     /// The address of the name's namespace; empty when it has none.

@@ -953,12 +953,22 @@ fn only_a_raw_file_gets_values() {
     assert_given(&nothing, &[]);
 }
 
+fn cannot_be_given(reason: NotGiven) -> SidecarChanges {
+    SidecarChanges::CannotBeGiven {
+        reasons: vec![reason],
+        given: Vec::new(),
+    }
+}
+
 pub(super) fn assert_not_given(plan: &WritePlan, expected: &[(&'static str, NotGivenReason)]) {
-    let all = expected
+    let all: Vec<_> = expected
         .iter()
         .map(|&(property, reason)| NotGiven { property, reason })
         .collect();
-    assert_eq!(plan.sidecar, SidecarChanges::CannotBeGiven(all));
+    let SidecarChanges::CannotBeGiven { reasons, .. } = &plan.sidecar else {
+        panic!("{:?}", plan.sidecar);
+    };
+    assert_eq!(*reasons, all);
     assert!(!plan.args.is_empty());
 }
 
@@ -1168,7 +1178,7 @@ fn a_value_that_does_not_fit_cannot_be_given() {
             property: def.xmp_id,
             reason,
         };
-        let expected = SidecarChanges::CannotBeGiven(vec![not_given]);
+        let expected = cannot_be_given(not_given);
         assert_eq!(changes, expected, "{id}, {value:?}");
     }
     let mut changes = SidecarChanges::new(true);
@@ -1177,7 +1187,7 @@ fn a_value_that_does_not_fit_cannot_be_given() {
         property: "lr:hierarchicalSubject",
         reason: NotGivenReason::OtherKind,
     };
-    assert_eq!(changes, SidecarChanges::CannotBeGiven(vec![not_given]));
+    assert_eq!(changes, cannot_be_given(not_given));
 }
 
 pub(super) fn given(plan: &WritePlan) -> Vec<Change<'_>> {

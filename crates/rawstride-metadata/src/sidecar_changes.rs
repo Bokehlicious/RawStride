@@ -52,8 +52,12 @@ pub enum SidecarChanges {
     NotForSidecar,
     /// Every change, in the order of ExifTool's arguments; none when nothing is changed.
     Given(Vec<SidecarChange>),
-    /// These cannot be given, so ExifTool is to make the whole write (Q-E24).
-    CannotBeGiven(Vec<NotGiven>),
+    /// Some cannot be given, so ExifTool is to make the whole write (Q-E24).
+    CannotBeGiven {
+        reasons: Vec<NotGiven>,
+        /// The others.
+        given: Vec<SidecarChange>,
+    },
 }
 
 /// The change of one property.
@@ -72,7 +76,7 @@ pub struct SidecarChange {
 
 impl SidecarChange {
     /// The change as [`crate::sidecar_build`] takes it. For a structure in a sidecar that has the
-    /// property, `origin` must be settled against the file first.
+    /// property, `origin` must be settled against the file first ([`crate::sidecar_settle`]).
     pub fn as_change(&self) -> Change<'_> {
         Change {
             property: self.property,
@@ -172,27 +176,38 @@ impl SidecarChanges {
             Ok((value, numbers)) => (Ok(value), numbers),
             Err(reason) => (Err(reason), None),
         };
+        let is_given = given.is_ok();
         self.add_one(def.xmp_id, given);
-        if let Self::Given(changes) = self
-            && let Some(last) = changes.last_mut()
+        if let Self::Given(changes) | Self::CannotBeGiven { given: changes, .. } = self
+            && let Some(last) = changes.last_mut().filter(|_| is_given)
         {
-            let read = origin.read.clone();
-            last.origin = Some(ListOrigin { read, numbers });
+            last.origin = Some(ListOrigin {
+                read: origin.read.clone(),
+                numbers,
+                is_cleared: origin.is_cleared,
+            });
         }
     }
 
     fn add_one(&mut self, property: &'static str, given: Given) {
         match (&mut *self, given) {
-            (Self::Given(changes), Ok(value)) => changes.push(SidecarChange {
-                property,
-                value,
-                origin: None,
-            }),
-            (Self::Given(_), Err(reason)) => {
-                *self = Self::CannotBeGiven(vec![NotGiven { property, reason }]);
+            (Self::Given(given) | Self::CannotBeGiven { given, .. }, Ok(value)) => {
+                given.push(SidecarChange {
+                    property,
+                    value,
+                    origin: None,
+                });
             }
-            (Self::CannotBeGiven(all), Err(reason)) => all.push(NotGiven { property, reason }),
-            (Self::CannotBeGiven(_), Ok(_)) | (Self::NotForSidecar, _) => {}
+            (Self::Given(changes), Err(reason)) => {
+                *self = Self::CannotBeGiven {
+                    reasons: vec![NotGiven { property, reason }],
+                    given: std::mem::take(changes),
+                };
+            }
+            (Self::CannotBeGiven { reasons, .. }, Err(reason)) => {
+                reasons.push(NotGiven { property, reason });
+            }
+            (Self::NotForSidecar, _) => {}
         }
     }
 
@@ -216,7 +231,7 @@ impl SidecarChanges {
 }
 
 /// The value of a structure or a list of them, and the numbers of its entries.
-fn structures_of(
+pub(crate) fn structures_of(
     def: &PropertyDef,
     name: &str,
     value: Option<&Value>,
@@ -251,7 +266,7 @@ fn structures_of(
     Ok((value, numbers))
 }
 
-fn entries_in(value: Option<&Value>) -> &[StructValue] {
+pub(crate) fn entries_in(value: Option<&Value>) -> &[StructValue] {
     match value {
         Some(Value::Struct(entry)) => std::slice::from_ref(entry),
         Some(Value::StructList(entries)) => entries,
@@ -400,7 +415,12 @@ impl EntryList<'_> {
 
 /// Whether nobody edited the field: it is as it was read. One that was empty or could not be read
 /// is so when it still has no content.
-fn is_as_read(old: &EntryRead, id: &str, new: Option<&Value>, known: Option<&FieldOrigin>) -> bool {
+pub(crate) fn is_as_read(
+    old: &EntryRead,
+    id: &str,
+    new: Option<&Value>,
+    known: Option<&FieldOrigin>,
+) -> bool {
     let was = old.field(id);
     let is_same = match new {
         Some(new) if was == Some(new) => true,
@@ -418,7 +438,7 @@ fn is_as_read(old: &EntryRead, id: &str, new: Option<&Value>, known: Option<&Fie
 }
 
 /// The value of a structure's field, which is not itself a structure, in XMP's form.
-fn field_value_of(field: &FieldDef, value: &Value) -> Result<NewValue, NotGivenReason> {
+pub(crate) fn field_value_of(field: &FieldDef, value: &Value) -> Result<NewValue, NotGivenReason> {
     match (field.xmp_id, value) {
         (GPS_LATITUDE, Value::Number(text)) => {
             coordinate(&without_exponent(text)?, MAX_LATITUDE, ["N", "S"])

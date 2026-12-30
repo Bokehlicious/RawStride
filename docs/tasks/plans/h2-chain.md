@@ -224,6 +224,15 @@ What 3b2 must hold, from the cold read. Where it says more than point 2 above, t
 Changed by T725's cold read: point 1 compares the window's reading with the write's own, both ExifTool's, exactly; points 3 and 4 as T725 has them. For **4b**: the function gets the write's own reading; when ExifTool is to make the write, the
 properties that were to be left are put back as they were read (`Metadata::restore`), the position too, and the write is planned anew.
 
+From T725's build (`sidecar_settle.rs`, `settle`):
+
+- **3b3:** until the window sends numbers, a changed entry with an unknown detail has no pair, so its list is left as it is. So 3b3 comes before 4b.
+- **4b:** the engine makes the changes once as a trial inside `settle`; 4b takes those bytes or makes them again. When ExifTool is to make the write, the properties in `left` are put back, and the position when `is_position_left` says so.
+- **4b:** clearing a property that shows nothing (only unknown details, or a list the reading refused) is no change, as today, so what is hidden stays. It is said nowhere.
+- **4b, known limits then:** a field that is an empty list inside a place, a person or an artwork is not in ExifTool's answer, so the list is left as it is (`OtherFields`). Of two unknown details with the same name ExifTool gives either one, so
+  another program's change of such a detail may not be noticed; what the file has is kept.
+- **4c:** an entry that shows no text has no name in the report. The report also names the positions of later places, which a change of the places' texts takes away today.
+
 From T724's build:
 
 - **3b2:** an edit without numbers, or with numbers that cannot be right, gives every field as new, also those nobody edited. 3b2 must pair the entries, and compare their fields with the old ones, before the values are used.

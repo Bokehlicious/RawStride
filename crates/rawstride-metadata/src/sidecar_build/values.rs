@@ -273,6 +273,6 @@ pub(super) fn add_addresses(value: &NewValue, addresses: &mut HashSet<&'static s
 }
 
 /// Whether it is the language that every program shows first.
-pub(super) fn is_default(language: &str) -> bool {
+pub(crate) fn is_default(language: &str) -> bool {
     language.eq_ignore_ascii_case("x-default")
 }

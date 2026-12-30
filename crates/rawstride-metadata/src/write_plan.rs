@@ -395,7 +395,7 @@ pub fn plan(
     for (def, value) in &changes {
         writes_xmp_value |= def.et_xmp.is_some() && value.is_some();
         let origin =
-            matches!(def.kind, ValueKind::Struct(_)).then(|| metadata.list_origin(def.xmp_id));
+            matches!(def.kind, ValueKind::Struct(_)).then(|| metadata.planned_origin(def.xmp_id));
         out.write_property(def, value.as_deref(), origin.as_ref(), &state.xmp_present);
     }
 

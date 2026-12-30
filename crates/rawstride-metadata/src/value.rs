@@ -305,6 +305,9 @@ struct Structures {
     read: BTreeMap<String, Arc<EntriesRead>>,
     /// What an edit said of where the entries of a changed one come from.
     origins: BTreeMap<String, ListOrigin>,
+    /// An edit removed the image's position, also when there was none, or only in Location
+    /// Created.
+    is_position_removed: bool,
 }
 
 impl PartialEq for Metadata {
@@ -470,18 +473,37 @@ impl Metadata {
         } else {
             None
         };
-        ListOrigin { read, numbers }
+        ListOrigin {
+            read,
+            numbers,
+            is_cleared: false,
+        }
     }
 
-    /// Says where the entries of a changed property come from. That the sidecar's value was refused
-    /// stays, whatever the edit read.
-    pub(crate) fn set_list_origin(&mut self, xmp_id: &str, mut origin: ListOrigin) {
+    /// [`Metadata::list_origin`] for a write plan. That the sidecar's value was refused counts,
+    /// whatever the edit read.
+    pub(crate) fn planned_origin(&self, xmp_id: &str) -> ListOrigin {
+        let mut origin = self.list_origin(xmp_id);
         if let Some(read) = self.structures.read.get(xmp_id)
             && read.is_refused
         {
             origin.read = Some(Arc::clone(read));
         }
+        origin
+    }
+
+    /// Says where the entries of a changed property come from.
+    pub(crate) fn set_list_origin(&mut self, xmp_id: &str, origin: ListOrigin) {
         self.structures.origins.insert(xmp_id.to_string(), origin);
+    }
+
+    /// Whether an edit removed the image's position, also when it had none.
+    pub(crate) fn is_position_removed(&self) -> bool {
+        self.structures.is_position_removed
+    }
+
+    pub(crate) fn set_position_removed(&mut self, is_removed: bool) {
+        self.structures.is_position_removed = is_removed;
     }
 
     /// After an edit of one field of a single structure, whose `origin` was this before it: the
@@ -583,8 +605,8 @@ impl Metadata {
             other => other,
         };
         let before = self.structures.origins.remove(xmp_id);
-        if !self.values.contains_key(xmp_id)
-            && let Some(mut origin) = before
+        if let Some(mut origin) = before
+            && (origin.is_cleared || !self.values.contains_key(xmp_id))
             && let Some(numbers) = &mut origin.numbers
         {
             numbers.entries = Numbers::all_new(entry_count(&value)).entries;
@@ -612,6 +634,7 @@ impl Metadata {
             let origin = ListOrigin {
                 read: Some(Arc::clone(read)),
                 numbers: Some(numbers),
+                is_cleared: true,
             };
             self.structures.origins.insert(xmp_id.to_string(), origin);
         }

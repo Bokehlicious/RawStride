@@ -66,6 +66,7 @@ fn numbered(metadata: &Metadata, id: &str, entries: Vec<StructValue>, numbers: N
         origin: ListOrigin {
             read: metadata.entries_read(id).cloned(),
             numbers: Some(numbers),
+            ..ListOrigin::default()
         },
     }
 }
@@ -187,10 +188,10 @@ fn assert_not_given(plan: &WritePlan, expected: &[(&'static str, NotGivenReason)
         property,
         reason: *reason,
     });
-    assert_eq!(
-        plan.sidecar,
-        SidecarChanges::CannotBeGiven(expected.collect())
-    );
+    let SidecarChanges::CannotBeGiven { reasons, .. } = &plan.sidecar else {
+        panic!("{:?}", plan.sidecar);
+    };
+    assert_eq!(*reasons, expected.collect::<Vec<_>>());
 }
 
 /// What ExifTool gives for the entry.
@@ -347,6 +348,7 @@ fn every_field_set_changed_and_removed() {
                     origin: ListOrigin {
                         read: metadata.entries_read(id).cloned(),
                         numbers: Some(numbers),
+                        ..ListOrigin::default()
                     },
                 }
             }
@@ -637,6 +639,7 @@ fn a_whole_list_without_numbers_says_nothing() {
             origin: ListOrigin {
                 read: metadata.entries_read(LOCATION_CREATED).cloned(),
                 numbers: Some(numbers(&from, &removed)),
+                ..ListOrigin::default()
             },
         };
         let plan = plan_after(&mut metadata, &[edit]);

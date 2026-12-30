@@ -203,6 +203,9 @@ pub struct ListOrigin {
     pub read: Option<Arc<EntriesRead>>,
     /// `None` when nothing is said of where the entries come from.
     pub numbers: Option<Numbers>,
+    /// The user cleared the property as a whole, so everything the sidecar has in it goes. Not so
+    /// when the last of its entries was removed.
+    pub is_cleared: bool,
 }
 
 impl ListOrigin {
