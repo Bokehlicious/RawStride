@@ -1,6 +1,7 @@
 //! Catalog searches run on one worker, with only the newest waiting query kept; value counts
-//! for catalog tabs are queued behind it, and the count of a smart collection behind everything.
-//! A count that runs is stopped by what the user asks for and made again afterwards (K-Q213).
+//! for catalog tabs are queued behind it, and the count of a smart collection or a group behind
+//! everything. A count that runs is stopped by what the user asks for and made again afterwards
+//! (K-Q213).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -14,7 +15,7 @@ use rawstride_catalog::{CatalogError, HitDetails, HitKey, Query, ReadStop, Reade
 
 use crate::catalog_tab::{
     CatalogFiles, CatalogKind, CatalogSearch, catalog_files, month_capture_range,
-    smart_collection_number,
+    smart_group_number,
 };
 use crate::catalog_volumes::{RootState, root_state};
 use crate::collection_numbers::CollectionCount;
@@ -271,7 +272,8 @@ pub enum CatalogRequest {
         volume_key: String,
         folder: String,
     },
-    /// The number of a smart collection (ADR 0030 K-Q186), behind every other request.
+    /// The number of a smart collection or a group (ADR 0030 K-Q186, K-Q189), behind every other
+    /// request.
     /// `CollectionNumbers` has at most one sent at a time.
     CollectionNumber {
         path: PathBuf,
@@ -546,12 +548,7 @@ fn run_request(
             let result = Reader::open(&path).and_then(|reader| {
                 reader.stoppable(stop, |reader| {
                     in_count(reader);
-                    smart_collection_number(
-                        reader,
-                        &count.rules,
-                        &count.programs,
-                        count.show_exports,
-                    )
+                    smart_group_number(reader, &count.sets, &count.programs, count.show_exports)
                 })
             });
             return inbox.count_ended(path, count, result);
@@ -1819,7 +1816,7 @@ mod tests {
         let rule = Rule::Rating(StarFilter::Stars(5), StarCondition::Exactly);
         CollectionCount {
             number,
-            rules: RuleSet::new(Match::None, vec![rule]).unwrap(),
+            sets: [RuleSet::new(Match::None, vec![rule]).unwrap()].into(),
             programs: Vec::new(),
             show_exports: false,
         }
@@ -2170,6 +2167,43 @@ mod tests {
             worker.wait_begun();
             worker.go_on.send(()).unwrap();
             worker.assert_count(number, &Ok(2));
+            worker.assert_no_more_answers(&path);
+        }
+        worker.end();
+    }
+
+    /// c.jpg is found by two of the rules, and b.jpg, found by another than a.jpg, is its export.
+    #[test]
+    fn a_groups_count_gives_way_to_a_search_and_counts_each_image_once() {
+        use rawstride_core::smart_collection::{Match, Rule, RuleSet};
+
+        let dir = TestDir::new();
+        let path = catalog_with_export(&dir);
+        let set = |mode, texts: &[&str]| {
+            let rules = texts.iter().map(|text| Rule::AnyText((*text).into()));
+            RuleSet::new(mode, rules.collect()).unwrap()
+        };
+        let sets = [
+            set(Match::All, &["a.jpg"]),
+            set(Match::Any, &["b.jpg", "c.jpg"]),
+            set(Match::All, &["c.jpg"]),
+        ];
+        let worker = HeldWorker::start(false);
+        for (number, (sets, images)) in (1..).zip([(&sets[..], 2), (&sets[1..], 2), (&[], 0)]) {
+            worker.queries.send(CatalogRequest::CollectionNumber {
+                path: path.clone(),
+                count: CollectionCount {
+                    sets: sets.into(),
+                    ..count_with_export(number)
+                },
+            });
+            worker.wait_begun();
+            worker.queries.send(query(path.clone(), 1, 1));
+            worker.go_on.send(()).unwrap();
+            assert_right(&worker.answer("the query"), "query");
+            worker.wait_begun();
+            worker.go_on.send(()).unwrap();
+            worker.assert_count(number, &Ok(images));
             worker.assert_no_more_answers(&path);
         }
         worker.end();

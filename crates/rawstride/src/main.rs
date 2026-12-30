@@ -3607,6 +3607,17 @@ impl ReadCollections {
     }
 }
 
+/// The rules that find the images of group `id`, as its tab shows them; `None` for a group that is
+/// not in the list, or that holds a collection that cannot be opened (ADR 0030 K-Q225).
+fn counted_sets(list: &SmartCollections, id: GroupId) -> Option<Arc<[RuleSet]>> {
+    match group_kinds(list, [id]).remove(&id)? {
+        CatalogKind::Group {
+            sets, left_out: 0, ..
+        } => Some(sets),
+        _ => None,
+    }
+}
+
 /// What the library's Collections section shows; `None` while the catalog is not open here.
 fn shown_collections<'a>(
     state: &CatalogState,
@@ -7494,11 +7505,13 @@ impl Loupe {
     /// they were read or saved.
     fn collections_changed(&mut self) {
         if let Some(Ok(read)) = &self.collections {
-            self.collection_numbers
-                .set_collections(read.rows.iter().filter_map(|row| match &row.kind {
-                    Some(CatalogKind::Collection { id, rules, .. }) => Some((*id, rules)),
-                    _ => None,
-                }));
+            let groups = read.list.groups().iter();
+            let collections = read.list.collections().iter();
+            self.collection_numbers.set_collections(
+                groups.map(|group| (group.id(), group.place())),
+                collections
+                    .map(|collection| (collection.id(), collection.place(), collection.rules())),
+            );
             // The file has been read, so a group that is not in the list is gone.
             let groups: HashSet<_> = read.list.groups().iter().map(|group| group.id()).collect();
             let unfolded = &mut self.settings.shell.unfolded_groups;
@@ -7838,12 +7851,12 @@ impl Loupe {
         self.library_catalog_rows.as_ref()?.as_deref().ok()
     }
 
-    /// Writes the numbers as known now into the collections' rows.
+    /// Writes the numbers as known now into the rows of the collections and the groups.
     fn show_collection_numbers(&mut self) {
         if let Some(Ok(read)) = &mut self.collections {
-            for row in &mut read.rows {
-                row.show_number(self.collection_numbers.number(row.id));
-            }
+            let numbers = &self.collection_numbers;
+            read.tree
+                .show_numbers(&mut read.rows, |row| numbers.number(row));
         }
     }
 
@@ -7869,9 +7882,10 @@ impl Loupe {
             && !self.in_preview()
     }
 
-    /// Sends the next count of a collection's images, one at a time and only while the numbers are
-    /// seen; the worker takes it behind everything else. The answer wakes the window, so a frame
-    /// is asked for only when a count is due later: after a round's pause or a failure's.
+    /// Sends the next count of a collection's or a group's images, one at a time and only while its
+    /// number is seen, so none of what lies in a folded group; the worker takes it behind
+    /// everything else. The answer wakes the window, so a frame is asked for only when a count is
+    /// due later: after a round's pause or a failure's.
     fn send_collection_numbers(&mut self, ctx: &egui::Context) {
         self.follow_collection_settings();
         if !self.collection_numbers_seen() {
@@ -7880,9 +7894,16 @@ impl Loupe {
         let (Ok(queries), Some(path)) = (&self.catalog_queries, self.catalog.path()) else {
             return;
         };
+        self.collection_numbers
+            .set_unfolded(&self.settings.shell.unfolded_groups);
+        let collections = &self.collections;
+        let gather = |id| match collections {
+            Some(Ok(read)) => counted_sets(&read.list, id),
+            _ => None,
+        };
         match self
             .collection_numbers
-            .next(Instant::now(), self.collection_count_interval)
+            .next(Instant::now(), self.collection_count_interval, gather)
         {
             NextCount::Nothing => {}
             NextCount::After(wait) => ctx.request_repaint_after(wait),
@@ -7897,9 +7918,15 @@ impl Loupe {
     /// again by itself and is no error of the user's to see.
     fn apply_collection_number(&mut self, number: u64, result: Result<u64, CatalogError>) {
         self.follow_collection_settings();
-        self.collection_numbers
+        let row = self
+            .collection_numbers
             .answer(number, result.ok(), Instant::now());
-        self.show_collection_numbers();
+        if let Some(row) = row
+            && let Some(Ok(read)) = &mut self.collections
+        {
+            let images = self.collection_numbers.number(row);
+            read.tree.show_number(&mut read.rows, row, images);
+        }
     }
 
     /// Gives the collections' and the groups' open tabs, in both sets, their names and rules as
@@ -77623,6 +77650,32 @@ mod tests {
                                     self.window.loupe.next_status.line.clone()
                                 }
 
+                                /// A file of `depth` groups in each other; the collection Deepest, with 5 stars, lies in
+                                /// the last.
+                                fn write_deep_groups(&self, depth: usize) {
+                                    let groups: Vec<_> = (1..=depth)
+                                        .map(|id| match id {
+                                            1 => serde_json::json!({"id": "1", "name": "Group 1"}),
+                                            _ => serde_json::json!({
+                                                "id": id.to_string(),
+                                                "name": format!("Group {id}"),
+                                                "group": (id - 1).to_string(),
+                                            }),
+                                        })
+                                        .collect();
+                                    let last = (depth + 1).to_string();
+                                    let file = serde_json::json!({
+                                        "last_id": last,
+                                        "collections": [
+                                            {"id": last, "name": "Deepest", "mode": "all", "rules": [["rating", 5, "exactly"]]},
+                                        ],
+                                        "collection_groups": groups,
+                                        "collection_places": [[last, depth.to_string()]],
+                                    });
+                                    std::fs::write(self.collections_file(), file.to_string())
+                                        .unwrap();
+                                }
+
                                 /// Polls until the answer to the running query has come, whatever it is to.
                                 fn take_running_answer(&mut self, what: &str) {
                                     let loupe = &mut self.window.loupe;
@@ -77856,14 +77909,14 @@ mod tests {
                                     search.drawn_rows(),
                                     [
                                         row(0, "birds", Some(true)),
-                                        row(1, "empty", Some(true)),
+                                        row(1, "empty (0)", Some(true)),
                                         row(1, "Zulu", Some(true)),
                                         row(2, "Deep", None),
                                         row(1, "Auk", None),
                                         row(1, "wren", None),
                                         row(0, "Zoo", Some(true)),
-                                        row(1, "Twin", Some(false)),
-                                        row(1, "Twin", Some(false)),
+                                        row(1, "Twin (0)", Some(false)),
+                                        row(1, "Twin (0)", Some(false)),
                                         row(1, "Twin", None),
                                         row(1, "Twin", None),
                                         row(0, "apple", None),
@@ -77875,13 +77928,13 @@ mod tests {
                                 search.click_triangle("birds", 0);
                                 let mut groups = Vec::new();
                                 for index in [0, 1] {
-                                    search.click_row("Twin", index);
+                                    search.click_row("Twin (0)", index);
                                     search.wait_for_answer("the twin group's images");
                                     assert!(search.names().is_empty());
                                     groups.push(search.search().group().unwrap());
                                 }
                                 assert!(groups[0] < groups[1], "{groups:?}");
-                                for (index, image) in [(2, ALDER), (3, CEDAR)] {
+                                for (index, image) in [(0, ALDER), (1, CEDAR)] {
                                     search.click_row("Twin", index);
                                     search.wait_for_answer("the twin collection's images");
                                     assert!(search.search().collection().is_some());
@@ -77905,9 +77958,15 @@ mod tests {
                                     return;
                                 };
                                 search.show_catalog_mode();
-                                assert_eq!(search.drawn_rows(), [(0, "Empty".into(), Some(false))]);
-                                search.click_triangle("Empty", 0);
-                                assert_eq!(search.drawn_rows(), [(0, "Empty".into(), Some(true))]);
+                                assert_eq!(
+                                    search.drawn_rows(),
+                                    [(0, "Empty (0)".into(), Some(false))]
+                                );
+                                search.click_triangle("Empty (0)", 0);
+                                assert_eq!(
+                                    search.drawn_rows(),
+                                    [(0, "Empty (0)".into(), Some(true))]
+                                );
                             }
 
                             #[test]
@@ -77998,6 +78057,7 @@ mod tests {
                                 };
                                 let file = std::fs::read(search.collections_file()).unwrap();
                                 search.show_catalog_mode();
+                                search.click_triangle("Birds", 0);
                                 search.window.loupe.collection_count_interval = Duration::ZERO;
                                 until_named("the collections' numbers", || {
                                     let Window { ctx, loupe, .. } = &mut search.window;
@@ -78005,15 +78065,15 @@ mod tests {
                                     loupe.send_collection_numbers(ctx);
                                     !loupe.collection_numbers.count_unanswered()
                                 });
-                                search.click_triangle("Birds", 0);
                                 let texts = |search: &mut SearchWindow| -> Vec<String> {
                                     search.places().into_iter().map(|row| row.text).collect()
                                 };
-                                let unfolded = ["Birds", "Day", "Kept (1)", "Subject (1)", "Far"];
+                                let unfolded =
+                                    ["Birds (2)", "Day (0)", "Kept (1)", "Subject (1)", "Far (1)"];
                                 assert_eq!(texts(&mut search), unfolded);
-                                search.click_triangle("Birds", 0);
-                                assert_eq!(texts(&mut search), ["Birds", "Far"]);
-                                search.click_triangle("Birds", 0);
+                                search.click_triangle("Birds (2)", 0);
+                                assert_eq!(texts(&mut search), ["Birds (2)", "Far (1)"]);
+                                search.click_triangle("Birds (2)", 0);
                                 assert_eq!(texts(&mut search), unfolded);
                                 assert_eq!(std::fs::read(search.collections_file()).unwrap(), file);
                             }
@@ -78799,7 +78859,7 @@ mod tests {
                                     all
                                 };
                                 for (name, text) in
-                                    ["Empty", "Closed", "No match"].into_iter().zip(texts)
+                                    ["Empty (0)", "Closed", "No match"].into_iter().zip(texts)
                                 {
                                     search.click_row(name, 0);
                                     assert_eq!(shown(&mut search), [searching], "{name}");
@@ -78830,27 +78890,7 @@ mod tests {
                                 else {
                                     return;
                                 };
-                                let groups: Vec<_> = (1..=DEPTH)
-                                    .map(|id| match id {
-                                        1 => serde_json::json!({"id": "1", "name": "Group 1"}),
-                                        _ => serde_json::json!({
-                                            "id": id.to_string(),
-                                            "name": format!("Group {id}"),
-                                            "group": (id - 1).to_string(),
-                                        }),
-                                    })
-                                    .collect();
-                                let last = (DEPTH + 1).to_string();
-                                let file = serde_json::json!({
-                                    "last_id": last,
-                                    "collections": [
-                                        {"id": last, "name": "Deepest", "mode": "all", "rules": [["rating", 5, "exactly"]]},
-                                    ],
-                                    "collection_groups": groups,
-                                    "collection_places": [[last, DEPTH.to_string()]],
-                                });
-                                std::fs::write(search.collections_file(), file.to_string())
-                                    .unwrap();
+                                search.write_deep_groups(DEPTH);
                                 let mut times = Vec::new();
                                 let mut start = Instant::now();
                                 let mut lap = |what: &str| {
@@ -78917,6 +78957,736 @@ mod tests {
                                 lap("closed");
                                 eprintln!("{DEPTH} groups in each other: {}", times.join("; "));
                             }
+
+                            /// T721: the groups' numbers (ADR 0030 K-Q186, K-Q189, K-Q216, K-Q225, K-Q230).
+                            mod numbers {
+                                use super::super::numbers::{in_folder, linked_pair, rename};
+                                use super::*;
+                                use rawstride::CatalogAnswer;
+                                use rawstride_catalog::CatalogError;
+                                use std::collections::HashMap;
+
+                                impl SearchWindow {
+                                    /// In the mode Catalog, all of `unfolded` unfolded, and each drawn row counted.
+                                    fn with_group_numbers(
+                                        name: &str,
+                                        unfolded: &[&str],
+                                        make: impl FnOnce(&mut SmartCollections),
+                                    ) -> Option<Self> {
+                                        let mut search = Self::with_groups(name, make)?;
+                                        search.show_catalog_mode();
+                                        search.unfold(unfolded);
+                                        search.settle_numbers();
+                                        Some(search)
+                                    }
+
+                                    /// The texts of the rows as drawn, from the top.
+                                    fn drawn_texts(&mut self) -> Vec<String> {
+                                        self.places().into_iter().map(|row| row.text).collect()
+                                    }
+
+                                    /// The text drawn for the group or collection `name`.
+                                    #[track_caller]
+                                    fn text_of(&mut self, name: &str) -> String {
+                                        let texts = self.drawn_texts();
+                                        let numbered = format!("{name} (");
+                                        let mut found = texts.iter().filter(|text| {
+                                            *text == name || text.starts_with(&numbered)
+                                        });
+                                        let text = found.next().unwrap_or_else(|| {
+                                            panic!("no row {name} in {texts:?}")
+                                        });
+                                        assert_eq!(
+                                            found.next(),
+                                            None,
+                                            "two rows {name} in {texts:?}"
+                                        );
+                                        text.clone()
+                                    }
+
+                                    /// Takes the answer that `leave_count` left; the next count is not sent.
+                                    #[track_caller]
+                                    fn take_left_count(&mut self) {
+                                        assert!(
+                                            self.window.loupe.collection_numbers.count_unanswered()
+                                        );
+                                        self.window.loupe.poll_catalog_queries();
+                                        assert!(
+                                            !self
+                                                .window
+                                                .loupe
+                                                .collection_numbers
+                                                .count_unanswered(),
+                                            "the answer was left"
+                                        );
+                                    }
+
+                                    /// The rules of each group in the list, by its name.
+                                    fn contents(&self) -> HashMap<String, Arc<[RuleSet]>> {
+                                        let groups = self.list().groups().iter();
+                                        groups
+                                            .map(|group| {
+                                                let kind = self.window.loupe.group_kind(group.id());
+                                                let Some(CatalogKind::Group { sets, .. }) = kind
+                                                else {
+                                                    panic!(
+                                                        "{} is not a group: {kind:?}",
+                                                        group.name()
+                                                    );
+                                                };
+                                                (group.name().to_owned(), sets)
+                                            })
+                                            .collect()
+                                    }
+                                }
+
+                                // ---------- the number ----------
+
+                                #[test]
+                                fn a_groups_number_is_the_images_that_its_newly_opened_tab_shows() {
+                                    let Some(mut search) =
+                                        SearchWindow::with_groups("group-numbers-tab", |list| {
+                                            // The export lies three levels down, apart from its original.
+                                            let birds = list.add_group(None, "Birds").unwrap();
+                                            list.add_in(Some(birds), "Best", any(&[5])).unwrap();
+                                            list.add_in(Some(birds), "Some", any(&[1, 5])).unwrap();
+                                            let day = list.add_group(Some(birds), "Day").unwrap();
+                                            let dawn = list.add_group(Some(day), "Dawn").unwrap();
+                                            let light =
+                                                list.add_group(Some(dawn), "Light").unwrap();
+                                            list.add_in(Some(light), "Exports", any(&[4])).unwrap();
+                                            // Empty, and with nothing but an empty one.
+                                            let bare = list.add_group(None, "Bare").unwrap();
+                                            list.add_group(Some(bare), "Barer").unwrap();
+                                            let none = list.add_group(None, "No match").unwrap();
+                                            list.add_in(Some(none), "Two", any(&[2])).unwrap();
+                                        })
+                                    else {
+                                        return;
+                                    };
+                                    enable_edit_profile(&mut search);
+                                    let mut pair = linked_pair(&search);
+                                    for change in &mut pair {
+                                        if let Change::Upsert(record) = change
+                                            && record.file_name == "IMG_1_DxO.jpg"
+                                        {
+                                            record.stars = Some(4);
+                                        }
+                                    }
+                                    search.write_changes(pair);
+                                    search.show_catalog_mode();
+                                    search.unfold(&[
+                                        "Birds", "Day", "Dawn", "Light", "Bare", "Barer",
+                                        "No match",
+                                    ]);
+                                    // Not counted yet: the names alone, but an empty group's number is known.
+                                    assert_eq!(
+                                        search.drawn_texts(),
+                                        [
+                                            "Bare (0)",
+                                            "Barer (0)",
+                                            "Birds",
+                                            "Day",
+                                            "Dawn",
+                                            "Light",
+                                            "Exports",
+                                            "Best",
+                                            "Some",
+                                            "No match",
+                                            "Two",
+                                        ]
+                                    );
+                                    search.settle_numbers();
+                                    // Each image once, and the export hidden where its original is found too.
+                                    assert_eq!(
+                                        search.drawn_texts(),
+                                        [
+                                            "Bare (0)",
+                                            "Barer (0)",
+                                            "Birds (3)",
+                                            "Day (1)",
+                                            "Dawn (1)",
+                                            "Light (1)",
+                                            "Exports (1)",
+                                            "Best (2)",
+                                            "Some (3)",
+                                            "No match (0)",
+                                            "Two (0)",
+                                        ]
+                                    );
+                                    for (name, images) in [
+                                        ("Birds", 3),
+                                        ("Day", 1),
+                                        ("Dawn", 1),
+                                        ("Light", 1),
+                                        ("Bare", 0),
+                                        ("Barer", 0),
+                                        ("No match", 0),
+                                    ] {
+                                        let id = search.group(name);
+                                        let kind = search.window.loupe.group_kind(id).unwrap();
+                                        search.open_kind(kind);
+                                        search.window.loupe.follow_hidden_exports();
+                                        assert_eq!(search.tab().visible.len(), images, "{name}");
+                                        // The tab's title has no number.
+                                        assert_eq!(search.title(), name);
+                                    }
+                                    let birds = search.group("Birds");
+                                    let kind = search.window.loupe.group_kind(birds).unwrap();
+                                    search.open_kind(kind);
+                                    search.window.loupe.follow_hidden_exports();
+                                    assert_eq!(search.tab().files.len(), 4, "one is hidden");
+                                }
+
+                                #[test]
+                                fn a_group_with_a_collection_that_cannot_be_opened_has_no_number_at_any_depth()
+                                 {
+                                    let Some(mut search) =
+                                        SearchWindow::with_groups("group-numbers-closed", |list| {
+                                            birds("Dawn", false, list);
+                                            let dawn = group_in(list, "Dawn");
+                                            list.add_in(Some(dawn), "Later", any(&[5])).unwrap();
+                                        })
+                                    else {
+                                        return;
+                                    };
+                                    search.make_unopenable(&["Later"]);
+                                    search.window.loupe.read_collections();
+                                    search.show_catalog_mode();
+                                    search.unfold(&["Birds", "Day", "Dawn", "Far"]);
+                                    search.settle_numbers();
+                                    let closed = [
+                                        "Birds",
+                                        "Day",
+                                        "Dawn",
+                                        "Later (cannot be opened)",
+                                        "Subject (1)",
+                                        "Kept (1)",
+                                        "Far (1)",
+                                        "Spare (1)",
+                                    ];
+                                    assert_eq!(search.drawn_texts(), closed);
+                                    assert_eq!(search.next_frame(), Duration::MAX, "nor is it due");
+                                    // Without it they are counted.
+                                    search.change_list(|list| {
+                                        let later = collection_in(list, "Later");
+                                        list.remove(later).unwrap();
+                                    });
+                                    assert_eq!(search.text_of("Birds"), "Birds");
+                                    search.settle_numbers();
+                                    assert_eq!(
+                                        search.drawn_texts(),
+                                        [
+                                            "Birds (2)",
+                                            "Day (1)",
+                                            "Dawn (1)",
+                                            "Subject (1)",
+                                            "Kept (1)",
+                                            "Far (1)",
+                                            "Spare (1)",
+                                        ]
+                                    );
+                                }
+
+                                #[test]
+                                fn a_screen_reader_says_a_groups_number() {
+                                    let Some(mut search) = SearchWindow::with_group_numbers(
+                                        "group-numbers-spoken",
+                                        &[],
+                                        |list| {
+                                            birds("Dawn", false, list);
+                                        },
+                                    ) else {
+                                        return;
+                                    };
+                                    let key = |pressed| egui::Event::Key {
+                                        key: egui::Key::Tab,
+                                        physical_key: None,
+                                        pressed,
+                                        repeat: false,
+                                        modifiers: egui::Modifiers::NONE,
+                                    };
+                                    let mut spoken = Vec::new();
+                                    for _ in 0..40 {
+                                        for events in [vec![key(true), key(false)], Vec::new()] {
+                                            let (output, _) =
+                                                search.window.library_output(events, None);
+                                            for event in output.platform_output.events {
+                                                if let egui::output::OutputEvent::FocusGained(
+                                                    info,
+                                                ) = event
+                                                {
+                                                    spoken.extend(info.label);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    assert!(
+                                        spoken.iter().any(|name| name == "Birds (2)"),
+                                        "{spoken:?}"
+                                    );
+                                }
+
+                                #[test]
+                                fn a_groups_failed_count_shows_no_number_and_holds_up_no_other() {
+                                    let Some(mut search) = SearchWindow::with_group_numbers(
+                                        "group-numbers-failed",
+                                        &[],
+                                        |list| {
+                                            birds("Dawn", false, list);
+                                        },
+                                    ) else {
+                                        return;
+                                    };
+                                    assert_eq!(search.drawn_texts(), ["Birds (2)", "Far (1)"]);
+                                    search.rate(2, 1);
+                                    assert!(search.sends_count());
+                                    let mut answered = None;
+                                    until_named("the answer to the first count", || {
+                                        // The library's answer can come before it.
+                                        let queries = search.window.loupe.catalog_queries.as_ref();
+                                        if let Some(CatalogAnswer::CollectionNumber {
+                                            number,
+                                            ..
+                                        }) = queries.unwrap().try_recv()
+                                        {
+                                            answered = Some(number);
+                                        }
+                                        answered.is_some()
+                                    });
+                                    let loupe = &mut search.window.loupe;
+                                    // As SQLite answers for a group that is too large.
+                                    let error = Err(CatalogError::Closed);
+                                    loupe.apply_collection_number(answered.unwrap(), error);
+                                    assert_eq!(loupe.tasks.errors().count(), 0);
+                                    assert_eq!(search.drawn_texts(), ["Birds", "Far (1)"]);
+                                    search.settle_numbers();
+                                    assert_eq!(search.drawn_texts(), ["Birds", "Far (0)"]);
+                                    // Tried again later, in a frame asked for then.
+                                    let wait = search.next_frame();
+                                    assert!(
+                                        !wait.is_zero() && wait <= Duration::from_secs(5),
+                                        "{wait:?}"
+                                    );
+                                }
+
+                                // ---------- other contents ----------
+
+                                /// The change is made while the count of Birds with its old contents has been answered and the
+                                /// answer not taken.
+                                #[test]
+                                fn other_contents_take_the_numbers_away_at_once_and_an_old_answer_is_not_shown()
+                                 {
+                                    for (deep, place) in DEPTHS.into_iter().enumerate() {
+                                        for other in EACH_OTHER {
+                                            let label = format!("group-numbers-{deep}-{other:?}");
+                                            let all = ["Birds", "Day", "Dawn", "Far"];
+                                            let made = SearchWindow::with_group_numbers(
+                                                &label,
+                                                &all,
+                                                |list| {
+                                                    birds(
+                                                        place,
+                                                        other == Other::GroupMovedOut,
+                                                        list,
+                                                    );
+                                                },
+                                            );
+                                            let Some(mut search) = made else {
+                                                return;
+                                            };
+                                            assert_eq!(
+                                                search.text_of("Birds"),
+                                                "Birds (2)",
+                                                "{label}"
+                                            );
+                                            assert_eq!(search.text_of("Far"), "Far (1)", "{label}");
+                                            let texts: HashMap<_, _> =
+                                                all.map(|name| (name, search.text_of(name))).into();
+                                            let before = search.contents();
+
+                                            // Folded, so that the group's count goes first.
+                                            search.unfolded().clear();
+                                            search.rate(2, 5);
+                                            search.leave_count();
+                                            search.change_list(|list| other.make(place, list));
+                                            let after = search.contents();
+                                            for taken in [false, true] {
+                                                if taken {
+                                                    search.take_left_count();
+                                                }
+                                                assert_eq!(
+                                                    search.text_of("Birds"),
+                                                    "Birds",
+                                                    "{label}: {taken}"
+                                                );
+                                            }
+                                            search.unfold(&all);
+                                            for name in all {
+                                                let expected = if after[name].is_empty() {
+                                                    format!("{name} (0)")
+                                                } else if after[name] == before[name] {
+                                                    texts[name].clone()
+                                                } else {
+                                                    name.to_owned()
+                                                };
+                                                assert_eq!(
+                                                    search.text_of(name),
+                                                    expected,
+                                                    "{label}"
+                                                );
+                                            }
+                                            search.settle_numbers();
+                                            let images = other.images().len();
+                                            assert_eq!(
+                                                search.text_of("Birds"),
+                                                format!("Birds ({images})"),
+                                                "{label}"
+                                            );
+                                            for name in all {
+                                                let id = search.group(name);
+                                                let kind =
+                                                    search.window.loupe.group_kind(id).unwrap();
+                                                search.open_kind(kind);
+                                                let images = search.names().len();
+                                                assert_eq!(
+                                                    search.text_of(name),
+                                                    format!("{name} ({images})"),
+                                                    "{label}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+
+                                #[test]
+                                fn a_new_name_or_a_move_within_the_group_keeps_its_number_and_the_answer_on_its_way()
+                                 {
+                                    type Within = fn(&mut SmartCollections);
+                                    let within: [(&str, &str, Within); 4] = [
+                                        ("renamed", "Auks", |list| {
+                                            let birds = group_in(list, "Birds");
+                                            list.rename_group(birds, "Auks").unwrap();
+                                        }),
+                                        ("collection renamed", "Birds", |list| {
+                                            let subject = collection_in(list, "Subject");
+                                            list.change(subject, "Another", any(&[3])).unwrap();
+                                        }),
+                                        ("collection moved", "Birds", |list| {
+                                            let birds = group_in(list, "Birds");
+                                            let subject = collection_in(list, "Subject");
+                                            list.move_collection(subject, Some(birds)).unwrap();
+                                        }),
+                                        ("group moved", "Birds", |list| {
+                                            let birds = group_in(list, "Birds");
+                                            let dawn = group_in(list, "Dawn");
+                                            list.move_group(dawn, Some(birds)).unwrap();
+                                        }),
+                                    ];
+                                    for (what, name, change) in within {
+                                        let Some(mut search) = SearchWindow::with_group_numbers(
+                                            &format!("group-numbers-{}", what.replace(' ', "-")),
+                                            &[],
+                                            |list| birds("Dawn", false, list),
+                                        ) else {
+                                            return;
+                                        };
+                                        // cedar is found by Kept now, and no more by Spare.
+                                        search.rate(2, 1);
+                                        search.leave_count();
+                                        search.change_list(change);
+                                        assert_eq!(
+                                            search.text_of(name),
+                                            format!("{name} (2)"),
+                                            "{what}"
+                                        );
+                                        search.take_left_count();
+                                        assert_eq!(
+                                            search.text_of(name),
+                                            format!("{name} (3)"),
+                                            "{what}"
+                                        );
+                                        search.settle_numbers();
+                                        assert_eq!(
+                                            search.drawn_texts(),
+                                            [format!("{name} (3)"), "Far (0)".into()],
+                                            "{what}"
+                                        );
+                                    }
+                                }
+
+                                /// The Folder rule lies three levels down; it finds the images at the folder's new place.
+                                #[test]
+                                fn a_folder_rule_that_follows_its_folder_takes_the_groups_numbers_away()
+                                 {
+                                    let Some(mut search) =
+                                        SearchWindow::with_groups("group-numbers-follow", |_| {})
+                                    else {
+                                        return;
+                                    };
+                                    let old = search.window.dir.0.join("Photos");
+                                    let place = search.photos();
+                                    search.change_list(|list| {
+                                        birds("Dawn", false, list);
+                                        let dawn = group_in(list, "Dawn");
+                                        let rules = in_folder(&place.volume_key, &place.path);
+                                        list.add_in(Some(dawn), "There", rules).unwrap();
+                                    });
+                                    search.show_catalog_mode();
+                                    search.unfold(&["Birds", "Day", "Dawn"]);
+                                    search.settle_numbers();
+                                    let counted = [
+                                        "Birds (3)",
+                                        "Day (3)",
+                                        "Dawn (3)",
+                                        "Subject (1)",
+                                        "There (3)",
+                                        "Kept (1)",
+                                        "Far (1)",
+                                    ];
+                                    assert_eq!(search.drawn_texts(), counted);
+
+                                    let new = search.window.dir.0.join("Moved");
+                                    rename(&old, &new);
+                                    let loupe = &mut search.window.loupe;
+                                    loupe.follow_folder_in_catalog(&old, &new);
+                                    assert!(!loupe.folder_catalog.is_empty());
+                                    until_named("the folder to be followed", || {
+                                        loupe.poll_catalog();
+                                        loupe.folder_catalog.is_empty()
+                                    });
+                                    assert_eq!(
+                                        search.drawn_texts(),
+                                        [
+                                            "Birds",
+                                            "Day",
+                                            "Dawn",
+                                            "Subject (1)",
+                                            "There",
+                                            "Kept (1)",
+                                            "Far (1)"
+                                        ]
+                                    );
+                                    search.window.finish();
+                                    search.settle_numbers();
+                                    assert_eq!(search.drawn_texts(), counted);
+                                }
+
+                                // ---------- folded, the settings and the catalog ----------
+
+                                #[test]
+                                fn what_a_folded_group_holds_is_not_counted_until_it_is_unfolded() {
+                                    let Some(mut search) = SearchWindow::with_group_numbers(
+                                        "group-numbers-folded",
+                                        &[],
+                                        |list| {
+                                            birds("Dawn", false, list);
+                                        },
+                                    ) else {
+                                        return;
+                                    };
+                                    let request = search.search().request;
+                                    search.click_triangle("Birds (2)", 0);
+                                    // Never counted while it was folded.
+                                    assert_eq!(
+                                        search.drawn_texts(),
+                                        ["Birds (2)", "Day", "Kept", "Far (1)"]
+                                    );
+                                    search.settle_numbers();
+                                    let old = ["Birds (2)", "Day (1)", "Kept (1)", "Far (1)"];
+                                    assert_eq!(search.drawn_texts(), old);
+                                    search.click_triangle("Birds (2)", 0);
+                                    assert_eq!(search.next_frame(), Duration::MAX);
+
+                                    // cedar is found by Kept now, and no more by Spare.
+                                    search.rate(2, 1);
+                                    search.settle_numbers();
+                                    assert_eq!(search.drawn_texts(), ["Birds (3)", "Far (0)"]);
+                                    assert_eq!(
+                                        search.next_frame(),
+                                        Duration::MAX,
+                                        "nothing else is due"
+                                    );
+                                    search.click_triangle("Birds (3)", 0);
+                                    // The old numbers until the new come.
+                                    assert_eq!(
+                                        search.drawn_texts(),
+                                        ["Birds (3)", "Day (1)", "Kept (1)", "Far (0)"]
+                                    );
+                                    assert!(search.sends_count());
+                                    search.settle_numbers();
+                                    let new = ["Birds (3)", "Day (1)", "Kept (2)", "Far (0)"];
+                                    assert_eq!(search.drawn_texts(), new);
+
+                                    // Without a write, folding and unfolding ask for nothing.
+                                    for _ in 0..2 {
+                                        search.click_triangle("Birds (3)", 0);
+                                        assert!(!search.sends_count());
+                                        assert_eq!(search.next_frame(), Duration::MAX);
+                                    }
+                                    assert_eq!(search.drawn_texts(), new);
+                                    assert_eq!(search.search().request, request);
+                                    search.assert_no_query();
+                                }
+
+                                #[test]
+                                fn other_settings_take_the_groups_numbers_away_also_of_folded_ones()
+                                {
+                                    let Some(mut search) = SearchWindow::with_groups(
+                                        "group-numbers-settings",
+                                        |list| {
+                                            let birds = list.add_group(None, "Birds").unwrap();
+                                            let day = list.add_group(Some(birds), "Day").unwrap();
+                                            list.add_in(Some(day), "Best", any(&[5])).unwrap();
+                                        },
+                                    ) else {
+                                        return;
+                                    };
+                                    let settings = search.window.dir.0.join("group-numbers.txt");
+                                    search.window.loupe.settings_path = Some(settings);
+                                    enable_edit_profile(&mut search);
+                                    let pair = linked_pair(&search);
+                                    search.write_changes(pair);
+                                    search.show_catalog_mode();
+                                    search.unfold(&["Birds", "Day"]);
+                                    search.settle_numbers();
+                                    assert_eq!(
+                                        search.drawn_texts(),
+                                        ["Birds (2)", "Day (2)", "Best (2)"]
+                                    );
+
+                                    // Show Exports as Own Images, on and off, while Day and Best are folded.
+                                    for (old, new) in [(2, 3), (3, 2)] {
+                                        search.unfolded().clear();
+                                        search.window.loupe.toggle_exports_as_images();
+                                        assert_eq!(search.drawn_texts(), ["Birds"], "from {old}");
+                                        search.settle_numbers();
+                                        assert_eq!(
+                                            search.drawn_texts(),
+                                            [format!("Birds ({new})")]
+                                        );
+                                        search.unfold(&["Birds", "Day"]);
+                                        assert_eq!(
+                                            search.drawn_texts(),
+                                            [&format!("Birds ({new})"), "Day", "Best"]
+                                        );
+                                        search.settle_numbers();
+                                        assert_eq!(
+                                            search.drawn_texts(),
+                                            ["Birds", "Day", "Best"]
+                                                .map(|name| format!("{name} ({new})"))
+                                        );
+                                    }
+                                    // And with the editor's profile gone.
+                                    let mut chosen = search.window.loupe.settings.clone();
+                                    chosen.external_programs.clear();
+                                    search.window.loupe.save_settings_window(chosen);
+                                    assert_eq!(search.drawn_texts(), ["Birds", "Day", "Best"]);
+                                    search.settle_numbers();
+                                    assert_eq!(
+                                        search.drawn_texts(),
+                                        ["Birds (3)", "Day (3)", "Best (3)"]
+                                    );
+                                }
+
+                                #[test]
+                                fn a_groups_answer_from_before_the_catalog_was_off_is_not_shown() {
+                                    for again in EACH_WAY {
+                                        let Some(mut search) = SearchWindow::with_groups(
+                                            &format!("group-numbers-late-{again:?}"),
+                                            |list| birds("Dawn", false, list),
+                                        ) else {
+                                            return;
+                                        };
+                                        let images = search.starred_images();
+                                        search.show_catalog_mode();
+                                        // The groups are folded, so the first count is of Birds.
+                                        search.leave_count();
+                                        search.lose_catalog_now();
+                                        search.change_collection(
+                                            "Subject",
+                                            "Subject",
+                                            any(&[3, 5]),
+                                        );
+                                        search.open_again(again);
+                                        if again == Again::StartNew {
+                                            search.write_images(&images);
+                                        }
+                                        // The next count waits for the old answer.
+                                        assert!(search.sends_count(), "{again:?}: the old one");
+                                        assert_eq!(
+                                            search.drawn_texts(),
+                                            ["Birds", "Far"],
+                                            "{again:?}"
+                                        );
+                                        search.take_left_count();
+                                        assert_eq!(
+                                            search.drawn_texts(),
+                                            ["Birds", "Far"],
+                                            "{again:?}"
+                                        );
+                                        search.settle_numbers();
+                                        assert_eq!(
+                                            search.drawn_texts(),
+                                            ["Birds (3)", "Far (1)"],
+                                            "{again:?}"
+                                        );
+                                    }
+                                }
+
+                                // ---------- a very deep tree ----------
+
+                                #[test]
+                                fn ten_thousand_groups_in_each_other_get_their_numbers_one_after_the_other()
+                                 {
+                                    const DEPTH: usize = 10_000;
+                                    let Some(mut search) =
+                                        SearchWindow::with_collections("group-numbers-deep", &[])
+                                    else {
+                                        return;
+                                    };
+                                    search.write_deep_groups(DEPTH);
+                                    search.window.loupe.read_collections();
+                                    search.show_catalog_mode();
+                                    let ids: Vec<_> = search
+                                        .list()
+                                        .groups()
+                                        .iter()
+                                        .map(|group| group.id())
+                                        .collect();
+                                    search.unfolded().extend(ids);
+                                    search.window.loupe.collection_count_interval = Duration::ZERO;
+                                    // The collection, and then the two highest groups.
+                                    for (count, name) in
+                                        ["Deepest", "Group 1", "Group 2"].into_iter().enumerate()
+                                    {
+                                        assert!(search.sends_count(), "{name}");
+                                        until_named("the next number", || {
+                                            search.window.loupe.poll_catalog_queries();
+                                            !search
+                                                .window
+                                                .loupe
+                                                .collection_numbers
+                                                .count_unanswered()
+                                        });
+                                        let shapes = search.library_shapes();
+                                        let texts: Vec<_> = shapes
+                                            .iter()
+                                            .filter_map(|shape| match &shape.shape {
+                                                egui::Shape::Text(text) => Some(text.galley.text()),
+                                                _ => None,
+                                            })
+                                            .filter(|text| text.ends_with(" (1)"))
+                                            .collect();
+                                        assert_eq!(texts.len(), count + 1, "{texts:?}");
+                                        assert!(
+                                            texts.contains(&format!("{name} (1)").as_str()),
+                                            "{texts:?}"
+                                        );
+                                    }
+                                    search.lose_catalog();
+                                }
+                            }
                         }
 
                         /// T673: the numbers of the collections (ADR 0030 K-Q186, K-Q215, K-Q216).
@@ -78946,14 +79716,14 @@ mod tests {
 
                                 /// The end of a frame, as far as the numbers go; whether a count is now
                                 /// on its way.
-                                fn sends_count(&mut self) -> bool {
+                                pub(super) fn sends_count(&mut self) -> bool {
                                     let Window { ctx, loupe, .. } = &mut self.window;
                                     loupe.send_collection_numbers(ctx);
                                     loupe.collection_numbers.count_unanswered()
                                 }
 
                                 /// Counts until nothing is due, without the pause between two rounds.
-                                fn settle_numbers(&mut self) {
+                                pub(super) fn settle_numbers(&mut self) {
                                     self.window.loupe.collection_count_interval = Duration::ZERO;
                                     until_named("the collections' numbers", || {
                                         self.window.loupe.poll_catalog_queries();
@@ -78982,7 +79752,7 @@ mod tests {
                                 }
 
                                 /// Gives image `index` the stars.
-                                fn rate(&mut self, index: usize, stars: i8) {
+                                pub(super) fn rate(&mut self, index: usize, stars: i8) {
                                     let mut record = self.record(index);
                                     record.stars = Some(stars);
                                     self.write_changes(vec![Change::Upsert(record)]);
@@ -78990,7 +79760,7 @@ mod tests {
 
                                 /// When the end of a frame asks for the next frame; `Duration::MAX` for
                                 /// none. In a context of its own, which nothing else wakes.
-                                fn next_frame(&mut self) -> Duration {
+                                pub(super) fn next_frame(&mut self) -> Duration {
                                     let ctx = egui::Context::default();
                                     let delay = |end: &mut dyn FnMut(&egui::Context)| {
                                         let mut output = ctx
@@ -79007,7 +79777,7 @@ mod tests {
 
                                 /// Sends the next count and waits until its answer has been left, not
                                 /// taken: the worker has then closed the file.
-                                fn leave_count(&mut self) {
+                                pub(super) fn leave_count(&mut self) {
                                     self.settle_worker();
                                     let left = Arc::new(AtomicUsize::new(0));
                                     let queries = CatalogQueries::start(Box::new({
@@ -79023,12 +79793,12 @@ mod tests {
                                     });
                                 }
 
-                                fn photos(&self) -> CatalogPlace {
+                                pub(super) fn photos(&self) -> CatalogPlace {
                                     catalog_place(&self.window.dir.0.join("Photos")).unwrap()
                                 }
                             }
 
-                            fn in_folder(volume_key: &str, folder: &str) -> RuleSet {
+                            pub(super) fn in_folder(volume_key: &str, folder: &str) -> RuleSet {
                                 let rule = Rule::Folder {
                                     volume_key: volume_key.into(),
                                     folder: folder.into(),
@@ -79037,7 +79807,7 @@ mod tests {
                             }
 
                             /// A thumbnail can still be read in the folder.
-                            fn rename(from: &Path, to: &Path) {
+                            pub(super) fn rename(from: &Path, to: &Path) {
                                 until_named("the folder to be renamed", || {
                                     std::fs::rename(from, to).is_ok()
                                 });
@@ -79045,7 +79815,7 @@ mod tests {
 
                             /// An original with an export that a confirmed link hides under it, both with
                             /// 5 stars.
-                            fn linked_pair(search: &SearchWindow) -> Vec<Change> {
+                            pub(super) fn linked_pair(search: &SearchWindow) -> Vec<Change> {
                                 let record = |name: &str| ImageRecord {
                                     volume_key: OFFLINE.into(),
                                     folder: "Trip".into(),
@@ -79126,13 +79896,14 @@ mod tests {
                                 search.open_again(Again::Settings);
                                 search.show_catalog_mode();
                                 let loupe = &mut search.window.loupe;
-                                let NextCount::Send(count) = loupe
-                                    .collection_numbers
-                                    .next(Instant::now(), Duration::ZERO)
-                                else {
+                                let NextCount::Send(count) = loupe.collection_numbers.next(
+                                    Instant::now(),
+                                    Duration::ZERO,
+                                    |_| None,
+                                ) else {
                                     panic!("a count is due");
                                 };
-                                assert_eq!(count.rules, any(&[5]));
+                                assert_eq!(*count.sets, [any(&[5])]);
                                 loupe.apply_collection_number(count.number, Ok(1));
                                 assert!(!search.sends_count(), "no second collection to count");
                                 search.assert_rows(&["Later (cannot be opened)", "Now (1)"]);

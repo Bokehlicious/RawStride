@@ -929,7 +929,7 @@ fn draw_collection_rows(
             // The names stand under those of the catalog's rows without an icon.
             let text_x = icon_and_name_x(name_x, row_rect).1;
             let text = match row {
-                CollectionTreeRow::Group { row, .. } => &row.name,
+                CollectionTreeRow::Group { row, .. } => &row.text,
                 CollectionTreeRow::Collection(row) => &row.text,
             };
             let galley =
@@ -1037,7 +1037,7 @@ fn group_row(
     let id = ui.make_persistent_id(("library-collection-groups", row.id));
     let response = ui.interact(rect, id, egui::Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::TreeItem, ui.is_enabled(), selected, &row.name)
+        egui::WidgetInfo::selected(egui::Role::TreeItem, ui.is_enabled(), selected, &row.text)
     });
     let triangle = tree_triangle(ui, rect, id, triangle_x, ui.spacing().icon_width);
     let hovered = response.hovered() || triangle.hovered();

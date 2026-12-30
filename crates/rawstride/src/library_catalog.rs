@@ -9,6 +9,7 @@ use rawstride_catalog::{LibrarySummary, RootRow};
 
 use crate::catalog_tab::CatalogKind;
 use crate::catalog_volumes::{RootState, folder_on_letter, lies_under, moved_path, root_state};
+use crate::collection_numbers::NumberedRow;
 use crate::library::{Drive, DriveKind, folder_key};
 use crate::library_text::{
     CatalogRowText, catalog_folder_row_text, catalog_library_disk_name, catalog_row_text,
@@ -71,11 +72,15 @@ impl CollectionRow {
     /// cannot be opened has none.
     pub fn show_number(&mut self, images: Option<u64>) {
         if let Some(CatalogKind::Collection { name, .. }) = &self.kind {
-            self.text = match images {
-                Some(images) => collection_number_row_text(name, images),
-                None => collection_row_text(name, true),
-            };
+            self.text = numbered_text(name, images);
         }
+    }
+}
+
+fn numbered_text(name: &str, images: Option<u64>) -> String {
+    match images {
+        Some(images) => collection_number_row_text(name, images),
+        None => collection_row_text(name, true),
     }
 }
 
@@ -108,6 +113,8 @@ fn name_order(name: &str) -> (String, String) {
 pub struct GroupRow {
     pub id: GroupId,
     pub name: String,
+    /// The name, with the number of images while it is known.
+    pub text: String,
 }
 
 impl GroupRow {
@@ -140,6 +147,8 @@ pub struct CollectionTree {
     groups: Vec<GroupRow>,
     /// The rows of each group that holds something, and of the top level (`None`).
     levels: HashMap<Option<GroupId>, Vec<LevelRow>>,
+    /// Where each row is found: a group in `groups`, a collection in the rows of `collection_rows`.
+    at: HashMap<NumberedRow, usize>,
 }
 
 impl CollectionTree {
@@ -152,7 +161,9 @@ impl CollectionTree {
             tree.groups.push(GroupRow {
                 id: group.id(),
                 name: group.name().to_owned(),
+                text: numbered_text(group.name(), None),
             });
+            tree.at.insert(group.id().into(), index);
             let level = tree.levels.entry(group.place()).or_default();
             level.push(LevelRow::Group(index));
         }
@@ -162,6 +173,7 @@ impl CollectionTree {
             .map(|collection| (collection.id(), collection.place()))
             .collect();
         for (index, row) in rows.iter().enumerate() {
+            tree.at.insert(row.id.into(), index);
             let place = places.get(&row.id).copied().flatten();
             let level = tree.levels.entry(place).or_default();
             level.push(LevelRow::Collection(index));
@@ -172,6 +184,45 @@ impl CollectionTree {
     /// Whether there is neither a group nor a collection.
     pub fn is_empty(&self) -> bool {
         self.levels.is_empty()
+    }
+
+    /// Shows the number of images in one row of the tree or of `rows`, or its name alone while the
+    /// number is not known.
+    pub fn show_number(
+        &mut self,
+        rows: &mut [CollectionRow],
+        row: NumberedRow,
+        images: Option<u64>,
+    ) {
+        let Some(&index) = self.at.get(&row) else {
+            return;
+        };
+        match row {
+            NumberedRow::Collection(_) => {
+                if let Some(row) = rows.get_mut(index) {
+                    row.show_number(images);
+                }
+            }
+            NumberedRow::Group(_) => {
+                if let Some(row) = self.groups.get_mut(index) {
+                    row.text = numbered_text(&row.name, images);
+                }
+            }
+        }
+    }
+
+    /// `show_number` for every row.
+    pub fn show_numbers(
+        &mut self,
+        rows: &mut [CollectionRow],
+        number: impl Fn(NumberedRow) -> Option<u64>,
+    ) {
+        for row in rows {
+            row.show_number(number(row.id.into()));
+        }
+        for row in &mut self.groups {
+            row.text = numbered_text(&row.name, number(row.id.into()));
+        }
     }
 
     /// The rows to draw with their depths: those of a group follow it when it is `unfolded`.

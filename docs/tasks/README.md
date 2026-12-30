@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T721](T721-the-groups-numbers.md) | K10e: the groups' numbers | Open |
+| [T721](T721-the-groups-numbers.md) | K10e: the groups' numbers | Ready for review |
 | – | H2 task 3b waits for the owner's answer to Q-E33 (ADR 0032) | – |
 
 ## Writing a task (owner and reviewer)
