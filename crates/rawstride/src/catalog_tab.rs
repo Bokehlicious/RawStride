@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use rawstride_catalog::{
@@ -15,7 +16,7 @@ use crate::filter_values::ImagePosition;
 use crate::library::{display_name, list_names};
 use crate::meta_filter::{Condition, Field, Row};
 use crate::settings::ExternalProgram;
-use crate::smart_collections::CollectionId;
+use crate::smart_collections::{CollectionId, GroupId};
 use crate::sort::SortKey;
 use crate::tab_files::{CatalogEntry, CatalogFolder, TabFiles};
 use crate::{FileList, Tab};
@@ -45,6 +46,17 @@ pub enum CatalogKind {
         name: String,
         rules: RuleSet,
     },
+    /// A group of smart collections, known by its id; the rest is as last read.
+    Group {
+        id: GroupId,
+        name: String,
+        /// The rules of every collection in it, at any depth, in the order of the list of
+        /// collections, so that a move within the group leaves them the same.
+        sets: Arc<[RuleSet]>,
+        /// How many collections in it cannot be opened, so that their images are not among the
+        /// tab's (ADR 0030 K-Q225).
+        left_out: usize,
+    },
 }
 
 impl CatalogKind {
@@ -69,6 +81,7 @@ impl CatalogKind {
             Self::Missing => Scope::Missing,
             Self::Unreadable => Scope::Unreadable,
             Self::Collection { rules, .. } => Scope::Smart(rules),
+            Self::Group { sets, .. } => Scope::SmartGroup(sets),
         }
     }
 }
@@ -241,28 +254,44 @@ impl CatalogSearch {
         }
     }
 
-    /// Takes the name and the rules of `read`, this tab's collection as it now is. Returns
-    /// whether the rules are others.
+    pub fn group(&self) -> Option<GroupId> {
+        match &self.kind {
+            CatalogKind::Group { id, .. } => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// How many collections of this tab's group cannot be opened.
+    pub fn left_out(&self) -> usize {
+        match &self.kind {
+            CatalogKind::Group { left_out, .. } => *left_out,
+            _ => 0,
+        }
+    }
+
+    /// Takes the name and the rules of `read`, this tab's collection or group as it now is, and
+    /// how many collections a group leaves out. Returns whether the rules are others.
     pub fn take_collection(&mut self, read: &CatalogKind) -> bool {
-        let (
-            CatalogKind::Collection { id, name, rules },
-            CatalogKind::Collection {
-                id: read_id,
-                name: read_name,
-                rules: read_rules,
-            },
-        ) = (&mut self.kind, read)
-        else {
-            return false;
+        let others = match (&self.kind, read) {
+            (
+                CatalogKind::Collection { id, rules, .. },
+                CatalogKind::Collection {
+                    id: read_id,
+                    rules: read_rules,
+                    ..
+                },
+            ) if id == read_id => rules != read_rules,
+            (
+                CatalogKind::Group { id, sets, .. },
+                CatalogKind::Group {
+                    id: read_id,
+                    sets: read_sets,
+                    ..
+                },
+            ) if id == read_id => sets != read_sets,
+            _ => return false,
         };
-        if id != read_id {
-            return false;
-        }
-        name.clone_from(read_name);
-        let others = rules != read_rules;
-        if others {
-            rules.clone_from(read_rules);
-        }
+        self.kind.clone_from(read);
         others
     }
 

@@ -14,7 +14,7 @@ use crate::library_text::{
     CatalogRowText, catalog_folder_row_text, catalog_library_disk_name, catalog_row_text,
     collection_number_row_text, collection_row_text,
 };
-use crate::smart_collections::{CollectionId, SmartCollection};
+use crate::smart_collections::{CollectionId, GroupId, SmartCollection, SmartCollections};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CatalogRowId {
@@ -82,10 +82,7 @@ impl CollectionRow {
 /// The rows in the order of the library's folder names; equal names by their identity.
 pub fn collection_rows(collections: &[SmartCollection]) -> Vec<CollectionRow> {
     let mut collections: Vec<_> = collections.iter().collect();
-    collections.sort_by_cached_key(|collection| {
-        let name = collection.name();
-        (name.to_lowercase(), name.to_owned(), collection.id())
-    });
+    collections.sort_by_cached_key(|collection| (name_order(collection.name()), collection.id()));
     collections
         .into_iter()
         .map(|collection| CollectionRow {
@@ -98,6 +95,174 @@ pub fn collection_rows(collections: &[SmartCollection]) -> Vec<CollectionRow> {
             }),
         })
         .collect()
+}
+
+/// The order of the library's folder names.
+fn name_order(name: &str) -> (String, String) {
+    (name.to_lowercase(), name.to_owned())
+}
+
+/// The row of a group of smart collections (ADR 0030 K-Q188). What its tab shows is not kept here:
+/// `group_kinds` gathers it when a tab needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupRow {
+    pub id: GroupId,
+    pub name: String,
+}
+
+impl GroupRow {
+    pub fn selected(&self, kind: Option<&CatalogKind>) -> bool {
+        matches!(kind, Some(CatalogKind::Group { id, .. }) if *id == self.id)
+    }
+}
+
+/// A row as the section Collections draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CollectionTreeRow<'a> {
+    Group { row: &'a GroupRow, unfolded: bool },
+    Collection(&'a CollectionRow),
+}
+
+/// Where a row of a level is found.
+#[derive(Clone, Copy, Debug)]
+enum LevelRow {
+    /// In `CollectionTree::groups`.
+    Group(usize),
+    /// In the rows that `collection_rows` made.
+    Collection(usize),
+}
+
+/// The groups of the section Collections and what each level holds: groups first, then
+/// collections, each in the order of `collection_rows` (ADR 0030 K-Q191). Groups can lie in each
+/// other thousands deep, so nothing here is nested or recursive.
+#[derive(Debug, Default)]
+pub struct CollectionTree {
+    groups: Vec<GroupRow>,
+    /// The rows of each group that holds something, and of the top level (`None`).
+    levels: HashMap<Option<GroupId>, Vec<LevelRow>>,
+}
+
+impl CollectionTree {
+    /// `rows` are the rows that `collection_rows` made of the same list.
+    pub fn new(list: &SmartCollections, rows: &[CollectionRow]) -> Self {
+        let mut tree = Self::default();
+        let mut groups: Vec<_> = list.groups().iter().collect();
+        groups.sort_by_cached_key(|group| (name_order(group.name()), group.id()));
+        for (index, group) in groups.into_iter().enumerate() {
+            tree.groups.push(GroupRow {
+                id: group.id(),
+                name: group.name().to_owned(),
+            });
+            let level = tree.levels.entry(group.place()).or_default();
+            level.push(LevelRow::Group(index));
+        }
+        let places: HashMap<_, _> = list
+            .collections()
+            .iter()
+            .map(|collection| (collection.id(), collection.place()))
+            .collect();
+        for (index, row) in rows.iter().enumerate() {
+            let place = places.get(&row.id).copied().flatten();
+            let level = tree.levels.entry(place).or_default();
+            level.push(LevelRow::Collection(index));
+        }
+        tree
+    }
+
+    /// Whether there is neither a group nor a collection.
+    pub fn is_empty(&self) -> bool {
+        self.levels.is_empty()
+    }
+
+    /// The rows to draw with their depths: those of a group follow it when it is `unfolded`.
+    pub fn visible_rows<'a>(
+        &'a self,
+        rows: &'a [CollectionRow],
+        unfolded: &BTreeSet<GroupId>,
+    ) -> Vec<(usize, CollectionTreeRow<'a>)> {
+        let level = |place| self.levels.get(&place).into_iter().flatten();
+        let mut visible = Vec::new();
+        // The levels being gone through, each inside the one before it.
+        let mut open = vec![level(None)];
+        while let Some(mut rest) = open.pop() {
+            let Some(row) = rest.next() else {
+                continue;
+            };
+            let depth = open.len();
+            open.push(rest);
+            match *row {
+                LevelRow::Group(index) => {
+                    let Some(row) = self.groups.get(index) else {
+                        continue;
+                    };
+                    let unfolded = unfolded.contains(&row.id);
+                    visible.push((depth, CollectionTreeRow::Group { row, unfolded }));
+                    if unfolded {
+                        open.push(level(Some(row.id)));
+                    }
+                }
+                LevelRow::Collection(index) => {
+                    let row = rows.get(index).map(CollectionTreeRow::Collection);
+                    visible.extend(row.map(|row| (depth, row)));
+                }
+            }
+        }
+        visible
+    }
+}
+
+/// What the tab of each of the groups `wanted` shows; a group that is not in the list has none.
+/// The rules are gathered in the order of the list, never in the rows' order, so that a new name
+/// or a move within the group leaves them the same.
+pub fn group_kinds(
+    list: &SmartCollections,
+    wanted: impl IntoIterator<Item = GroupId>,
+) -> HashMap<GroupId, CatalogKind> {
+    let names: HashMap<_, _> = list
+        .groups()
+        .iter()
+        .map(|group| (group.id(), group.name()))
+        .collect();
+    let mut inside: HashMap<GroupId, Vec<GroupId>> = HashMap::new();
+    for group in list.groups() {
+        if let Some(place) = group.place() {
+            inside.entry(place).or_default().push(group.id());
+        }
+    }
+    let mut kinds = HashMap::new();
+    for id in wanted {
+        let Some(name) = names.get(&id) else {
+            continue;
+        };
+        let mut held = HashSet::from([id]);
+        let mut next = vec![id];
+        while let Some(at) = next.pop() {
+            let below = inside.get(&at).into_iter().flatten().copied();
+            next.extend(below.filter(|&group| held.insert(group)));
+        }
+        let mut sets = Vec::new();
+        let mut left_out = 0;
+        for collection in list.collections() {
+            if !collection
+                .place()
+                .is_some_and(|place| held.contains(&place))
+            {
+                continue;
+            }
+            match collection.rules() {
+                Some(rules) => sets.push(rules.clone()),
+                None => left_out += 1,
+            }
+        }
+        let kind = CatalogKind::Group {
+            id,
+            name: (*name).to_owned(),
+            sets: sets.into(),
+            left_out,
+        };
+        kinds.insert(id, kind);
+    }
+    kinds
 }
 
 impl CatalogRowId {

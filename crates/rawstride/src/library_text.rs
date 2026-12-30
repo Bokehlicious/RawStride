@@ -314,6 +314,9 @@ pub fn tab_blocked_text(blocked: TabBlocked) -> &'static str {
         TabBlocked::Filtered => {
             "This tab's collection matches any or none of its rules, so the tab's own search and filter cannot be added to it. Choose Show All to save the collection's rules alone."
         }
+        TabBlocked::Group => {
+            "This tab shows a group of collections. It cannot be saved as a collection, since no list of rules describes several collections."
+        }
     }
 }
 
@@ -747,6 +750,7 @@ mod tests {
             (TabBlocked::CollectionGone, "has been removed"),
             (TabBlocked::CollectionUnavailable, "cannot be read"),
             (TabBlocked::Filtered, "any or none of its rules"),
+            (TabBlocked::Group, "shows a group of collections"),
         ];
         for (blocked, part) in reasons {
             let text = tab_blocked_text(blocked);

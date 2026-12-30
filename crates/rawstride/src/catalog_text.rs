@@ -555,7 +555,9 @@ pub fn catalog_tab_title_text(kind: &CatalogKind, search: &str) -> String {
             format!("{month} {year}")
         }
         CatalogKind::Undated => "No Capture Date".to_owned(),
-        CatalogKind::Folder { name, .. } | CatalogKind::Collection { name, .. } => name.clone(),
+        CatalogKind::Folder { name, .. }
+        | CatalogKind::Collection { name, .. }
+        | CatalogKind::Group { name, .. } => name.clone(),
         CatalogKind::LastImport => "Last Import".to_owned(),
         CatalogKind::Missing => "Missing".to_owned(),
         CatalogKind::Unreadable => "Could Not Be Read".to_owned(),
@@ -586,6 +588,27 @@ pub fn catalog_search_no_hits_text() -> &'static str {
 /// A collection's tab without a search or a filter whose search has found nothing.
 pub fn collection_no_match_text() -> &'static str {
     "No image in the catalog matches the collection's rules."
+}
+
+/// A group's tab without a search or a filter whose search has found nothing (ADR 0030 K-Q225):
+/// the group holds `opened` collections that can be opened and `left_out` that cannot.
+pub fn group_no_match_text(opened: usize, left_out: usize) -> &'static str {
+    match (opened, left_out) {
+        (0, 0) => "There are no collections in this group.",
+        (0, _) => {
+            "No collection in this group can be opened. A newer version of RawStride may have made them."
+        }
+        _ => "No image in the catalog matches the rules of any collection in this group.",
+    }
+}
+
+/// Part of the status line of a group's tab (ADR 0030 K-Q225).
+pub fn group_left_out_text(count: usize) -> String {
+    if count == 1 {
+        format!("{count} collection left out: it cannot be opened")
+    } else {
+        format!("{count} collections left out: they cannot be opened")
+    }
 }
 
 pub fn catalog_searching_text() -> &'static str {
@@ -999,6 +1022,29 @@ mod tests {
         assert_eq!(
             collection_no_match_text(),
             "No image in the catalog matches the collection's rules."
+        );
+        for (opened, left_out, text) in [
+            (0, 0, "There are no collections in this group."),
+            (
+                0,
+                2,
+                "No collection in this group can be opened. A newer version of RawStride may have made them.",
+            ),
+            (
+                1,
+                2,
+                "No image in the catalog matches the rules of any collection in this group.",
+            ),
+        ] {
+            assert_eq!(group_no_match_text(opened, left_out), text);
+        }
+        assert_eq!(
+            group_left_out_text(1),
+            "1 collection left out: it cannot be opened"
+        );
+        assert_eq!(
+            group_left_out_text(12),
+            "12 collections left out: they cannot be opened"
         );
         assert_eq!(
             catalog_search_not_connected_text(1),

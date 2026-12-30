@@ -11,13 +11,14 @@ use rawstride::collection_window::RuleFolders;
 use rawstride::icons::{LibraryIcon, icon_colour, icon_of_drive, icon_shapes};
 use rawstride::library::{FolderList, Library, TreeRowKind};
 use rawstride::library_catalog::{
-    CatalogRow, CatalogRowAction, CatalogRowId, CollectionRow, LibraryCatalog,
+    CatalogRow, CatalogRowAction, CatalogRowId, CollectionRow, CollectionTree, CollectionTreeRow,
+    GroupRow, LibraryCatalog,
 };
 use rawstride::library_text::{LibraryText, catalog_opening_hover, library_text};
 use rawstride::{
     CatalogKind, CatalogState, CatalogText, CollectionId, ColumnState, Command, FolderText,
-    LibraryMode, Palette, ShellSettings, ViewMode, catalog_search_error_text, catalog_state_text,
-    catalog_text, command_text, palette,
+    GroupId, LibraryMode, Palette, ShellSettings, ViewMode, catalog_search_error_text,
+    catalog_state_text, catalog_text, command_text, palette,
 };
 use rawstride_catalog::CatalogError;
 #[cfg(windows)]
@@ -61,6 +62,10 @@ pub(crate) enum LibraryAction {
     /// "Edit…" and "Remove…" on a collection (ADR 0030 K-Q181, K-Q185).
     EditCollection(CollectionId),
     RemoveCollection(CollectionId),
+    /// A group's triangle, which folds and unfolds it, and its name, which opens its tab and never
+    /// folds it (ADR 0030 K-Q189).
+    ToggleGroup(GroupId),
+    OpenGroup(GroupId),
     /// A triangle in the tree.
     Toggle(PathBuf),
     ToggleCatalogRow(CatalogRowId),
@@ -488,8 +493,9 @@ pub(crate) struct CatalogLibraryView<'a> {
     pub(crate) mode: LibraryMode,
     pub(crate) switch_held: bool,
     pub(crate) rows: Option<&'a Result<Vec<CatalogRow>, CatalogError>>,
-    /// The Collections section's rows, or why they could not be read; no section without either.
-    pub(crate) collections: Option<Result<&'a [CollectionRow], &'a str>>,
+    /// The Collections section's collections and groups, or why they could not be read; no section
+    /// without either.
+    pub(crate) collections: Option<Result<(&'a [CollectionRow], &'a CollectionTree), &'a str>>,
     pub(crate) expansion: &'a LibraryCatalog,
     pub(crate) scroll_to: Option<&'a CatalogRowId>,
     pub(crate) active_kind: Option<&'a CatalogKind>,
@@ -604,18 +610,21 @@ pub(crate) fn draw_library(
                     column_note(ui, text);
                     false
                 }
-                Some(Ok([])) => {
+                Some(Ok((_, tree))) if tree.is_empty() => {
                     column_note(ui, library_text(LibraryText::NoCollections));
                     false
                 }
-                Some(Ok(rows)) => pointer.show(
+                Some(Ok((rows, tree))) => pointer.show(
                     ui,
                     section,
                     egui::ScrollArea::both()
                         .id_salt("library-collections")
                         .max_height(height * LIST_HEIGHT_SHARE)
                         .auto_shrink([false, true]),
-                    |ui, _| draw_collection_rows(ui, rows, catalog.active_kind, &colours, actions),
+                    |ui, _| {
+                        let rows = tree.visible_rows(rows, &shell.unfolded_groups);
+                        draw_collection_rows(ui, rows, catalog.active_kind, &colours, actions)
+                    },
                 ),
             },
             LibrarySection::Folders => pointer.show(
@@ -898,11 +907,11 @@ fn draw_catalog_rows(
 }
 
 /// The rows of the Collections section (ADR 0030 K-Q179), as `draw_catalog_rows` draws the
-/// catalog's, without triangle and icon. A collection that cannot be opened has a weak row that
-/// opens nothing; it can be removed and not edited.
+/// catalog's, without icon; only a group has a triangle, also an empty one. A collection that
+/// cannot be opened has a weak row that opens nothing; it can be removed and not edited.
 fn draw_collection_rows(
     ui: &mut egui::Ui,
-    rows: &[CollectionRow],
+    rows: Vec<(usize, CollectionTreeRow<'_>)>,
     active_kind: Option<&CatalogKind>,
     colours: &Palette,
     actions: &mut Vec<LibraryAction>,
@@ -910,27 +919,50 @@ fn draw_collection_rows(
     ui.spacing_mut().item_spacing.y = 0.0;
     let height = ui.spacing().interact_size.y;
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let (_, name_x) = tree_row_layout(0, TREE_INDENT, ui.spacing().icon_width);
+    let triangle_width = ui.spacing().icon_width;
     let mut width = ui.available_width();
     let row_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
-    // The names stand under those of the catalog's rows without an icon.
-    let text_x = icon_and_name_x(name_x, row_rect).1;
     let rows: Vec<_> = rows
-        .iter()
-        .map(|row| {
-            let galley = ui.painter().layout_no_wrap(
-                row.text.clone(),
-                font.clone(),
-                egui::Color32::PLACEHOLDER,
-            );
+        .into_iter()
+        .map(|(depth, row)| {
+            let (triangle_x, name_x) = tree_row_layout(depth, TREE_INDENT, triangle_width);
+            // The names stand under those of the catalog's rows without an icon.
+            let text_x = icon_and_name_x(name_x, row_rect).1;
+            let text = match row {
+                CollectionTreeRow::Group { row, .. } => &row.name,
+                CollectionTreeRow::Collection(row) => &row.text,
+            };
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(text.clone(), font.clone(), egui::Color32::PLACEHOLDER);
             width = tree_row_width(width, text_x + galley.size().x);
-            (row, galley)
+            (row, triangle_x, text_x, galley)
         })
         .collect();
 
     let mut has_focus = false;
-    for (row, galley) in rows {
+    for (row, triangle_x, text_x, galley) in rows {
         let (_, rect) = ui.allocate_space(egui::vec2(width, height));
+        let text_y = rect.center().y - galley.size().y / 2.0;
+        let name = egui::pos2(rect.left() + text_x, text_y);
+        let row = match row {
+            CollectionTreeRow::Collection(row) => row,
+            CollectionTreeRow::Group { row, unfolded } => {
+                let selected = row.selected(active_kind);
+                let (response, triangle) =
+                    group_row(ui, row, rect, triangle_x, selected, colours, actions);
+                has_focus |= response.has_focus() || triangle.has_focus();
+                let contents = TreeContents {
+                    row: response,
+                    triangle: Some((triangle, unfolded)),
+                    icon: None,
+                    name,
+                    galley,
+                };
+                contents.paint(ui, selected, colours);
+                continue;
+            }
+        };
         let id = ui.make_persistent_id(("library-collections", row.id));
         // As a favourite that is not found: a hover text and no action.
         let sense = if row.kind.is_some() {
@@ -962,9 +994,7 @@ fn draw_collection_rows(
         } else {
             colours.weak_text
         };
-        let text_y = rect.center().y - galley.size().y / 2.0;
-        ui.painter()
-            .galley(egui::pos2(rect.left() + text_x, text_y), galley, colour);
+        ui.painter().galley(name, galley, colour);
         has_focus |= library_focus_outline(ui, &response, colours, selected);
         response.context_menu(|ui| {
             let button = egui::Button::new(library_text(LibraryText::EditCollection));
@@ -991,6 +1021,34 @@ fn draw_collection_rows(
         }
     }
     has_focus
+}
+
+/// The row of a group of collections without its contents, and its triangle. A click on the
+/// triangle folds and unfolds; one on the rest of the row opens the group.
+fn group_row(
+    ui: &mut egui::Ui,
+    row: &GroupRow,
+    rect: egui::Rect,
+    triangle_x: f32,
+    selected: bool,
+    colours: &Palette,
+    actions: &mut Vec<LibraryAction>,
+) -> (egui::Response, egui::Response) {
+    let id = ui.make_persistent_id(("library-collection-groups", row.id));
+    let response = ui.interact(rect, id, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::TreeItem, ui.is_enabled(), selected, &row.name)
+    });
+    let triangle = tree_triangle(ui, rect, id, triangle_x, ui.spacing().icon_width);
+    let hovered = response.hovered() || triangle.hovered();
+    paint_folder_row(ui, rect, selected, hovered, colours);
+    if triangle.clicked() {
+        actions.push(LibraryAction::ToggleGroup(row.id));
+    }
+    if response.clicked() {
+        actions.push(LibraryAction::OpenGroup(row.id));
+    }
+    (response, triangle)
 }
 
 pub(crate) fn tree_row_layout(depth: usize, indent: f32, triangle_width: f32) -> (f32, f32) {

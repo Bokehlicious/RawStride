@@ -10,6 +10,7 @@
 //! its sections' states (ADR 0017 §2.1, U4, T135), and the sort order of the tabs (ADR 0017
 //! §6.1, U14, T138).
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Write};
 use std::ops::RangeInclusive;
@@ -30,6 +31,7 @@ use crate::import::ImportForm;
 use crate::shell::{
     ColumnState, DEFAULT_LEFT_WIDTH, DEFAULT_RIGHT_WIDTH, KEY_ACTION_WIDTH_DEFAULT, Theme,
 };
+use crate::smart_collections::GroupId;
 use crate::sort::{SortKey, SortOrder};
 use crate::tabs::LibraryMode;
 
@@ -159,6 +161,8 @@ const LIBRARY_MODE: &str = "library_mode";
 /// The keys of the library's sections (T135, U4-Q7).
 const LIBRARY_CATALOG: &str = "library_catalog";
 const LIBRARY_COLLECTIONS: &str = "library_collections";
+/// The identities of the groups unfolded in the section Collections (ADR 0030 K-Q191).
+const UNFOLDED_COLLECTION_GROUPS: &str = "unfolded_collection_groups";
 const LIBRARY_FOLDERS: &str = "library_folders";
 const LIBRARY_FAVOURITES: &str = "library_favourites";
 const LIBRARY_RECENT: &str = "library_recent";
@@ -360,6 +364,8 @@ pub struct ShellSettings {
     pub library_folders: ColumnState,
     pub library_favourites: ColumnState,
     pub library_recent: ColumnState,
+    /// The groups unfolded in the section Collections, by identity (ADR 0030 K-Q191).
+    pub unfolded_groups: BTreeSet<GroupId>,
     /// The Tasks section under the library (T140, U5-Q1).
     pub library_tasks: ColumnState,
     /// The sort order of every tab (U14-Q3, T138): `sort` and `sort_descending`.
@@ -479,6 +485,7 @@ impl Default for ShellSettings {
             library_folders: ColumnState::Open,
             library_favourites: ColumnState::Open,
             library_recent: ColumnState::Open,
+            unfolded_groups: BTreeSet::new(),
             // The Tasks section open (U5-Q1).
             library_tasks: ColumnState::Open,
             // File-name order, ascending: the order before T138 (U14-Q1).
@@ -822,6 +829,20 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                 },
                 None => problems.push(bad("open or collapsed")),
             },
+            UNFOLDED_COLLECTION_GROUPS => {
+                for id in value.split(',').map(str::trim) {
+                    match GroupId::parse(id) {
+                        Some(id) => {
+                            shell.unfolded_groups.insert(id);
+                        }
+                        None => problems.push(format!(
+                            "settings file {}, line {number}: bad identity \"{id}\" in {key} \
+                             (expected a whole number from 1), skipped",
+                            path.display()
+                        )),
+                    }
+                }
+            }
             // A value that cannot be read or lies outside its range keeps that value's default
             // (W3-Q7, T317).
             SHARPEN_AMOUNT => match parse_sharpen_amount(value) {
@@ -1165,6 +1186,17 @@ fn shell_lines(shell: &ShellSettings) -> String {
         column_value(shell.library_recent),
         column_value(shell.library_tasks)
     ));
+    if !shell.unfolded_groups.is_empty() {
+        let ids: Vec<_> = shell
+            .unfolded_groups
+            .iter()
+            .map(GroupId::to_string)
+            .collect();
+        text.push_str(&format!(
+            "{UNFOLDED_COLLECTION_GROUPS} = {}\n",
+            ids.join(", ")
+        ));
+    }
     text.push_str(&format!(
         "{SORT} = {}\n{SORT_DESCENDING} = {}\n",
         sort_key_value(shell.sort.key),
@@ -2217,6 +2249,10 @@ mod tests {
             library_folders: ColumnState::Collapsed,
             library_favourites: ColumnState::Collapsed,
             library_recent: ColumnState::Collapsed,
+            unfolded_groups: ["3", "12", "18446744073709551615"]
+                .into_iter()
+                .filter_map(crate::GroupId::parse)
+                .collect(),
             library_tasks: ColumnState::Collapsed,
             sort: SortOrder {
                 key: SortKey::Capture,
@@ -2814,6 +2850,43 @@ mod tests {
             assert_one_problem_on_line(&problems, 3);
             assert!(problems[0].contains(key), "{problems:?}");
             assert_eq!(settings.shell, ShellSettings::default(), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_unfolded_groups_are_one_line_and_a_bad_identity_is_skipped() {
+        let group = |id| crate::GroupId::parse(id).unwrap();
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.txt");
+        let mut settings = Settings::default();
+        for (ids, line) in [
+            (vec![], None),
+            (vec!["12", "3"], Some("unfolded_collection_groups = 3, 12")),
+        ] {
+            settings.shell.unfolded_groups = ids.into_iter().map(group).collect();
+            save_settings(&path, &settings).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut lines = text.lines();
+            let found = lines.find(|line| line.starts_with("unfolded_collection_groups"));
+            assert_eq!(found, line);
+            let (loaded, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(loaded, settings);
+        }
+
+        let (_dir, path) = TempDir::with_file(
+            "# RawStride\ncreate_iim = true\n\
+             unfolded_collection_groups = 7, 0, Birds, 07, -1, 2\n",
+        );
+        let (loaded, problems) = load_settings(&path);
+        assert_eq!(
+            loaded.shell.unfolded_groups,
+            [group("2"), group("7")].into()
+        );
+        assert!(loaded.create_iim);
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        for (problem, bad) in problems.iter().zip(["0", "Birds", "07", "-1"]) {
+            assert!(problem.contains("line 3") && problem.contains(&format!("\"{bad}\"")));
         }
     }
 

@@ -202,6 +202,8 @@ pub enum TabBlocked {
     CollectionUnavailable,
     /// The tab narrows a collection that matches any or none of its rules.
     Filtered,
+    /// No one set of rules describes the collections of a group (ADR 0030 K-Q226).
+    Group,
 }
 
 /// The rules of a new collection that finds what a tab shows; none for a tab without a search or a
@@ -297,6 +299,12 @@ pub fn tab_rules(
         | CatalogKind::LastImport
         | CatalogKind::Missing
         | CatalogKind::Unreadable => Err(TabBlocked::NoRule),
+        CatalogKind::Group {
+            id: _,
+            name: _,
+            sets: _,
+            left_out: _,
+        } => Err(TabBlocked::Group),
         CatalogKind::Collection {
             id,
             name: _,

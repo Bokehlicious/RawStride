@@ -21,6 +21,7 @@ use rawstride_core::{
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -78,6 +79,20 @@ pub struct CollectionId(u64);
 /// The identity of a group, from the same series as the collections'.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct GroupId(u64);
+
+impl GroupId {
+    /// The identity that `Display` writes; `None` for any other text.
+    pub fn parse(text: &str) -> Option<Self> {
+        let id: u64 = text.parse().ok()?;
+        (id >= 1 && id.to_string() == text).then_some(Self(id))
+    }
+}
+
+impl fmt::Display for GroupId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// A group of smart collections and other groups (ADR 0030 K-Q188).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1600,6 +1615,25 @@ mod tests {
         let id = found.next().unwrap().id();
         assert!(found.next().is_none(), "{name}");
         id
+    }
+
+    #[test]
+    fn a_groups_identity_is_read_only_as_it_is_written() {
+        for text in ["1", "18446744073709551615"] {
+            assert_eq!(GroupId::parse(text).unwrap().to_string(), text);
+        }
+        for text in [
+            "",
+            "0",
+            "01",
+            "+1",
+            "-1",
+            "1.0",
+            " 1",
+            "18446744073709551616",
+        ] {
+            assert_eq!(GroupId::parse(text), None, "{text}");
+        }
     }
 
     fn collection(list: &SmartCollections, name: &str) -> CollectionId {
