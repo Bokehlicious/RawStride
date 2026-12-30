@@ -721,3 +721,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T722](T722-making-and-renaming-groups.md) | K10e: making and renaming groups |
 | [T723](T723-moving-and-removing-groups.md) | K10e: moving and removing groups |
 | [T724](T724-what-to-write-places-and-persons.md) | H2: what to write in places, persons and other structures |
+| [T725](T725-which-old-entry-a-place-comes-from.md) | H2: which old place, person or artwork a changed one comes from |
