@@ -103,7 +103,7 @@ by being read.
    - K-Q225–K-Q227: a collection that cannot be opened, an empty group, saving from the tab, and the
      tab of a removed group.
 
-   **3b. The groups' numbers** (`rawstride`: `collection_numbers.rs`, the catalog's worker). The user notices: the
+   **3b. The groups' numbers** (T721; `rawstride`: `collection_numbers.rs`, the catalog's worker). The user notices: the
    number in brackets after a group's name, the same as its tab's.
    - A row inside a folded group is not seen, so it is not counted (K-Q216), and it never holds up a round.
      A collection's own number never waits for all groups' to be counted.
