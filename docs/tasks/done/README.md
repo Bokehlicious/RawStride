@@ -720,3 +720,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T721](T721-the-groups-numbers.md) | K10e: the groups' numbers |
 | [T722](T722-making-and-renaming-groups.md) | K10e: making and renaming groups |
 | [T723](T723-moving-and-removing-groups.md) | K10e: moving and removing groups |
+| [T724](T724-what-to-write-places-and-persons.md) | H2: what to write in places, persons and other structures |

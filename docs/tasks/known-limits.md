@@ -66,6 +66,11 @@ dropped is removed; git history and `done/` keep it.
   text, or an ordered list, ExifTool warns `[minor] Fixed incorrect list type` at the write, and the safe write
   refuses warnings it does not know. Tried on a made-up file (T716); not seen in a real one. Accepting the
   warning is the owner's choice, as ADR 0007 D17–D19.
+- **A product's Identifier is not saved.** *You notice:* a message that the image was not saved when Identifier is
+  filled in for a product in Product Shown; the file is as it was. *Details:* ExifTool leaves the field out and
+  warns that it is not a list, and the safe write refuses warnings it does not know. Seen with ExifTool on a
+  made-up file (T724), not tried in RawStride. It goes for a RAW file with ADR 0032 H2's task 4b, for a JPEG, TIFF
+  or DNG with H6 and H7.
 - **A keyword shortened to exactly its first 64 bytes is not saved.** *You notice:* when that is the only change of
   the keywords, the long one is still there, without a message. *Details:* `set_if_changed` counts the text and its
   cut form in IIM as equal. Read in the code, not tried (T711's cold read).
