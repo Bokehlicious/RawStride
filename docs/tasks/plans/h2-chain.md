@@ -90,7 +90,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
 ## Part H2b: the writing
 
 3. **The split (owner, 2026-12-25):** **3a** (T706, done 2026-12-25) everything but structures; **3b** structures that get a value (Q-E33, decided by the owner 2026-12-30). Until 3b
-   is done such a write goes to ExifTool. 3b must be done before H9. What T706's cold read found for it is in its own section below.
+   is done such a write goes to ExifTool. 3b must be done before H9. It is three tasks, 3b1 to 3b3 (owner, 2026-12-30). What T706's cold read found for it is in its own section below.
    **What to write, in RawStride's own form** (`write_plan.rs`, `capture_time.rs`, `edit.rs`). Each plan for a sidecar
    also holds its XMP changes as values, beside ExifTool's arguments. Nothing uses them yet.
    - Test: for every property and every kind of write, the values and the arguments say the same thing. A new
@@ -201,6 +201,27 @@ The reviewer has opened the code behind 1, 2, 4 and 5. Points 2 and 6 were writt
 7. **Dates and coordinates in a structure** as T706 point 3. A Location's coordinate may have an exponent. The Licensor's two telephone types also get the PLUS prefix.
 8. **Tests:** with ExifTool also an existing sidecar with an entry of only unknown fields before a known one. For 4b: the number and the values of the old entries are compared
    with the engine's before `from` is used.
+
+### 3b in three tasks (owner, 2026-12-30, after T724's cold read)
+
+- **3b1** (T724): the reading keeps the sidecar's own structures, an edit can carry where its entries come from, and the plan gives structures as values.
+- **3b2:** which old entry is used, settled against the sidecar's bytes by a function without files that 4b will call, and the report for 4c. In the metadata crate, in a module of its own.
+- **3b3:** the metadata window gives the numbers, for the window's own image only. The other marked images follow the pairing in point 2 (c).
+
+What 3b2 must hold, from the cold read. Where it says more than point 2 above, this counts:
+
+1. **Numbers and removals are used only when the whole list in the file is the one that was read:** as many entries, in the same order, each with the same known content and the same unknown details. Else the whole list is
+   left as it is and named in the report (owner, 2026-12-30). Values are compared as read and not as text: `55,42.5N` is `55.7083333333333` with a stated tolerance, and `125/10` is `12.5`.
+2. **A known field that could not be read counts as an unknown detail** in every rule: a list whose old entry has one, and no pair, is left as it is.
+3. **The engine removes every known field that is not given.** So its own fields in each old entry are compared with the reading. A field that only the file has, or has twice under two namespaces' names, makes the list be left as it is.
+4. **A position is never half saved.** When the list of places is left as it is but the edit sets or removes the image's position, only the position in the file's first entry is changed. The position always goes in the
+   file's first entry, since that is the only one the reading looks in (`location_position`, `reconcile.rs`), also when that entry has only unknown details.
+5. **Three outcomes for a property:** changes for the engine, left as it is, or cannot be given (the engine calls it unchangeable, or an entry has another form than the table's), and then ExifTool makes the whole write.
+6. **The report** gives a detail that is a list or a structure in a readable form too, not only one text.
+7. **Tests:** an entry added, removed or moved by another program since the reading, also among entries that look alike; a wrong date in an entry without a pair; a field with a known name in another namespace; a position together with a
+   list that is left; and over many made-up lists, every old field is kept, changed or removed by the edit, or in the report, and never in another entry.
+
+Today's fault, seen by the cold read with ExifTool: when a template sets City and a later place has only unknown details, an empty entry is left in its place, and RawStride then cannot read the list. It goes with 4b.
 
 ## Edge cases gone through (`reviewing.md` §6)
 

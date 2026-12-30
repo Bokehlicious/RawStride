@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T724](T724-what-to-write-places-and-persons.md) | H2: what to write in places, persons and other structures | Blocked |
+| [T724](T724-what-to-write-places-and-persons.md) | H2: what to write in places, persons and other structures | Open |
 
 ## Writing a task (owner and reviewer)
 
