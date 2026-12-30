@@ -117,6 +117,14 @@ newest release) and ExifTool 13.68. ExifTool 13.69 (2026-12-15) has no security 
 3.2.2 (2026-12-17) has no security fixes: its fixes are in TJBench and in how the TurboJPEG API
 reports errors. The two LibRaw CVEs above are still open.
 
+**Exception for 0.13.0** (the owner, 2026-12-30): it is released with LibRaw 0.22.3 (still the
+newest release), ExifTool 13.68 and the same libjpeg-turbo. The changes listed for ExifTool 13.69
+to 13.72 name no security fix, but some possible hangs are fixed. libjpeg-turbo's fixes up to 3.2.3
+are in functions or settings that RawStride was not found to use. The two LibRaw CVEs above are
+still open. It is also released without the hand check of ADR 0030 K10e (groups of smart
+collections); what was changed in saving metadata since 2026-12-26 (T708–T711, T716) has only been
+tested automatically.
+
 1. The `[Unreleased]` section of [`CHANGELOG.md`](../CHANGELOG.md) is renamed to
    `[<version>] - <date>`, with an empty `[Unreleased]` above it.
 2. `main` is fast-forwarded to that commit and pushed, and its CI run is green. The release
