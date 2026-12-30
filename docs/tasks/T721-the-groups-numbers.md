@@ -10,16 +10,20 @@
 - **Looks like:** a collection's row with its number (`collection_number_row_text`).
 - **What:**
   1. **The number** is `smart_group_number`'s for the contents that `group_kinds` gathers, with the saved editor profiles and Show
-     Exports as Own Images: each image once, so it is not the sum of the collections'. The tab's title has none.
+     Exports as Own Images: each image once, so it is not the sum of the collections'. The tab's title has none. The
+     screen reader's name of the row is its text with the number.
      - A group with a collection that cannot be opened, at any depth, has no number and is not counted (K-Q225).
      - A group without any collection has 0, without asking the worker.
      - A failed count shows no number and is tried again as a collection's, also when the group is too large for SQLite.
   2. **The same rounds** as the collections (`CollectionNumbers`): one count at a time, counted again after the
      same writes and settings, the old number staying meanwhile, the same pace. Of those that are due, collections go
-     before groups; each of both is still reached before any is counted a second time.
+     before groups, and a failed count tried again goes after everything else; each of both is still reached before any is
+     counted a second time.
   3. **Only rows that are drawn** (K-Q216): a collection or a group inside a folded group is not counted and holds up no
      round. Its number is kept; unfolded again, it is shown and counted again when a write has come since. A count already
      sent is let finish. Folding and unfolding ask for no search and no frame beyond the click's.
+     - A folded entry, also one never counted or failed, asks for no frame. Which entries are unfolded is worked out again
+       only when the list or the unfolded groups differ from last time. A group's text is kept in its row.
   4. **Changed contents** take the number away at once, also a folded group's: when a collection in the group, at any depth,
      is made, removed, gets other rules, can no longer be opened, is moved in or out, or its Folder rule follows a folder. The same for every group
      above it. An answer to the old contents is thrown away.
@@ -29,6 +33,11 @@
   6. **A very deep tree** (10,000 groups in each other, all unfolded): the window does not wait. Contents are gathered for the one
      count that is sent, not for every group at once, and after a change of the list the groups that it
      concerns are found without gathering each group's contents.
+     - `CollectionNumbers` gives each collection a revision, new whenever its rules or whether it can be opened change. One pass
+       from the deepest groups up, without recursion, gives each group a 128-bit sum of hashes of (identity, revision), how
+       many collections it holds and how many cannot be opened. A group whose sum or counts differ from before loses its
+       number, and its count under way is refused. Moves within and new names leave them equal.
+     - Entries are found through a map, and an answer rewrites only its own row.
 - **Tests to add:**
   - through the drawing: a group's number equals the images its newly opened tab shows: collections that overlap, an
     export hidden under its original in another collection, groups in groups, 0 for an empty one, none with a collection that
@@ -38,12 +47,15 @@
   - in a folded group: no count is sent, the round goes on without it; unfolded, the old number and then the new;
   - in plain Rust with a made-up clock (as T673's): collections before groups; each reached while writes keep coming; a
     group that fails holds up nothing; folded in the middle of a round;
-  - the settings, the catalog turned off and on during a group's count, and a count stopped by a search;
-  - 10,000 groups in each other: one number after the other, no crash.
+  - the settings; the catalog turned off and on during a group's count (`leave_count`); in `catalog_query.rs` a group's count
+    stopped by a search;
+  - 10,000 groups in each other: the first three numbers come, one after the other, no crash.
 - **Not in this task:** making, moving, renaming and removing in the program, the glossary, the change log (task 4); a faster
   count.
 - **Rules:** `AGENTS.md` §3, §5 and §7; `README.md` rules 13 and 14; `docs/TESTING.md` §4.8. Existing tests keep their assertions,
-  except where one compares a group's row text or builds a whole struct that changes.
+  except where one compares a group's row text; those that build `CollectionCount` or call `next` and `set_collections` may follow a
+  changed type or signature, with the same expected values. In
+  `folding_leaves_the_file_of_collections_as_it_is_and_the_numbers_of_folded_rows` the group is unfolded before the counting.
 - **Done when:** `.\tools\check.ps1` is all OK and `git diff --stat` shows only the files above and this task's file.
 
 ## Log
@@ -51,3 +63,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-30 | Blocked | Added, task 3b of the chain. Waits for its cold read |
+| 2026-12-30 | Blocked | Cold read (a fresh agent; the reviewer checked its findings in the code). Written in: how the groups that a change concerns are found; an old test that counted in a folded group; no endless frames for folded entries; failed counts last; the screen reader's name; the tests. One question to the owner: how long a collection's number may wait for the groups' in a round |
