@@ -116,7 +116,7 @@ by being read.
    Smart Collection… and New Group…; the field Group in the collection's window; Rename… on a group (K-Q190, K-Q223, K-Q228).
    - Chain review: two collections with one name are named as two (`save_followed_folders` joins them today).
    - The window of a collection keeps its group when only the rules are changed.
-   **4b. Moving and removing** (`rawstride`: as 4a). The user notices: Move to Group… on a collection and on a group;
+   **4b. Moving and removing** (T723; `rawstride`: as 4a). The user notices: Move to Group… on a collection and on a group;
    Remove… on a group (K-Q192, K-Q224, K-Q227).
    - Looks like: 4a's list of groups; the question of Remove… on a collection.
    - Move to Group… works for a collection that cannot be opened and leaves its rules as they are in the file. It is
