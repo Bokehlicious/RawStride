@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T725](T725-which-old-entry-a-place-comes-from.md) | H2: which old place, person or artwork a changed one comes from | Blocked |
+| [T725](T725-which-old-entry-a-place-comes-from.md) | H2: which old place, person or artwork a changed one comes from | Open |
 
 ## Writing a task (owner and reviewer)
 

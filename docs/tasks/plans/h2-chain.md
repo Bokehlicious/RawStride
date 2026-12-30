@@ -221,6 +221,9 @@ What 3b2 must hold, from the cold read. Where it says more than point 2 above, t
 7. **Tests:** an entry added, removed or moved by another program since the reading, also among entries that look alike; a wrong date in an entry without a pair; a field with a known name in another namespace; a position together with a
    list that is left; and over many made-up lists, every old field is kept, changed or removed by the edit, or in the report, and never in another entry.
 
+Changed by T725's cold read: point 1 compares the window's reading with the write's own, both ExifTool's, exactly; points 3 and 4 as T725 has them. For **4b**: the function gets the write's own reading; when ExifTool is to make the write, the
+properties that were to be left are put back as they were read (`Metadata::restore`), the position too, and the write is planned anew.
+
 From T724's build:
 
 - **3b2:** an edit without numbers, or with numbers that cannot be right, gives every field as new, also those nobody edited. 3b2 must pair the entries, and compare their fields with the old ones, before the values are used.
