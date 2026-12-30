@@ -111,8 +111,8 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    From T706: an edit that sets a position also sets Location Created, a structure, so it cannot be given until 3b.
    From Q-E33: the write reports what was kept in a changed entry, by name and value, and the lists left as they were; 4c shows it, once
    for the whole write, with a list of the images when they are many. When ExifTool makes the write instead (Q-E24), nothing is said to be kept.
-   Before 3b is written, the owner's own sidecars are counted by a script that only reads: how many hold unknown details in a place, a person
-   or an artwork, and what they are called. If it is common, Q-E33's question is taken up again.
+   The owner's own sidecars are counted by a script that only reads: how many hold unknown details in a place, a person
+   or an artwork, and what they are called. If it is common, Q-E33's question is taken up again. It was to be done before 3b; the owner let it wait (2026-12-30).
 4. **From T706, 4b:** a plan gives the removal of image regions, which the engine refuses (`NotWritten`); ExifTool then makes the write.
    **RawStride writes the copy** (`safe_write.rs`: the inner seam, a writer and a verifier; `settings.rs`).
    - The split: **4a** the comparison before the replace, for ExifTool's writing too; it
@@ -191,7 +191,7 @@ The reviewer has opened the code behind 1, 2, 4 and 5. Points 2 and 6 were writt
    Clearing the whole property removes everything in it. The same rule in the nested lists of a paired entry.
    (d) A single structure (Creator's Contact Info) always keeps what is unknown in it. It has no Add and Remove, so its details go only when its fields
    are emptied and saved, and the notice says that.
-   Proposed by the reviewer, for the owner with task 3b: an entry whose texts are all emptied counts as removed.
+   An entry whose texts are all emptied counts as removed (owner, 2026-12-30).
 3. **An old entry with only unknown fields** is read as empty and dropped by the editor. It is not one the user removed: it is given with its `from` and no fields, before the entry
    that followed it. It goes when the whole property is cleared.
 4. **A field that was not edited is given as kept**, at every depth (the chain asks for it; Q-E27): else untouched coordinates are rewritten.
