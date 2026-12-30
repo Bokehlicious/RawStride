@@ -680,6 +680,9 @@ under the headings below; not asked about again unless seen in use.
   the catalog is off, in another RawStride window, or just before closing stays in the catalog as
   Missing until Remove from Catalog… takes it out. (T468's review.) A task only if seen in
   use.
+- **More than about 1,000 smart collections in one group.** *You notice:* the group's tab shows an error instead of
+  images; the collections' own tabs work. *Details:* one search asks for all of them, and SQLite limits how deep it
+  can be. Never a part of the images. (T720's extra review.) A task only if seen in use.
 - **A smart collection's folder when RawStride is closed in the moment the folder is renamed.** *You notice:*
   the collection finds nothing there, and its window says that the folder was not found; choose the
   folder again. *Details:* the folder can get its new name after RawStride has stopped listening

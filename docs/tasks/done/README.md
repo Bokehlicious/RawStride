@@ -716,3 +716,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T717](T717-groups-in-the-file-of-collections.md) | K10e: groups in the file of smart collections |
 | [T718](T718-the-images-of-several-collections.md) | K10e: the images of several collections, and their number measured |
 | [T719](T719-a-count-gives-way-to-an-opened-tab.md) | A collection's count gives way to an opened tab |
+| [T720](T720-the-groups-in-the-list-and-their-tab.md) | K10e: the groups in the list, and a group's tab |

@@ -76,7 +76,7 @@ by being read.
 
 3. **The groups in the list**, in two tasks: 3b is reviewed by itself, as K10a's 4b.
 
-   **3a. The rows, the folding and the tab** (T720; `rawstride`: the library, the catalog tab). The
+   **3a. The rows, the folding and the tab** (T720, done; `rawstride`: the library, the catalog tab). The
    user notices, in a file that has groups: groups first, then collections, each in alphabetical order, at any
    depth (K-Q191); the arrow folds and unfolds; a click on the name unfolds and opens the group's tab,
    and never folds (K-Q189).
