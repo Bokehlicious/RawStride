@@ -116,7 +116,7 @@ by being read.
    Smart Collection… and New Group…; the field Group in the collection's window; Rename… on a group (K-Q190, K-Q223, K-Q228).
    - Chain review: two collections with one name are named as two (`save_followed_folders` joins them today).
    - The window of a collection keeps its group when only the rules are changed.
-   **4b. Moving and removing** (T723; `rawstride`: as 4a). The user notices: Move to Group… on a collection and on a group;
+   **4b. Moving and removing** (T723, done; `rawstride`: as 4a). The user notices: Move to Group… on a collection and on a group;
    Remove… on a group (K-Q192, K-Q224, K-Q227).
    - Looks like: 4a's list of groups; the question of Remove… on a collection.
    - Move to Group… works for a collection that cannot be opened and leaves its rules as they are in the file. It is
@@ -136,4 +136,12 @@ by being read.
 
 ## The owner's hand check
 
-After task 4b, on the owner's catalog; no image is changed. Written with task 4b.
+After task 4b, on the owner's catalog; no image is changed. Copy the file `smart-collections.json` first.
+
+1. The plus sign beside Collections: New Group… twice, the second in the first. Both rows are seen, groups before collections.
+2. Edit… on a collection, Choose Group…, Save: the collection is in the group, with its rules.
+3. Fold and unfold with the triangle; a click on a group's name opens its tab. The number after the name is the tab's.
+4. Move to Group… on a collection and on a group. Where the name is taken, and for the group itself, Move is greyed and says why.
+5. Rename… on a group: its open tab takes the name.
+6. Remove… on a group that holds something: Cancel changes nothing; Remove keeps what it held, one level up.
+7. Start RawStride again: the groups, what is in them and the folding are as they were.
