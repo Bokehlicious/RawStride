@@ -106,7 +106,8 @@ by being read.
    **3b. The groups' numbers** (T721; `rawstride`: `collection_numbers.rs`, the catalog's worker). The user notices: the
    number in brackets after a group's name, the same as its tab's.
    - A row inside a folded group is not seen, so it is not counted (K-Q216), and it never holds up a round.
-     A collection's own number never waits for all groups' to be counted.
+     A collection without a number never waits for all groups' to be counted; one counted again after a write can wait
+     for one round (K-Q230).
    - Chain review: when a group's contents change, its number and those of the groups above it are taken away
      at once, and an answer to the old contents is refused.
    - "Start a New Catalog…" is greyed while a count runs, as today; the counting still leaves gaps for it.

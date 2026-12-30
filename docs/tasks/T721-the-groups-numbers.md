@@ -1,6 +1,6 @@
-# T721. K10e: the groups' numbers — Blocked
+# T721. K10e: the groups' numbers — Open
 
-- **Why:** ADR 0030 §5.10, K-Q186, K-Q189, K-Q213, K-Q216 and K-Q225. T673 shows the collections' numbers, T718 made a
+- **Why:** ADR 0030 §5.10, K-Q186, K-Q189, K-Q213, K-Q216, K-Q225 and K-Q230. T673 shows the collections' numbers, T718 made a
   group's number, T720 shows the groups. Task 3b of [`plans/k10e-chain.md`](plans/k10e-chain.md).
 - **The user notices:** the number of images in brackets after a group's name, as "Birds (1,234)", the same as its tab shows.
 - **What must never happen:** a number of other contents than the group has now, of other settings or of another opening of the
@@ -18,7 +18,8 @@
   2. **The same rounds** as the collections (`CollectionNumbers`): one count at a time, counted again after the
      same writes and settings, the old number staying meanwhile, the same pace. Of those that are due, collections go
      before groups, and a failed count tried again goes after everything else; each of both is still reached before any is
-     counted a second time.
+     counted a second time. A collection without a number waits for no group but the one being counted; one counted again after
+     a write can wait for one round, groups included (K-Q230).
   3. **Only rows that are drawn** (K-Q216): a collection or a group inside a folded group is not counted and holds up no
      round. Its number is kept; unfolded again, it is shown and counted again when a write has come since. A count already
      sent is let finish. Folding and unfolding ask for no search and no frame beyond the click's.
@@ -64,3 +65,4 @@
 |---|---|---|
 | 2026-12-30 | Blocked | Added, task 3b of the chain. Waits for its cold read |
 | 2026-12-30 | Blocked | Cold read (a fresh agent; the reviewer checked its findings in the code). Written in: how the groups that a change concerns are found; an old test that counted in a folded group; no endless frames for folded entries; failed counts last; the screen reader's name; the tests. One question to the owner: how long a collection's number may wait for the groups' in a round |
+| 2026-12-30 | Open | The owner accepted the wait for one round (K-Q230) |

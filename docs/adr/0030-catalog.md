@@ -905,6 +905,7 @@ Ordinary named collections of picked images are not part of K10 (K-Q7).
 | K-Q227 | The open tab of a removed group (**with K-Q210**) | It is closed (owner, 2026-12-29, writing K10e's chain) |
 | K-Q228 | Where a new group or collection lands (**with K-Q190**) | A Group field in both windows, filled in with the group whose tab is shown, otherwise the top level (owner, 2026-12-29, writing K10e's chain) |
 | K-Q229 | A group and a collection with one name in the same place (**with K-Q184**) | Allowed; the triangle tells them apart (owner, 2026-12-29, writing K10e's chain) |
+| K-Q230 | The order of the numbers when the catalog changes (raised by T721's cold read; **with K-Q213 and K-Q216**) | One round for all: the collections first, then the unfolded groups, then a pause. The cost: a collection's old number can stay until the groups have been counted too, some seconds in most catalogs, a minute or more with very many images and many unfolded groups. A collection without a number waits only for the count that is running (owner, 2026-12-30) |
 
 **New conditions (K10d), both as rows of "Filter…" and as rules:**
 
