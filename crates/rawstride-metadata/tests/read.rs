@@ -525,7 +525,8 @@ fn matched_position_error(
             std::fs::read(image.with_extension("xmp")).ok(),
         )
     };
-    let journal_dir = temp_dir("matched-journal");
+    // In the test's own folder: the tests that call this run at the same time.
+    let journal_dir = image.with_file_name("matched-journal");
     let journal = Journal::open(&journal_dir).unwrap();
     let before = bytes(image);
     let result = et.write_edits_safely(
