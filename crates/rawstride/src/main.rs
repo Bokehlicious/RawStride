@@ -85914,6 +85914,9 @@ mod tests {
                                             collection_folders_not_saved_text(&names, &changed)
                                         );
 
+                                        // Its catalog lies in the folder that the next ones are made in.
+                                        drop(window);
+
                                         // The last try, in each way.
                                         for way in EACH_END {
                                             let mut window = search();
