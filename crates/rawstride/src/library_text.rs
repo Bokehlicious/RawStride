@@ -27,12 +27,17 @@ pub enum LibraryText {
     NoCollections,
     /// The hover text of a collection that cannot be opened.
     CollectionUnavailable,
-    /// The plus sign on the heading of Collections, and its hover text (ADR 0030 K-Q180).
+    /// The plus sign on the heading of Collections, its hover text and its menu (ADR 0030 K-Q180,
+    /// K-Q190).
     AddCollection,
     AddCollectionHover,
+    NewCollection,
+    NewGroup,
     /// The right-click menu of a collection (ADR 0030 K-Q181, K-Q185).
     EditCollection,
     RemoveCollection,
+    /// The right-click menu of a group of collections (ADR 0030 K-Q223).
+    RenameGroup,
     /// The folder tree's section heading.
     Folders,
     /// The favourites' section heading.
@@ -71,9 +76,12 @@ pub fn library_text(text: LibraryText) -> &'static str {
             "This collection cannot be opened. A newer version of RawStride may have made it."
         }
         LibraryText::AddCollection => "+",
-        LibraryText::AddCollectionHover => "New Collection…",
+        LibraryText::AddCollectionHover => "New Smart Collection or Group",
+        LibraryText::NewCollection => "New Smart Collection…",
+        LibraryText::NewGroup => "New Group…",
         LibraryText::EditCollection => "Edit…",
         LibraryText::RemoveCollection => "Remove…",
+        LibraryText::RenameGroup => "Rename…",
         LibraryText::Folders => "Folders",
         LibraryText::Favourites => "Favorites",
         LibraryText::Recent => "Recent",
@@ -218,12 +226,21 @@ pub fn collections_error_text(path: Option<&Path>, error: &CollectionError) -> S
     )
 }
 
-/// A fixed text of the window that makes or edits a collection (ADR 0030 K-Q180).
+/// A fixed text of the windows that make or edit a collection or a group (ADR 0030 K-Q180, K-Q190,
+/// K-Q223).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollectionText {
     NewTitle,
     EditTitle,
+    NewGroupTitle,
+    RenameGroupTitle,
     Name,
+    /// The field with the group that a collection or a group is in, its button, the list of the
+    /// groups that the button opens, and what stands for no group (ADR 0030 K-Q228).
+    Group,
+    ChooseGroup,
+    GroupsTitle,
+    TopLevel,
     Match,
     AddRule,
     /// The button of a Folder rule, and the list of the catalog's folders that it opens.
@@ -247,7 +264,13 @@ pub fn collection_text(text: CollectionText) -> &'static str {
     match text {
         CollectionText::NewTitle => "New Collection",
         CollectionText::EditTitle => "Edit Collection",
+        CollectionText::NewGroupTitle => "New Group",
+        CollectionText::RenameGroupTitle => "Rename Group",
         CollectionText::Name => "Name",
+        CollectionText::Group => "Group",
+        CollectionText::ChooseGroup => "Choose Group…",
+        CollectionText::GroupsTitle => "Choose Group",
+        CollectionText::TopLevel => "Top Level",
         CollectionText::Match => "Match",
         CollectionText::AddRule => "Add Rule",
         CollectionText::ChooseFolder => "Choose Folder…",
@@ -281,7 +304,35 @@ pub fn folder_rule_text(folder: &str, disk: &str) -> String {
     format!("{folder} on {disk}")
 }
 
-/// Why Save is greyed in the window of a collection.
+/// A group after those above it, `names` from the top one; Top Level without any. Of many, those in
+/// the middle are left out.
+pub fn group_path_text(names: &[&str]) -> String {
+    const FIRST: usize = 2;
+    const LAST: usize = 4;
+    match names {
+        [] => collection_text(CollectionText::TopLevel).to_owned(),
+        [first @ .., _, _, _, _] if first.len() > FIRST => {
+            let first = names.get(..FIRST).unwrap_or_default().join(" › ");
+            let last = names.get(names.len() - LAST..).unwrap_or_default();
+            let last = last.join(" › ");
+            format!("{first} › … › {last}")
+        }
+        names => names.join(" › "),
+    }
+}
+
+/// A collection whose name another one has too, with its group (ADR 0030 K-Q191); `groups` as
+/// `group_path_text` takes them.
+pub fn collection_in_group_text(name: &str, groups: &[&str]) -> String {
+    if groups.is_empty() {
+        format!("{name} (at Top Level)")
+    } else {
+        let path = group_path_text(groups);
+        format!("{name} (in {path})")
+    }
+}
+
+/// Why Save is greyed in the window of a collection or a group.
 pub fn collection_blocked_text(blocked: SaveBlocked) -> &'static str {
     match blocked {
         SaveBlocked::Gone => {
@@ -290,8 +341,21 @@ pub fn collection_blocked_text(blocked: SaveBlocked) -> &'static str {
         SaveBlocked::Changed => {
             "This collection has been changed in the file of collections since this window was opened, so nothing can be saved here. Close this window and choose Edit… again."
         }
+        SaveBlocked::GroupGone => {
+            "This group is no longer in the file of collections, so its name cannot be saved. Close this window."
+        }
+        SaveBlocked::GroupChanged => {
+            "This group has been changed in the file of collections since this window was opened, so nothing can be saved here. Close this window and choose Rename… again."
+        }
+        SaveBlocked::PlaceGone => {
+            "The chosen group is no longer in the file of collections. Choose the group again."
+        }
+        SaveBlocked::PlaceChanged => {
+            "The chosen group, or one above it, has been changed in the file of collections since it was chosen. Choose the group again."
+        }
         SaveBlocked::EmptyName => "Enter a name.",
         SaveBlocked::NameInUse => "Another collection already has this name.",
+        SaveBlocked::GroupNameInUse => "Another group in the same place already has this name.",
         SaveBlocked::NoRules => "Add at least one rule.",
         SaveBlocked::Incomplete => "A rule is not complete.",
     }
@@ -323,6 +387,22 @@ pub fn tab_blocked_text(blocked: TabBlocked) -> &'static str {
 /// Why Save is greyed while the catalog is not open in this window (ADR 0030 K-Q217).
 pub fn collection_catalog_closed_text() -> &'static str {
     "The collection cannot be saved while the catalog is not open here. Close this window and turn the catalog on in Settings, or start RawStride again. What was typed here is then lost."
+}
+
+/// `collection_catalog_closed_text` for a group.
+pub fn group_catalog_closed_text() -> &'static str {
+    "The group cannot be saved while the catalog is not open here. Close this window and turn the catalog on in Settings, or start RawStride again. What was typed here is then lost."
+}
+
+/// `collection_save_error_text` for a group.
+pub fn group_save_error_text(error: &CollectionError) -> String {
+    match error {
+        CollectionError::FileChanged => "The group could not be saved: another program has changed the file of collections. Close this window, then turn the catalog off and on in Settings, or start RawStride again. What was typed here is then lost.".to_owned(),
+        error => {
+            let reason = collection_write_reason(error);
+            format!("The group could not be saved: {reason}.")
+        }
+    }
 }
 
 /// A collection that could not be saved. The system's own message is not shown, as in
@@ -437,6 +517,15 @@ fn collection_write_reason(error: &CollectionError) -> String {
             }
         }
         CollectionError::NameInUse => "another collection already has this name".to_owned(),
+        CollectionError::GroupNameInUse => {
+            "another group in the same place already has this name".to_owned()
+        }
+        CollectionError::UnknownPlace => {
+            "the chosen group is no longer in the file of collections".to_owned()
+        }
+        CollectionError::MoveIntoItself => {
+            "a group cannot be moved into itself or into a group in it".to_owned()
+        }
         CollectionError::UnknownId => "it is no longer in the file of collections".to_owned(),
         _ => "the file of collections cannot be used".to_owned(),
     }
@@ -599,7 +688,13 @@ mod tests {
     fn the_window_of_a_collection_has_its_own_texts() {
         for (text, expected) in [
             (LibraryText::AddCollection, "+"),
-            (LibraryText::AddCollectionHover, "New Collection…"),
+            (
+                LibraryText::AddCollectionHover,
+                "New Smart Collection or Group",
+            ),
+            (LibraryText::NewCollection, "New Smart Collection…"),
+            (LibraryText::NewGroup, "New Group…"),
+            (LibraryText::RenameGroup, "Rename…"),
             (LibraryText::EditCollection, "Edit…"),
             (LibraryText::RemoveCollection, "Remove…"),
         ] {
@@ -608,7 +703,13 @@ mod tests {
         for (text, expected) in [
             (CollectionText::NewTitle, "New Collection"),
             (CollectionText::EditTitle, "Edit Collection"),
+            (CollectionText::NewGroupTitle, "New Group"),
+            (CollectionText::RenameGroupTitle, "Rename Group"),
             (CollectionText::Name, "Name"),
+            (CollectionText::Group, "Group"),
+            (CollectionText::ChooseGroup, "Choose Group…"),
+            (CollectionText::GroupsTitle, "Choose Group"),
+            (CollectionText::TopLevel, "Top Level"),
             (CollectionText::Match, "Match"),
             (CollectionText::AddRule, "Add Rule"),
             (CollectionText::Save, "Save"),
@@ -629,6 +730,99 @@ mod tests {
         let question = remove_collection_question_text("Osprey");
         assert!(question.starts_with("Remove the collection Osprey?"));
         assert!(question.contains("No image is removed."));
+    }
+
+    #[test]
+    fn a_group_is_shown_with_those_above_it_and_a_long_way_is_shortened() {
+        for (names, path) in [
+            (&[][..], "Top Level"),
+            (&["Birds"], "Birds"),
+            (&["Birds", "Owls"], "Birds › Owls"),
+            (&["a", "b", "c", "d", "e", "f"], "a › b › c › d › e › f"),
+            (
+                &["a", "b", "c", "d", "e", "f", "g"],
+                "a › b › … › d › e › f › g",
+            ),
+        ] {
+            assert_eq!(group_path_text(names), path);
+        }
+        let deep: Vec<_> = (0..10_000).map(|_| "Birds").collect();
+        assert!(group_path_text(&deep).len() < 100);
+        assert_eq!(
+            collection_in_group_text("Best", &["Birds", "Owls"]),
+            "Best (in Birds › Owls)"
+        );
+        assert_eq!(collection_in_group_text("Best", &[]), "Best (at Top Level)");
+    }
+
+    #[test]
+    fn a_group_that_cannot_be_saved_says_why_and_what_to_do() {
+        for (error, reason) in [
+            (
+                CollectionError::GroupNameInUse,
+                "another group in the same place already has this name",
+            ),
+            (
+                CollectionError::UnknownPlace,
+                "the chosen group is no longer in the file of collections",
+            ),
+            (
+                CollectionError::MoveIntoItself,
+                "a group cannot be moved into itself or into a group in it",
+            ),
+            (
+                CollectionError::UnknownId,
+                "it is no longer in the file of collections",
+            ),
+            (
+                CollectionError::Save(io::Error::from(io::ErrorKind::StorageFull)),
+                "the disk is full",
+            ),
+        ] {
+            assert_eq!(
+                group_save_error_text(&error),
+                format!("The group could not be saved: {reason}.")
+            );
+            assert_eq!(
+                collection_save_error_text(&error),
+                format!("The collection could not be saved: {reason}.")
+            );
+        }
+        for text in [
+            group_save_error_text(&CollectionError::FileChanged),
+            group_catalog_closed_text().to_owned(),
+        ] {
+            assert!(text.starts_with("The group "), "{text}");
+            assert!(
+                text.contains("in Settings, or start RawStride again"),
+                "{text}"
+            );
+        }
+        for (blocked, part) in [
+            (
+                SaveBlocked::GroupGone,
+                "This group is no longer in the file",
+            ),
+            (
+                SaveBlocked::GroupChanged,
+                "This group has been changed in the file",
+            ),
+            (
+                SaveBlocked::PlaceGone,
+                "The chosen group is no longer in the file",
+            ),
+            (
+                SaveBlocked::PlaceChanged,
+                "The chosen group, or one above it, has been changed",
+            ),
+            (
+                SaveBlocked::GroupNameInUse,
+                "Another group in the same place already has this name.",
+            ),
+        ] {
+            let text = collection_blocked_text(blocked);
+            assert!(text.contains(part), "{text}");
+        }
     }
 
     #[test]

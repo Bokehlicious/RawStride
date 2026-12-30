@@ -54,6 +54,9 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
   RawStride renames or moves the folder. Save as Smart Collection…, in the Catalog menu and in
   View ▸ Filter, makes one of what a tab is searched and filtered by. Edit… and Remove… are in a collection's right-click
   menu; removing a collection removes no image.
+- Collections can lie in groups, and groups in groups. The plus sign on the heading Collections now
+  opens a menu with New Smart Collection… and New Group…, and Rename… is in a group's right-click
+  menu. A collection's group is chosen in its window; another one there moves the collection.
 
 #### Interface
 

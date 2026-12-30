@@ -1,17 +1,22 @@
-//! The draft of the window that makes or edits a smart collection (ADR 0030 §5.10, K-Q180, K-Q181,
-//! K-Q184), without UI or I/O, and what a tab fills it in with (K-Q183). A rule the user has not
-//! touched is saved exactly as it was.
+//! The drafts of the windows that make or edit a smart collection (ADR 0030 §5.10, K-Q180, K-Q181,
+//! K-Q184) or a group of them (K-Q190, K-Q223, K-Q228), without UI or I/O, and what a tab fills a
+//! collection's in with (K-Q183). A rule the user has not touched is saved exactly as it was.
+
+use std::collections::{BTreeSet, HashMap};
 
 use rawstride_catalog::Change;
+use rawstride_core::normalized_text;
 use rawstride_core::rating_filter::{Filter, LabelFilter, StarCondition, StarFilter};
 use rawstride_core::smart_collection::{Match, Rule, RuleError, RuleSet};
 
 use crate::catalog_tab::CatalogKind;
 use crate::filter_window::{DraftRow, Missing};
 use crate::library_catalog::{CatalogRow, CatalogRowId, LibraryCatalog};
+use crate::library_text::{collection_in_group_text, group_path_text};
 use crate::meta_filter::Field;
 use crate::smart_collections::{
-    CollectionError, CollectionId, SmartCollection, checked_name, followed_place, followed_rule,
+    CollectionError, CollectionGroup, CollectionId, GroupId, SmartCollection, SmartCollections,
+    checked_group_name, checked_name, followed_place, followed_rule,
 };
 use crate::tabs::Tab;
 
@@ -175,15 +180,257 @@ impl DraftRule {
     }
 }
 
-/// Why a collection cannot be saved as it stands in the window.
+/// The names of the collections `ids` for a text to the user, each with its group when another
+/// collection has the name too (ADR 0030 K-Q191).
+pub fn collection_names(list: &SmartCollections, ids: &[CollectionId]) -> Vec<String> {
+    let mut same: HashMap<String, usize> = HashMap::new();
+    for collection in list.collections() {
+        *same.entry(normalized_text(collection.name())).or_default() += 1;
+    }
+    let by_id: HashMap<_, _> = list
+        .collections()
+        .iter()
+        .map(|collection| (collection.id(), collection))
+        .collect();
+    ids.iter()
+        .filter_map(|id| by_id.get(id))
+        .map(|collection| {
+            let name = collection.name();
+            if same
+                .get(&normalized_text(name))
+                .is_none_or(|&same| same < 2)
+            {
+                return name.to_owned();
+            }
+            collection_in_group_text(name, &names(list.path(collection.place())))
+        })
+        .collect()
+}
+
+fn names<'a>(groups: impl IntoIterator<Item = &'a CollectionGroup>) -> Vec<&'a str> {
+    groups.into_iter().map(CollectionGroup::name).collect()
+}
+
+/// The open list of the groups for the field Group. It has a folding of its own, so that nothing
+/// in the library is unfolded by it.
+#[derive(Clone, Debug)]
+pub struct GroupList {
+    pub unfolded: BTreeSet<GroupId>,
+    /// The selected group; `None` for Top Level.
+    pub selected: Option<GroupId>,
+    /// The selected row is to be shown and given the keyboard.
+    pub reveal: bool,
+}
+
+/// The field Group of a window: the group that something is saved in (ADR 0030 K-Q228). The
+/// default is Top Level.
+#[derive(Clone, Debug, Default)]
+pub struct GroupField {
+    /// The group with those above it, the top one first, as they were when the window opened or
+    /// the group was chosen; empty for Top Level. An identity alone is not enough: a file that is
+    /// read again can have another group with it.
+    chosen: Vec<CollectionGroup>,
+    /// The window started with the group, and nothing has been chosen.
+    starting: bool,
+    list: Option<GroupList>,
+}
+
+impl GroupField {
+    /// The group that something is in.
+    pub fn at(list: &SmartCollections, place: Option<GroupId>) -> Self {
+        Self {
+            chosen: list.path(place).into_iter().cloned().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The group that something new starts in, for as long as there is such a group.
+    pub fn starting(list: &SmartCollections, place: Option<GroupId>) -> Self {
+        Self {
+            starting: true,
+            ..Self::at(list, place)
+        }
+    }
+
+    /// The group; `None` for Top Level.
+    pub fn place(&self) -> Option<GroupId> {
+        self.chosen.last().map(CollectionGroup::id)
+    }
+
+    /// The group with those above it.
+    pub fn text(&self) -> String {
+        group_path_text(&names(&self.chosen))
+    }
+
+    /// Whether the group and all those above it are in `list` as they were.
+    fn check(&self, list: &SmartCollections) -> Result<(), SaveBlocked> {
+        let now = list.path(self.place());
+        if now.len() == self.chosen.len() && now.into_iter().eq(&self.chosen) {
+            Ok(())
+        } else if list
+            .groups()
+            .iter()
+            .any(|group| Some(group.id()) == self.place())
+        {
+            Err(SaveBlocked::PlaceChanged)
+        } else {
+            Err(SaveBlocked::PlaceGone)
+        }
+    }
+
+    /// The file has been read again: the list of groups was made of the old one, and a group that
+    /// the window only started with and that is gone gives way to Top Level.
+    pub fn read_again(&mut self, list: &SmartCollections) {
+        self.list = None;
+        if self.starting && self.check(list) == Err(SaveBlocked::PlaceGone) {
+            self.chosen.clear();
+        }
+    }
+
+    /// Opens the list of the groups, unfolded only as far as the group is seen in it. A group that
+    /// is gone is not selected there: Top Level is.
+    pub fn open_list(&mut self, list: &SmartCollections) {
+        let mut above = list.path(self.place());
+        let selected = above.pop().map(CollectionGroup::id);
+        self.list = Some(GroupList {
+            unfolded: above.into_iter().map(CollectionGroup::id).collect(),
+            selected,
+            reveal: true,
+        });
+    }
+
+    pub fn list_open(&self) -> bool {
+        self.list.is_some()
+    }
+
+    pub fn list_mut(&mut self) -> Option<&mut GroupList> {
+        self.list.as_mut()
+    }
+
+    pub fn close_list(&mut self) {
+        self.list = None;
+    }
+
+    /// Takes the group selected in the list, and closes the list.
+    pub fn choose(&mut self, list: &SmartCollections) {
+        if let Some(GroupList { selected, .. }) = self.list.take() {
+            *self = Self::at(list, selected);
+        }
+    }
+}
+
+/// The draft of a new group, or of a group's new name (ADR 0030 K-Q190, K-Q223).
+#[derive(Clone, Debug)]
+pub struct GroupDraft {
+    pub name: String,
+    /// The group as Rename… opened it; `None` for a new one.
+    edited: Option<CollectionGroup>,
+    /// Where a new group is made. A renamed one stays where it is.
+    pub group: GroupField,
+}
+
+impl GroupDraft {
+    pub fn new(group: GroupField) -> Self {
+        Self {
+            name: String::new(),
+            edited: None,
+            group,
+        }
+    }
+
+    pub fn rename(group: &CollectionGroup) -> Self {
+        Self {
+            name: group.name().to_owned(),
+            edited: Some(group.clone()),
+            group: GroupField::default(),
+        }
+    }
+
+    /// The renamed group; `None` for a new one.
+    pub fn edited(&self) -> Option<GroupId> {
+        self.edited.as_ref().map(CollectionGroup::id)
+    }
+
+    /// Why the draft cannot be saved in `list`, that of the file as last read.
+    pub fn check(&self, list: &SmartCollections) -> Result<(), SaveBlocked> {
+        let place = match &self.edited {
+            None => {
+                self.group.check(list)?;
+                self.group.place()
+            }
+            Some(edited) => match list.groups().iter().find(|now| now.id() == edited.id()) {
+                None => return Err(SaveBlocked::GroupGone),
+                Some(now) if now != edited => return Err(SaveBlocked::GroupChanged),
+                Some(now) => now.place(),
+            },
+        };
+        match checked_group_name(list.groups(), place, self.edited(), &self.name) {
+            Ok(_) => Ok(()),
+            Err(CollectionError::EmptyName) => Err(SaveBlocked::EmptyName),
+            Err(_) => Err(SaveBlocked::GroupNameInUse),
+        }
+    }
+}
+
+/// What the one window of the collections and their groups is about.
+#[derive(Clone, Debug)]
+pub enum WindowDraft {
+    Collection(CollectionDraft),
+    Group(GroupDraft),
+}
+
+impl WindowDraft {
+    pub fn name_mut(&mut self) -> &mut String {
+        match self {
+            Self::Collection(draft) => &mut draft.name,
+            Self::Group(draft) => &mut draft.name,
+        }
+    }
+
+    /// The field Group; `None` in a window without it.
+    pub fn group_mut(&mut self) -> Option<&mut GroupField> {
+        match self {
+            Self::Collection(draft) => Some(&mut draft.group),
+            Self::Group(draft) if draft.edited.is_none() => Some(&mut draft.group),
+            Self::Group(_) => None,
+        }
+    }
+
+    /// Whether a list that takes Escape for itself is open over the window.
+    pub fn list_open(&self) -> bool {
+        match self {
+            Self::Collection(draft) => draft.folders_open() || draft.group.list_open(),
+            Self::Group(draft) => draft.group.list_open(),
+        }
+    }
+
+    /// The fields whose value lists are shown.
+    pub fn value_list_fields(&self) -> Vec<Field> {
+        match self {
+            Self::Collection(draft) => draft.value_list_fields(),
+            Self::Group(_) => Vec::new(),
+        }
+    }
+}
+
+/// Why a collection or a group cannot be saved as it stands in the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveBlocked {
     /// The edited collection is no longer in the file.
     Gone,
     /// The edited collection is another in the file than when Edit opened it.
     Changed,
+    /// As the two above, of the group to rename.
+    GroupGone,
+    GroupChanged,
+    /// As the first two, of the chosen group; also when one above it is another.
+    PlaceGone,
+    PlaceChanged,
     EmptyName,
+    /// Another collection in the chosen group has the name.
     NameInUse,
+    /// Another group in the same place has the name.
+    GroupNameInUse,
     NoRules,
     Incomplete,
 }
@@ -334,6 +581,8 @@ pub struct CollectionDraft {
     pub name: String,
     pub mode: Match,
     rules: Vec<DraftRule>,
+    /// The group that the collection is saved in.
+    pub group: GroupField,
     /// The collection as Edit opened it; `None` for a new one.
     edited: Option<SmartCollection>,
     folders: Option<RuleFolders>,
@@ -342,12 +591,13 @@ pub struct CollectionDraft {
 }
 
 impl CollectionDraft {
-    /// All of the rules, and one empty rule.
+    /// All of the rules, and one empty rule, at Top Level.
     pub fn new() -> Self {
         Self {
             name: String::new(),
             mode: Match::All,
             rules: vec![DraftRule::new()],
+            group: GroupField::default(),
             edited: None,
             folders: None,
             tab_folder_not_in_catalog: false,
@@ -369,10 +619,11 @@ impl CollectionDraft {
         draft
     }
 
-    /// `None` for a collection whose rules are not known. `folder_text` gives the shown path of a
-    /// rule's folder from its volume key and path.
+    /// `None` for a collection whose rules are not known. `group` is the group that it is in;
+    /// `folder_text` gives the shown path of a rule's folder from its volume key and path.
     pub fn edit(
         collection: &SmartCollection,
+        group: GroupField,
         folder_text: impl Fn(&str, &str) -> String,
     ) -> Option<Self> {
         let rules = collection.rules()?;
@@ -384,6 +635,7 @@ impl CollectionDraft {
                 .iter()
                 .map(|rule| DraftRule::open(rule, &folder_text))
                 .collect(),
+            group,
             edited: Some(collection.clone()),
             folders: None,
             tab_folder_not_in_catalog: false,
@@ -488,17 +740,32 @@ impl CollectionDraft {
             .collect()
     }
 
-    /// The rules to save among `collections`, those of the file as last read, or why not.
-    pub fn result(&self, collections: &[SmartCollection]) -> Result<RuleSet, SaveBlocked> {
-        let mut place = None;
+    /// Whether Save puts the collection in a group, or at the top level, where it was not before.
+    pub fn moves(&self) -> bool {
+        let before = self.edited.as_ref().map(SmartCollection::place);
+        before != Some(self.group.place())
+    }
+
+    /// The rules to save in `list`, that of the file as last read, or why not.
+    pub fn rules_to_save(&self, list: &SmartCollections) -> Result<RuleSet, SaveBlocked> {
+        let result = self.result(list.collections());
+        // For a collection that is gone or another, no other group helps.
+        if !matches!(result, Err(SaveBlocked::Gone | SaveBlocked::Changed)) {
+            self.group.check(list)?;
+        }
+        result
+    }
+
+    /// `rules_to_save` without the check of the chosen group.
+    fn result(&self, collections: &[SmartCollection]) -> Result<RuleSet, SaveBlocked> {
         if let Some(edited) = &self.edited {
             match collections.iter().find(|now| now.id() == edited.id()) {
                 None => return Err(SaveBlocked::Gone),
                 Some(now) if now != edited => return Err(SaveBlocked::Changed),
-                Some(now) => place = now.place(),
+                Some(_) => {}
             }
         }
-        checked_name(collections, place, self.edited(), &self.name).map_err(
+        checked_name(collections, self.group.place(), self.edited(), &self.name).map_err(
             |error| match error {
                 CollectionError::EmptyName => SaveBlocked::EmptyName,
                 _ => SaveBlocked::NameInUse,
@@ -635,7 +902,8 @@ mod tests {
         for mode in [Match::All, Match::Any, Match::None] {
             let rules = RuleSet::new(mode, every_rule()).unwrap();
             let list = collections(vec![("Every", rules.clone())]);
-            let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+            let mut draft =
+                CollectionDraft::edit(&list[0], GroupField::default(), folder_text).unwrap();
             assert_eq!((draft.name.as_str(), draft.mode), ("Every", mode));
             assert_eq!(draft.edited(), Some(list[0].id()));
             assert_eq!(draft.result(&list), Ok(rules.clone()));
@@ -857,7 +1125,8 @@ mod tests {
         let folder = in_folder("disk", r"Birds\Day");
         let text = Rule::AnyText("owl".into());
         let list = collections(vec![("One", set(vec![folder.clone(), text.clone()]))]);
-        let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        let mut draft =
+            CollectionDraft::edit(&list[0], GroupField::default(), folder_text).unwrap();
         assert!(matches!(
             draft.rules_mut()[0].draft_mut(),
             RuleDraft::Folder(Some(place)) if place.shown == r"disk:Birds\Day"
@@ -890,7 +1159,8 @@ mod tests {
     fn the_list_of_folders_opens_at_the_rules_folder_and_closing_it_changes_nothing() {
         let folder = in_folder("disk", r"Birds\Day");
         let list = collections(vec![("One", set(vec![folder.clone()]))]);
-        let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        let mut draft =
+            CollectionDraft::edit(&list[0], GroupField::default(), folder_text).unwrap();
         draft.open_folders(0, &rows());
         let open = draft.folders_mut().unwrap();
         assert_eq!(open.selected, Some(row_id(r"Birds\Day")));
@@ -922,7 +1192,8 @@ mod tests {
         };
         let day = in_folder("disk", r"Birds\Day");
         let mut list = collections(vec![("One", set(vec![day.clone(), day.clone()]))]);
-        let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        let mut draft =
+            CollectionDraft::edit(&list[0], GroupField::default(), folder_text).unwrap();
         draft.name = "Two".into();
         draft.open_folders(1, &rows());
         draft.folders_mut().unwrap().selected = Some(row_id("Birds"));
@@ -993,7 +1264,7 @@ mod tests {
         draft.add_rule();
         assert_eq!(draft.result(&list), Err(SaveBlocked::Incomplete));
 
-        let draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        let draft = CollectionDraft::edit(&list[0], GroupField::default(), folder_text).unwrap();
         assert_eq!(draft.result(&list[1..]), Err(SaveBlocked::Gone));
         for other in [
             ("Renamed", owl.clone()),
@@ -1009,7 +1280,8 @@ mod tests {
     fn an_edited_collection_may_keep_its_name() {
         let owl = set(vec![Rule::AnyText("owl".into())]);
         let list = collections(vec![("Åsa", owl.clone()), ("Other", owl.clone())]);
-        let mut draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        let mut draft =
+            CollectionDraft::edit(&list[0], GroupField::default(), folder_text).unwrap();
         for (name, result) in [
             ("Åsa", Ok(owl.clone())),
             (" Åsa ", Ok(owl.clone())),
@@ -1035,7 +1307,7 @@ mod tests {
                 one_of(Field::City),
             ]),
         )]);
-        let draft = CollectionDraft::edit(&list[0], folder_text).unwrap();
+        let draft = CollectionDraft::edit(&list[0], GroupField::default(), folder_text).unwrap();
         assert_eq!(draft.value_list_fields(), [Field::Keywords, Field::City]);
     }
 
@@ -1329,7 +1601,8 @@ mod tests {
         list.add_in(Some(group), "Osprey", rules.clone()).unwrap();
         let edit = |list: &SmartCollections, name: &str| {
             let now = list.collections().iter().find(|e| e.id() == id).unwrap();
-            let mut draft = CollectionDraft::edit(now, folder_text).unwrap();
+            let place = GroupField::at(list, now.place());
+            let mut draft = CollectionDraft::edit(now, place, folder_text).unwrap();
             draft.name = name.to_owned();
             draft
         };
@@ -1348,6 +1621,7 @@ mod tests {
         ] {
             let mut draft = edit(&list, name);
             draft.edited = None;
+            draft.group = GroupField::default();
             assert_eq!(draft.result(list.collections()), result, "new {name}");
         }
         let open = edit(&list, "Owl");
@@ -1358,5 +1632,176 @@ mod tests {
             "moved while the window was open"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Birds with Owls in it, and Trips; Best and Osprey in Birds, best at the top. The list is what
+    /// `check` is given to change.
+    fn with_groups(name: &str, check: impl FnOnce(&mut SmartCollections, [GroupId; 3])) {
+        let dir = std::env::temp_dir().join(format!(
+            "rawstride-collection-draft-{name}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let mut list = SmartCollections::open(Some(dir.join("collections.json"))).unwrap();
+        let rules = || set(vec![Rule::AnyText("owl".into())]);
+        let birds = list.add_group(None, "Birds").unwrap();
+        let owls = list.add_group(Some(birds), "Owls").unwrap();
+        let trips = list.add_group(None, "Trips").unwrap();
+        list.add_in(Some(birds), "Best", rules()).unwrap();
+        list.add_in(Some(birds), "Osprey", rules()).unwrap();
+        list.add("best", rules()).unwrap();
+        check(&mut list, [birds, owls, trips]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_is_checked_in_the_chosen_group_also_when_it_is_untouched() {
+        with_groups("names", |list, [birds, owls, _]| {
+            let top = &list.collections()[2];
+            let mut draft =
+                CollectionDraft::edit(top, GroupField::at(list, None), folder_text).unwrap();
+            assert!(draft.rules_to_save(list).is_ok());
+            assert!(!draft.moves());
+            draft.group = GroupField::at(list, Some(birds));
+            assert!(draft.moves());
+            assert_eq!(draft.rules_to_save(list), Err(SaveBlocked::NameInUse));
+            draft.group = GroupField::at(list, Some(owls));
+            assert!(draft.rules_to_save(list).is_ok());
+            let mut draft = CollectionDraft::new();
+            draft.group = GroupField::starting(list, Some(birds));
+            assert!(draft.moves(), "a new one is a new row");
+            assert_eq!(draft.rules_to_save(list), Err(SaveBlocked::EmptyName));
+        });
+    }
+
+    #[test]
+    fn a_group_is_the_chosen_one_only_with_all_above_it_as_they_were() {
+        type Edit = fn(&mut SmartCollections, [GroupId; 3]);
+        let edits: [(&str, Edit, Result<(), SaveBlocked>); 7] = [
+            (
+                "beside",
+                |list, [.., trips]| list.rename_group(trips, "Day").unwrap(),
+                Ok(()),
+            ),
+            (
+                "own",
+                |list, [_, owls, _]| list.rename_group(owls, "Day").unwrap(),
+                Err(SaveBlocked::PlaceChanged),
+            ),
+            (
+                "above",
+                |list, [birds, ..]| list.rename_group(birds, "Day").unwrap(),
+                Err(SaveBlocked::PlaceChanged),
+            ),
+            (
+                "moved",
+                |list, [_, owls, trips]| list.move_group(owls, Some(trips)).unwrap(),
+                Err(SaveBlocked::PlaceChanged),
+            ),
+            (
+                "above-moved",
+                |list, [birds, _, trips]| list.move_group(birds, Some(trips)).unwrap(),
+                Err(SaveBlocked::PlaceChanged),
+            ),
+            (
+                "above-gone",
+                |list, [birds, ..]| list.remove_group(birds).unwrap(),
+                Err(SaveBlocked::PlaceChanged),
+            ),
+            (
+                "gone",
+                |list, [_, owls, _]| list.remove_group(owls).unwrap(),
+                Err(SaveBlocked::PlaceGone),
+            ),
+        ];
+        for (what, edit, expected) in edits {
+            with_groups(&format!("chosen-{what}"), |list, ids| {
+                let mut draft = GroupDraft::new(GroupField::at(list, Some(ids[1])));
+                draft.name = "New".into();
+                let mut started = GroupField::starting(list, Some(ids[1]));
+                assert_eq!(draft.check(list), Ok(()));
+                draft.group.open_list(list);
+                edit(list, ids);
+                assert_eq!(draft.check(list), expected, "{what}");
+                draft.group.read_again(list);
+                assert!(!draft.group.list_open(), "made of the old groups");
+                assert_eq!(draft.check(list), expected, "{what}");
+                started.read_again(list);
+                let gone = expected == Err(SaveBlocked::PlaceGone);
+                assert_eq!(started.place().is_none(), gone, "{what}");
+                assert_eq!(started.check(list), if gone { Ok(()) } else { expected });
+            });
+        }
+    }
+
+    #[test]
+    fn the_list_of_groups_opens_at_the_group_and_closing_it_chooses_nothing() {
+        with_groups("list", |list, [birds, owls, trips]| {
+            let mut field = GroupField::starting(list, Some(owls));
+            assert_eq!(field.text(), "Birds › Owls");
+            field.open_list(list);
+            let open = field.list_mut().unwrap();
+            assert_eq!(open.unfolded, [birds].into());
+            assert_eq!(open.selected, Some(owls));
+            open.selected = Some(trips);
+            field.close_list();
+            assert_eq!(field.place(), Some(owls));
+            field.open_list(list);
+            field.list_mut().unwrap().selected = Some(trips);
+            field.choose(list);
+            assert_eq!((field.place(), field.list_open()), (Some(trips), false));
+            field.open_list(list);
+            field.list_mut().unwrap().selected = None;
+            field.choose(list);
+            assert_eq!((field.place(), field.text()), (None, "Top Level".into()));
+
+            // One that is gone is not chosen again by its identity.
+            let mut field = GroupField::at(list, Some(owls));
+            list.remove_group(owls).unwrap();
+            field.open_list(list);
+            assert_eq!(field.list_mut().unwrap().selected, None);
+        });
+    }
+
+    #[test]
+    fn a_renamed_group_is_checked_beside_the_others_of_its_place() {
+        with_groups("rename", |list, [birds, owls, trips]| {
+            let draft = |list: &SmartCollections, id, name: &str| {
+                let group = list.groups().iter().find(|group| group.id() == id);
+                let mut draft = GroupDraft::rename(group.unwrap());
+                draft.name = name.into();
+                draft
+            };
+            for (id, name, result) in [
+                (trips, "Trips", Ok(())),
+                (trips, "TRIPS", Ok(())),
+                (trips, "best", Ok(())),
+                (trips, "birds ", Err(SaveBlocked::GroupNameInUse)),
+                (trips, " ", Err(SaveBlocked::EmptyName)),
+                (owls, "Birds", Ok(())),
+            ] {
+                assert_eq!(draft(list, id, name).check(list), result, "{name}");
+            }
+            let open = draft(list, owls, "Day");
+            list.rename_group(birds, "Other").unwrap();
+            assert_eq!(open.check(list), Ok(()));
+            list.move_group(owls, None).unwrap();
+            assert_eq!(open.check(list), Err(SaveBlocked::GroupChanged));
+            list.remove_group(owls).unwrap();
+            assert_eq!(open.check(list), Err(SaveBlocked::GroupGone));
+        });
+    }
+
+    #[test]
+    fn a_collection_is_named_with_its_group_when_another_has_the_name() {
+        with_groups("labels", |list, _| {
+            let ids: Vec<_> = list.collections().iter().map(SmartCollection::id).collect();
+            assert_eq!(
+                collection_names(list, &ids),
+                ["Best (in Birds)", "Osprey", "best (at Top Level)"]
+            );
+            // Also when it is the only one to name.
+            assert_eq!(collection_names(list, &ids[..1]), ["Best (in Birds)"]);
+        });
     }
 }

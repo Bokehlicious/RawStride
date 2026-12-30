@@ -2,23 +2,26 @@
 //! Favourites and Recent sections with their rows, what a click in them asks the program for, and
 //! dragging a folder onto another.
 
+use std::collections::HashSet;
 #[cfg(windows)]
 use std::path::Path;
 use std::path::PathBuf;
 
 use eframe::egui;
-use rawstride::collection_window::RuleFolders;
+use rawstride::collection_window::{GroupList, RuleFolders};
 use rawstride::icons::{LibraryIcon, icon_colour, icon_of_drive, icon_shapes};
 use rawstride::library::{FolderList, Library, TreeRowKind};
 use rawstride::library_catalog::{
     CatalogRow, CatalogRowAction, CatalogRowId, CollectionRow, CollectionTree, CollectionTreeRow,
     GroupRow, LibraryCatalog,
 };
-use rawstride::library_text::{LibraryText, catalog_opening_hover, library_text};
+use rawstride::library_text::{
+    CollectionText, LibraryText, catalog_opening_hover, collection_text, library_text,
+};
 use rawstride::{
     CatalogKind, CatalogState, CatalogText, CollectionId, ColumnState, Command, FolderText,
-    GroupId, LibraryMode, Palette, ShellSettings, ViewMode, catalog_search_error_text,
-    catalog_state_text, catalog_text, command_text, palette,
+    GroupId, LibraryMode, NumberedRow, Palette, ShellSettings, SmartCollections, ViewMode,
+    catalog_search_error_text, catalog_state_text, catalog_text, command_text, palette,
 };
 use rawstride_catalog::CatalogError;
 #[cfg(windows)]
@@ -57,8 +60,9 @@ pub(crate) enum LibraryAction {
     /// in Catalog it opens as a catalog tab when it lies under a root (T621).
     OpenFromOutside(PathBuf),
     OpenCatalog(CatalogKind),
-    /// The plus sign on the heading of Collections (ADR 0030 K-Q180).
+    /// The menu of the plus sign on the heading of Collections (ADR 0030 K-Q180, K-Q190).
     NewCollection,
+    NewGroup,
     /// "Edit…" and "Remove…" on a collection (ADR 0030 K-Q181, K-Q185).
     EditCollection(CollectionId),
     RemoveCollection(CollectionId),
@@ -66,6 +70,10 @@ pub(crate) enum LibraryAction {
     /// folds it (ADR 0030 K-Q189).
     ToggleGroup(GroupId),
     OpenGroup(GroupId),
+    /// "Rename…" on a group (ADR 0030 K-Q223).
+    RenameGroup(GroupId),
+    /// The rows of Collections have been drawn with the row to scroll to, if it is there.
+    ScrolledToCollection,
     /// A triangle in the tree.
     Toggle(PathBuf),
     ToggleCatalogRow(CatalogRowId),
@@ -496,6 +504,8 @@ pub(crate) struct CatalogLibraryView<'a> {
     /// The Collections section's collections and groups, or why they could not be read; no section
     /// without either.
     pub(crate) collections: Option<Result<(&'a [CollectionRow], &'a CollectionTree), &'a str>>,
+    /// The new or moved row of Collections to bring into view.
+    pub(crate) scroll_to_collection: Option<NumberedRow>,
     pub(crate) expansion: &'a LibraryCatalog,
     pub(crate) scroll_to: Option<&'a CatalogRowId>,
     pub(crate) active_kind: Option<&'a CatalogKind>,
@@ -565,7 +575,9 @@ pub(crate) fn draw_library(
         }
         // No plus sign while the file of collections could not be read (K-Q208).
         let items = match catalog.collections {
-            Some(Ok(_)) if section == LibrarySection::Collections => &[BandItem::NewCollection],
+            Some(Ok(_)) if section == LibrarySection::Collections => {
+                &[BandItem::NewCollection, BandItem::NewGroup]
+            }
             _ => band_menu(band),
         };
         let result = draw_band_with(
@@ -586,6 +598,7 @@ pub(crate) fn draw_library(
                 BandItem::RefreshCatalog => LibraryAction::RefreshCatalog,
                 BandItem::ClearRecent => LibraryAction::ClearRecent,
                 BandItem::NewCollection => LibraryAction::NewCollection,
+                BandItem::NewGroup => LibraryAction::NewGroup,
             });
         }
         if state == ColumnState::Collapsed {
@@ -623,7 +636,7 @@ pub(crate) fn draw_library(
                         .auto_shrink([false, true]),
                     |ui, _| {
                         let rows = tree.visible_rows(rows, &shell.unfolded_groups);
-                        draw_collection_rows(ui, rows, catalog.active_kind, &colours, actions)
+                        draw_collection_rows(ui, rows, &catalog, &colours, actions)
                     },
                 ),
             },
@@ -912,7 +925,7 @@ fn draw_catalog_rows(
 fn draw_collection_rows(
     ui: &mut egui::Ui,
     rows: Vec<(usize, CollectionTreeRow<'_>)>,
-    active_kind: Option<&CatalogKind>,
+    catalog: &CatalogLibraryView<'_>,
     colours: &Palette,
     actions: &mut Vec<LibraryAction>,
 ) -> bool {
@@ -940,11 +953,22 @@ fn draw_collection_rows(
         })
         .collect();
 
+    let active_kind = catalog.active_kind;
+    if catalog.scroll_to_collection.is_some() {
+        actions.push(LibraryAction::ScrolledToCollection);
+    }
     let mut has_focus = false;
     for (row, triangle_x, text_x, galley) in rows {
         let (_, rect) = ui.allocate_space(egui::vec2(width, height));
         let text_y = rect.center().y - galley.size().y / 2.0;
         let name = egui::pos2(rect.left() + text_x, text_y);
+        let numbered = match row {
+            CollectionTreeRow::Group { row, .. } => NumberedRow::Group(row.id),
+            CollectionTreeRow::Collection(row) => NumberedRow::Collection(row.id),
+        };
+        if catalog.scroll_to_collection == Some(numbered) {
+            ui.scroll_to_rect(name_in_row(rect, triangle_x, text_x, &galley), None);
+        }
         let row = match row {
             CollectionTreeRow::Collection(row) => row,
             CollectionTreeRow::Group { row, unfolded } => {
@@ -1023,6 +1047,18 @@ fn draw_collection_rows(
     has_focus
 }
 
+/// The part of a row from its triangle to the end of its name: a deep row is wider than what is
+/// seen of it.
+fn name_in_row(
+    rect: egui::Rect,
+    triangle_x: f32,
+    text_x: f32,
+    galley: &egui::Galley,
+) -> egui::Rect {
+    let x = rect.left() + triangle_x..=rect.left() + text_x + galley.size().x;
+    egui::Rect::from_x_y_ranges(x, rect.y_range())
+}
+
 /// The row of a group of collections without its contents, and its triangle. A click on the
 /// triangle folds and unfolds; one on the rest of the row opens the group.
 fn group_row(
@@ -1048,6 +1084,12 @@ fn group_row(
     if response.clicked() {
         actions.push(LibraryAction::OpenGroup(row.id));
     }
+    response.union(triangle.clone()).context_menu(|ui| {
+        if ui.button(library_text(LibraryText::RenameGroup)).clicked() {
+            actions.push(LibraryAction::RenameGroup(row.id));
+            ui.close();
+        }
+    });
     (response, triangle)
 }
 
@@ -1371,22 +1413,123 @@ pub(crate) fn draw_rule_folders(
     list: &mut RuleFolders,
     colours: &Palette,
 ) -> bool {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let height = ui.spacing().interact_size.y;
-    let triangle_width = ui.spacing().icon_width;
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let mut width = ui.available_width();
     let rows: Vec<_> = list
         .expansion
         .visible_rows(rows)
         .into_iter()
         .filter(|(_, row)| row.id.rule_place().is_some())
-        .map(|(depth, row)| {
-            let (triangle_x, name_x) = tree_row_layout(depth, TREE_INDENT, triangle_width);
+        .map(|(depth, row)| ChoiceRow {
+            id: row.id.clone(),
+            depth,
+            text: &row.text,
+            unfolded: row.expandable().then(|| list.expansion.is_open(&row.id)),
+            icon: Some(match &row.id {
+                CatalogRowId::Disk(_) => row.drive.map_or(LibraryIcon::FixedDrive, icon_of_drive),
+                _ => LibraryIcon::Folder,
+            }),
+        })
+        .collect();
+    let any = !rows.is_empty();
+    let toggled = draw_choice_rows(
+        ui,
+        "rule-folder",
+        rows,
+        &mut list.selected,
+        &mut list.reveal,
+        colours,
+    );
+    if let Some(id) = toggled {
+        list.expansion.toggle(id);
+    }
+    any
+}
+
+/// The groups for the field Group of a window (ADR 0030 K-Q228), as `draw_rule_folders`: Top Level
+/// first, then the groups by name, without their numbers. Only a group that holds groups has a
+/// triangle.
+pub(crate) fn draw_group_list(
+    ui: &mut egui::Ui,
+    (groups, tree): (&SmartCollections, &CollectionTree),
+    list: &mut GroupList,
+    colours: &Palette,
+) {
+    let holding: HashSet<_> = groups
+        .groups()
+        .iter()
+        .filter_map(|group| group.place())
+        .collect();
+    let top = ChoiceRow {
+        id: None,
+        depth: 0,
+        text: collection_text(CollectionText::TopLevel),
+        unfolded: None,
+        icon: None,
+    };
+    // Without the collections' rows the tree gives the groups alone.
+    let rows = tree
+        .visible_rows(&[], &list.unfolded)
+        .into_iter()
+        .filter_map(|(depth, row)| match row {
+            CollectionTreeRow::Group { row, unfolded } => Some(ChoiceRow {
+                id: Some(row.id),
+                depth,
+                text: &row.name,
+                unfolded: holding.contains(&row.id).then_some(unfolded),
+                icon: None,
+            }),
+            CollectionTreeRow::Collection(_) => None,
+        });
+    let rows = std::iter::once(top).chain(rows).collect();
+    let mut selected = Some(list.selected);
+    let toggled = draw_choice_rows(
+        ui,
+        "collection-group",
+        rows,
+        &mut selected,
+        &mut list.reveal,
+        colours,
+    );
+    list.selected = selected.flatten();
+    if let Some(Some(id)) = toggled
+        && !list.unfolded.remove(&id)
+    {
+        list.unfolded.insert(id);
+    }
+}
+
+/// A row of a folding list in which one is chosen.
+struct ChoiceRow<'a, Id> {
+    id: Id,
+    depth: usize,
+    text: &'a str,
+    /// Whether it is unfolded, for a row with a triangle.
+    unfolded: Option<bool>,
+    icon: Option<LibraryIcon>,
+}
+
+/// The rows of a folding list; a click selects. Gives the row whose triangle was clicked. With
+/// `reveal` the selected row, or the first one, is scrolled to and given the keyboard.
+fn draw_choice_rows<Id: Clone + PartialEq + std::fmt::Debug + std::hash::Hash>(
+    ui: &mut egui::Ui,
+    salt: &str,
+    rows: Vec<ChoiceRow<'_, Id>>,
+    chosen: &mut Option<Id>,
+    reveal_chosen: &mut bool,
+    colours: &Palette,
+) -> Option<Id> {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let height = ui.spacing().interact_size.y;
+    let triangle_width = ui.spacing().icon_width;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut width = ui.available_width();
+    let rows: Vec<_> = rows
+        .into_iter()
+        .map(|row| {
+            let (triangle_x, name_x) = tree_row_layout(row.depth, TREE_INDENT, triangle_width);
             let row_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
             let text_x = icon_and_name_x(name_x, row_rect).1;
             let galley = ui.painter().layout_no_wrap(
-                row.text.clone(),
+                row.text.to_owned(),
                 font.clone(),
                 egui::Color32::PLACEHOLDER,
             );
@@ -1394,58 +1537,54 @@ pub(crate) fn draw_rule_folders(
             (row, triangle_x, name_x, galley)
         })
         .collect();
-    let any = !rows.is_empty();
     // A floating area's first frame only measures it.
-    let reveal = list.reveal && !ui.is_sizing_pass();
+    let reveal = *reveal_chosen && !ui.is_sizing_pass();
     let mut toggled = None;
     for (index, (row, triangle_x, name_x, galley)) in rows.into_iter().enumerate() {
         let (_, rect) = ui.allocate_space(egui::vec2(width, height));
-        let id = ui.make_persistent_id(("rule-folder", &row.id));
+        let id = ui.make_persistent_id((salt, &row.id));
         let response = ui.interact(rect, id, egui::Sense::click());
         if response.clicked() {
-            list.selected = Some(row.id.clone());
+            *chosen = Some(row.id.clone());
         }
-        let selected = list.selected.as_ref() == Some(&row.id);
+        let selected = chosen.as_ref() == Some(&row.id);
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::TreeItem, ui.is_enabled(), selected, &row.text)
+            egui::WidgetInfo::selected(egui::Role::TreeItem, ui.is_enabled(), selected, row.text)
         });
-        if reveal && (selected || (index == 0 && list.selected.is_none())) {
+        let (icon_square, text_x) = icon_and_name_x(rect.left() + name_x, rect);
+        let seen = name_in_row(rect, triangle_x, text_x - rect.left(), &galley);
+        if reveal && (selected || (index == 0 && chosen.is_none())) {
             response.request_focus();
-            response.scroll_to_me(Some(egui::Align::Center));
+            ui.scroll_to_rect(seen, Some(egui::Align::Center));
         } else if response.gained_focus() {
-            response.scroll_to_me(None);
+            ui.scroll_to_rect(seen, None);
         }
-        let triangle = row
-            .expandable()
-            .then(|| tree_triangle(ui, rect, id, triangle_x, triangle_width));
-        let expanded = list.expansion.is_open(&row.id);
-        if triangle.as_ref().is_some_and(egui::Response::clicked) {
+        let triangle = row.unfolded.map(|unfolded| {
+            (
+                tree_triangle(ui, rect, id, triangle_x, triangle_width),
+                unfolded,
+            )
+        });
+        let triangle_response = triangle.as_ref().map(|(triangle, _)| triangle);
+        if triangle_response.is_some_and(egui::Response::clicked) {
             toggled = Some(row.id.clone());
         }
-        let hovered = response.hovered() || triangle.as_ref().is_some_and(egui::Response::hovered);
+        let hovered = response.hovered() || triangle_response.is_some_and(egui::Response::hovered);
         paint_folder_row(ui, rect, selected, hovered, colours);
-        let (icon_square, text_x) = icon_and_name_x(rect.left() + name_x, rect);
-        let icon = match &row.id {
-            CatalogRowId::Disk(_) => row.drive.map_or(LibraryIcon::FixedDrive, icon_of_drive),
-            _ => LibraryIcon::Folder,
-        };
         let text_y = rect.center().y - galley.size().y / 2.0;
         TreeContents {
             row: response,
-            triangle: triangle.map(|triangle| (triangle, expanded)),
-            icon: Some((icon, icon_square)),
+            triangle,
+            icon: row.icon.map(|icon| (icon, icon_square)),
             name: egui::pos2(text_x, text_y),
             galley,
         }
         .paint(ui, selected, colours);
     }
     if reveal {
-        list.reveal = false;
+        *reveal_chosen = false;
     }
-    if let Some(id) = toggled {
-        list.expansion.toggle(id);
-    }
-    any
+    toggled
 }
 
 /// The favourites or the recent folders (U4-Q3, U4-Q4): each by a folder's icon (U19-Q8) and its

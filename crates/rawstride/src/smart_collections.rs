@@ -305,6 +305,20 @@ impl SmartCollections {
         &self.groups
     }
 
+    /// The group `place` with those above it, the top one first; empty for the top level and for a
+    /// group that is not in the list.
+    pub fn path(&self, place: Option<GroupId>) -> Vec<&CollectionGroup> {
+        let groups: HashMap<_, _> = self.groups.iter().map(|group| (group.id, group)).collect();
+        let mut path = Vec::new();
+        let mut above = place;
+        while let Some(group) = above.and_then(|id| groups.get(&id)) {
+            path.push(*group);
+            above = group.place;
+        }
+        path.reverse();
+        path
+    }
+
     pub fn close(&mut self) {
         self.closed = true;
         self.entries.clear();
@@ -317,29 +331,42 @@ impl SmartCollections {
     /// Moves the Folder rules of every collection as the catalog has made `change`, in memory only,
     /// and gives the names of the collections it moved. The next save writes the new places too.
     pub fn follow(&mut self, change: &Change) -> Vec<String> {
-        let mut names = Vec::new();
+        let moved = self.follow_ids(change);
+        self.names(|entry| moved.contains(&entry.id))
+    }
+
+    /// `follow`, giving the identities of the collections it moved.
+    pub fn follow_ids(&mut self, change: &Change) -> Vec<CollectionId> {
+        let mut moved = Vec::new();
         for entry in &mut self.entries {
             let before = entry.clone();
             if !entry.follow(change) {
                 continue;
             }
-            names.push(entry.name.clone());
             let id = entry.id;
+            moved.push(id);
             if self.unsaved.entry(id).or_insert(before) == entry {
                 // Back where the file has it.
                 self.unsaved.remove(&id);
             }
         }
-        names
+        moved
     }
 
     /// The names of the collections whose folders' new places are not in the file.
     pub fn unsaved_names(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .filter(|entry| self.unsaved.contains_key(&entry.id))
-            .map(|entry| entry.name.clone())
-            .collect()
+        self.names(|entry| self.unsaved.contains_key(&entry.id))
+    }
+
+    /// The identities of the collections that `unsaved_names` names.
+    pub fn unsaved_ids(&self) -> Vec<CollectionId> {
+        let ids = self.entries.iter().map(|entry| entry.id);
+        ids.filter(|id| self.unsaved.contains_key(id)).collect()
+    }
+
+    fn names(&self, of: impl Fn(&SmartCollection) -> bool) -> Vec<String> {
+        let entries = self.entries.iter().filter(|entry| of(entry));
+        entries.map(|entry| entry.name.clone()).collect()
     }
 
     /// Writes the places that `follow` gave; nothing when the file has them all.
@@ -415,9 +442,22 @@ impl SmartCollections {
         Ok(id)
     }
 
+    /// Changes the name and the rules of a collection where it is.
     pub fn change(
         &mut self,
         id: CollectionId,
+        name: &str,
+        rules: RuleSet,
+    ) -> Result<(), CollectionError> {
+        let entry = self.entries.iter().find(|entry| entry.id == id);
+        self.change_in(id, entry.and_then(SmartCollection::place), name, rules)
+    }
+
+    /// Changes the name and the rules of a collection and moves it to `place`, in one write.
+    pub fn change_in(
+        &mut self,
+        id: CollectionId,
+        place: Option<GroupId>,
         name: &str,
         rules: RuleSet,
     ) -> Result<(), CollectionError> {
@@ -430,7 +470,8 @@ impl SmartCollections {
         if entry.rules.is_err() {
             return Err(CollectionError::Unavailable);
         }
-        *entry = self.checked(id, entry.place, name, rules)?;
+        self.check_place(place)?;
+        *entry = self.checked(id, place, name, rules)?;
         self.save(entries, self.groups.clone(), self.last_id)
     }
 
@@ -617,7 +658,8 @@ impl SmartCollections {
 }
 
 /// `name` as it is saved for the collection `id`, `None` for a new one, in `place`, or why it
-/// cannot be.
+/// cannot be. Its own name again is not checked, unless the collection comes to `place` from
+/// another one.
 pub(crate) fn checked_name<'a>(
     collections: &[SmartCollection],
     place: Option<GroupId>,
@@ -630,7 +672,10 @@ pub(crate) fn checked_name<'a>(
     }
     let own = |collection: &SmartCollection| Some(collection.id) == id;
     // A file may already contain equal names. Only check new spellings.
-    if !collections.iter().any(|e| own(e) && e.name == name) {
+    if !collections
+        .iter()
+        .any(|e| own(e) && e.place == place && e.name == name)
+    {
         let key = normalized_text(name);
         if collections
             .iter()
@@ -643,7 +688,7 @@ pub(crate) fn checked_name<'a>(
 }
 
 /// `checked_name` for a group.
-fn checked_group_name<'a>(
+pub(crate) fn checked_group_name<'a>(
     groups: &[CollectionGroup],
     place: Option<GroupId>,
     id: Option<GroupId>,
@@ -2434,5 +2479,93 @@ mod tests {
             assert_eq!(list.groups().len() as u64, DEPTH - 1);
             same(&dir.open(), &list);
         }
+    }
+
+    #[test]
+    fn a_change_and_a_move_are_one_write_checked_in_the_new_place() {
+        let dir = Temp::new();
+        let mut list = grouped(&dir);
+        let (birds, owls) = (group(&list, "Birds"), group(&list, "Owls"));
+        let trips = group(&list, "Trips");
+        list.add_in(Some(owls), "Best", set("other")).unwrap();
+        let best = list.collections().iter().find(|e| e.place().is_none());
+        let best = best.unwrap().id();
+        let bytes = dir.bytes();
+        // Its own name counts as a new one there; the group is checked first.
+        for (place, name) in [
+            (Some(owls), "Best"),
+            (Some(owls), " bEST "),
+            (Some(owls), "tawny"),
+            (Some(birds), "OSPREY"),
+            (None, "Known"),
+        ] {
+            assert!(
+                matches!(
+                    list.change_in(best, place, name, set("best")),
+                    Err(CollectionError::NameInUse)
+                ),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            list.change_in(best, Some(GroupId(999)), "Best", set("best")),
+            Err(CollectionError::UnknownPlace)
+        ));
+        assert!(matches!(
+            list.change_in(CollectionId(999), None, "Best", set("best")),
+            Err(CollectionError::UnknownId)
+        ));
+        let future = collection(&list, "Future");
+        assert!(matches!(
+            list.change_in(future, None, "Future", set("best")),
+            Err(CollectionError::Unavailable)
+        ));
+        assert_eq!(dir.bytes(), bytes);
+
+        list.change_in(best, Some(trips), "Best", set("new"))
+            .unwrap();
+        list.change_in(best, Some(owls), "Other", set("newer"))
+            .unwrap();
+        same(&list, &dir.open());
+        let moved = list.collections().iter().find(|e| e.id() == best).unwrap();
+        assert_eq!((moved.name(), moved.place()), ("Other", Some(owls)));
+        assert_eq!(moved.rules(), Some(&set("newer")));
+        // Without a move it stays there.
+        list.change(best, "Other", set("newest")).unwrap();
+        let kept = list.collections().iter().find(|e| e.id() == best).unwrap();
+        assert_eq!(kept.place(), Some(owls));
+        same(&list, &dir.open());
+    }
+
+    #[test]
+    fn a_groups_path_begins_at_the_top_and_is_empty_for_none() {
+        let dir = Temp::new();
+        let list = grouped(&dir);
+        let names = |place| -> Vec<_> {
+            let path = list.path(place).into_iter();
+            path.map(CollectionGroup::name).collect()
+        };
+        assert_eq!(names(Some(group(&list, "Owls"))), ["Birds", "Owls"]);
+        assert_eq!(names(Some(group(&list, "Trips"))), ["Trips"]);
+        assert!(names(None).is_empty());
+        assert!(names(Some(GroupId(999))).is_empty());
+    }
+
+    #[test]
+    fn moved_and_unsaved_collections_are_known_by_their_identities() {
+        let dir = Temp::new();
+        let mut list = dir.open();
+        let in_folder = |folder| RuleSet::new(Match::All, vec![place("disk", folder)]).unwrap();
+        let birds = list.add_group(None, "Birds").unwrap();
+        let one = list.add_in(Some(birds), "Same", in_folder("Sommar"));
+        let two = list.add("Same", in_folder(r"Sommar\Dag"));
+        list.add("Other", in_folder("Vinter")).unwrap();
+        let ids = [one.unwrap(), two.unwrap()];
+        assert_eq!(list.follow_ids(&renamed("Sommar", "Nytt")), ids);
+        assert_eq!(list.unsaved_ids(), ids);
+        assert_eq!(list.unsaved_names(), ["Same", "Same"]);
+        assert_eq!(list.follow_ids(&renamed("Nytt", "Sommar")), ids);
+        assert!(list.unsaved_ids().is_empty(), "back as the file has them");
+        assert_eq!(list.follow(&renamed("Sommar", "Nytt")), ["Same", "Same"]);
     }
 }
