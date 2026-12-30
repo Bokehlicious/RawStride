@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T726](T726-the-window-knows-its-entries.md) | H2: the metadata window says which place, person or artwork is which | Blocked |
+| [T726](T726-the-window-knows-its-entries.md) | H2: the metadata window says which place, person or artwork is which | Open |
 
 ## Writing a task (owner and reviewer)
 
