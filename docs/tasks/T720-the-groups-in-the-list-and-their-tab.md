@@ -1,4 +1,4 @@
-# T720. K10e: the groups in the list, and a group's tab — Blocked
+# T720. K10e: the groups in the list, and a group's tab — Open
 
 - **Why:** ADR 0030 §5.10, K-Q188, K-Q189, K-Q191 and K-Q225–K-Q227. T717 keeps the groups in the file, T718 finds
   their images; this task shows them. Task 3a of [`plans/k10e-chain.md`](plans/k10e-chain.md).
@@ -16,9 +16,12 @@
   1. **The rows.** At each level groups first, then collections, each ordered as `collection_rows` does today, at any
      depth (K-Q191), indented as the Catalog section's rows. A group has a triangle, also an empty one, and its name; no
      number yet (task 3b). A collection's row, its menu and its number are as today; a group has no menu yet.
+     - `ReadCollections::rows` still holds every collection at any depth, whether its group is folded or not; what is
+       drawn is worked out separately. So folding never closes a tab or takes a number away.
   2. **Folding.** The triangle folds and unfolds. A click on the name unfolds and opens the tab, and never folds
      (K-Q189). Nothing is unfolded by itself, also not for the active tab's row in a folded group.
-     - The unfolded groups are kept in `settings.txt`, in one line, by identity. A group is taken from it only when the
+     - The unfolded groups are kept in `settings.txt`, in one line, by identity: a field of `ShellSettings`, left out when
+       empty; a bad identity is skipped with a problem. With two windows the last to save wins, as for every setting. A group is taken from it only when the
        file of collections has been read and does not have it: not while the catalog is off or in another window, or the
        file cannot be read.
   3. **The tab** is a kind of its own, known by the group's identity: clicked again, or open in the other mode's tabs, it
@@ -30,15 +33,20 @@
      new contents on old images (`open_catalog_kind_on`).
      - The contents are others when a collection in the group, at any depth, is made, removed, gets other rules,
        is moved in or out, or its Folder rule follows a folder. A new name, or a move within the group, changes no image: the
-       tab takes the name and is not searched again.
-     - A group that is gone: its tab is closed, shown or hidden (K-Q227), as a removed collection's.
+       tab takes the name and is not searched again. So the contents are gathered in the order of
+       `SmartCollections::collections()`, never in the rows' or the tree's order.
+     - A group that is gone, or a file that cannot be read when the catalog is opened again: its tab is closed, shown or hidden (K-Q227), as a removed collection's.
      - The contents of a group are gathered when a tab needs them, not kept for every row.
   5. **What is left out** (K-Q225). With a collection that cannot be opened in the group, the tab's status line
-     says how many are left out, also when images are shown. Nothing to show and no search or filter in the tab: a
+     says how many are left out, also when images are shown. The number is kept in the tab and taken together with its
+     contents in `follow_collections`, so it stays while the catalog is off or a change is held; when only the number
+     changes, the tab takes it without a new search. Nothing to show and no search or filter in the tab: a
      text for an empty group, one for a group where no collection can be opened, and one for no match; before the answer,
      and without the catalog, the texts of a collection's tab.
   6. **Save as Smart Collection…** is greyed in the tab, and says why (K-Q226): an answer of its own in `tab_rules`.
-  7. **A very deep tree** (as T717's tests make) is read, unfolded, drawn and opened without a crash.
+  7. **A very deep tree** (as T717's tests make) is read, unfolded, drawn and opened without a crash and without
+     waiting. The rows are flat with a depth; making them, gathering contents and dropping them use no recursion and find what a
+     group holds through one map. A group's rules are shared (`Arc<[RuleSet]>`), not copied each frame.
 - **Tests to add:** through the drawing and clicks:
   - the order at each level, equal names, an empty group; the triangle and the name, folded and unfolded; the highlighted
     row, also when folded away; keyboard focus and the screen reader's names, unfolded or not;
@@ -48,7 +56,10 @@
     open only in the other mode's tabs; a group and a collection with one name;
   - each change of point 4 at the top of the group and three levels down, also during a compare, with held answers and with the tab in the
     other mode, each followed by a click on the row: never an old image under new contents; no new search for a name or a move within;
-  - the texts of point 5; the greyed command; 10,000 groups in each other.
+  - the catalog lost with a group's tab open, then opened again with other contents, without the group, and with an unreadable
+    file; the number left out meanwhile;
+  - the texts of point 5; the greyed command; 10,000 groups in each other, the deepest opened through `library_action` and
+    unfolded from the settings. Rows with equal names are clicked by position.
 - **Not in this task:** the groups' numbers and leaving folded rows uncounted (3b); making, moving, renaming and removing in the
   program, the glossary and the change log (4). Tests change groups through `smart_collections.rs`.
 - **Rules:** `AGENTS.md` §3, §5 and §7; `README.md` rules 13 and 14; `docs/TESTING.md` §4.8. Existing tests keep their assertions,
@@ -60,3 +71,4 @@
 | Date | Status | Note |
 |---|---|---|
 | 2026-12-30 | Blocked | Added, task 3a of the chain. Waits for its cold read |
+| 2026-12-30 | Open | Cold read (a fresh agent; the reviewer checked its findings in the code): nothing stopped the task. Written in: the list of every collection stays whole when a group is folded, else its tabs would close; the number left out belongs to the tab; an unreadable file; the order of the contents; no recursion; the settings; the tests. No question to the owner |
