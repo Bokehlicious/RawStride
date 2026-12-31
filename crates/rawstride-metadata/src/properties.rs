@@ -254,18 +254,21 @@ pub fn struct_def(name: &str) -> Option<&'static StructDef> {
 /// The XMP array type of a property: `None` for a `Single` (or unknown) property.
 ///
 /// ADR 0007 §3 (value types follow IPTC §7 and §11): `Seq` for `dc:creator` and the PLUS lists
-/// Image Creator, Image Supplier and Copyright Owner; every other `Multi` property is a `Bag`. The
-/// TechReference only says `multi`, so the order rule is kept here. Checked on 2026-11-11 against
+/// Image Creator, Image Supplier, Copyright Owner and Licensor; every other `Multi` property is a
+/// `Bag`. The TechReference only says `multi`, so the order rule is kept here. Checked on 2026-11-11 against
 /// the "XMP Specs" value type of every `Multi` property in IPTC Photo Metadata 2025.1 (§7, §11):
-/// exactly these four are `Seq`.
+/// all but Licensor of these are `Seq` there. Licensor is a `Seq` as ExifTool writes it, and as the
+/// PLUS specification has it (T729).
 pub fn list_kind(xmp_id: &str) -> Option<ListKind> {
     let def = property(xmp_id)?;
     match def.occurrence {
         Occurrence::Single => None,
         Occurrence::Multi => match xmp_id {
-            "dc:creator" | "plus:ImageCreator" | "plus:ImageSupplier" | "plus:CopyrightOwner" => {
-                Some(ListKind::Seq)
-            }
+            "dc:creator"
+            | "plus:ImageCreator"
+            | "plus:ImageSupplier"
+            | "plus:CopyrightOwner"
+            | "plus:Licensor" => Some(ListKind::Seq),
             _ => Some(ListKind::Bag),
         },
     }
@@ -618,12 +621,12 @@ mod tests {
     fn list_kinds() {
         assert_eq!(list_kind("dc:creator"), Some(ListKind::Seq));
         assert_eq!(list_kind("dc:subject"), Some(ListKind::Bag));
-        assert_eq!(list_kind("plus:Licensor"), Some(ListKind::Bag));
         assert_eq!(list_kind("photoshop:City"), None);
         for xmp_id in [
             "plus:ImageCreator",
             "plus:ImageSupplier",
             "plus:CopyrightOwner",
+            "plus:Licensor",
         ] {
             assert_eq!(list_kind(xmp_id), Some(ListKind::Seq), "{xmp_id}");
         }

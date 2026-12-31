@@ -119,7 +119,7 @@ Every rule in §3–§12 carries its basis:
 - **One internal metadata model keyed by the IPTC property id**, using its XMP name
   (`dc:creator`, `photoshop:City`, `Iptc4xmpExt:PersonInImage`, …). [Product]
 - **Value types follow the spec tables** [IPTC §7, §8, §11, §12]:
-  - Text; Lang Alt; Seq (`dc:creator`); Bag (Keywords, Scene Code, Subject Code and most
+  - Text; Lang Alt; Seq (`dc:creator`, and four PLUS lists, Licensor among them: T729); Bag (Keywords, Scene Code, Subject Code and most
     Extension lists);
   - Date (truncated forms allowed);
   - Closed choice;

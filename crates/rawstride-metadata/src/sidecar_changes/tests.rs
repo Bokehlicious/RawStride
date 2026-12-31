@@ -1318,7 +1318,6 @@ fn the_engine_takes_every_plan_that_can_be_given() {
 }
 
 const PRODUCT_ID: &str = "Warning: ProductId is not a list in ProductDetails";
-const LICENSOR: &str = "Warning: [minor] Fixed incorrect list type for XMP-plus:Licensor";
 const TOOLKIT: &str = "XMP-x:XMPToolkit";
 /// How far apart, in degrees or metres, two coordinates may be read: a tenth of a millimetre on the
 /// ground, and a millimetre in height.
@@ -1575,8 +1574,6 @@ fn exiftool_reads_the_same_from_the_values_and_the_arguments() {
     .chain([
         format!("everything set, new: {PRODUCT_ID}"),
         format!("everything set, full: {PRODUCT_ID}"),
-        format!("everything set, full: {LICENSOR}"),
-        format!("the table removed, full: {LICENSOR}"),
     ])
     .collect();
     // Only the Identifier is not the same in the products.

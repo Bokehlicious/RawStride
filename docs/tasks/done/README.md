@@ -724,3 +724,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T725](T725-which-old-entry-a-place-comes-from.md) | H2: which old place, person or artwork a changed one comes from |
 | [T726](T726-the-window-knows-its-entries.md) | H2: the metadata window says which place, person or artwork is which |
 | [T727](T727-rawstride-writes-the-copy-of-a-sidecar.md) | H2: RawStride writes the copy of a sidecar and it is checked, not used yet |
+| [T728](T728-exiftool-writes-what-rawstride-refuses.md) | H2: the five writes can use RawStride's copy, and ExifTool takes over after a refusal; still off |
