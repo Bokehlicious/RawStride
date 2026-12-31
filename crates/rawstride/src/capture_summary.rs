@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use rawstride::{
-    CaptureLeftOut, already_right_text, capture_changed_text, capture_error_text,
+    CaptureLeftOut, NoteLines, already_right_text, capture_changed_text, capture_error_text,
     capture_notice_line_text, capture_report_text, capture_written_count_text, no_time_count_text,
     out_of_range_text, shared_sidecar_text, unsupported_count_text,
 };
@@ -76,15 +76,21 @@ fn any_left_out(left_out: &CaptureLeftOut) -> bool {
 }
 
 /// The lines one image adds to the summary, in order; none for a written image without a remark,
-/// an `AlreadyShifted` or an `Unchanged` (counted instead).
+/// an `AlreadyShifted` or an `Unchanged` (counted instead). `note` is the lines of its write's note.
 fn image_lines(
     path: &Path,
     change: &CaptureTimeChange,
     outcome: &CaptureOutcome,
+    note: Option<&NoteLines>,
 ) -> Vec<StatusLine> {
     let name = shown_name(path);
     let line = |text: String, error: bool| StatusLine { text, error };
-    match outcome {
+    let of_note = |lines: fn(&NoteLines) -> &[String], error: bool| {
+        let lines = note.map_or(&[][..], lines).iter();
+        lines.map(move |text| line(text.clone(), error))
+    };
+    let mut lines: Vec<_> = of_note(|note| &note.unsaved, true).collect();
+    lines.extend(match outcome {
         CaptureOutcome::Answered(
             report @ (CaptureTimeReport::NoCaptureTime
             | CaptureTimeReport::Changed { .. }
@@ -119,12 +125,15 @@ fn image_lines(
         }
         CaptureOutcome::Answered(CaptureTimeReport::Unchanged)
         | CaptureOutcome::AlreadyShifted { .. } => Vec::new(),
-    }
+    });
+    lines.extend(of_note(|note| &note.other, false));
+    lines
 }
 
 /// The end of a capture-time batch (C5-Q9): the status line alone when every image was written,
-/// none has Date Created left or a notice, and none was left out (a missing `left_out` counts as
-/// none); otherwise the written count in the status line and the summary window.
+/// none has Date Created left, a notice or a line of its write's note, and none was left out (a
+/// missing `left_out` counts as none); otherwise the written count in the status line and the
+/// summary window.
 pub(crate) fn capture_end(done: CaptureBatchDone, left_out: Option<CaptureLeftOut>) -> CaptureEnd {
     let left_out = left_out.unwrap_or(CaptureLeftOut {
         no_time: 0,
@@ -141,7 +150,8 @@ pub(crate) fn capture_end(done: CaptureBatchDone, left_out: Option<CaptureLeftOu
     let all_plain = done
         .outcomes
         .iter()
-        .all(|(_, _, outcome)| written(outcome) && !has_remark(outcome));
+        .all(|(_, _, outcome)| written(outcome) && !has_remark(outcome))
+        && done.notes.is_empty();
     if all_plain && !any_left_out(&left_out) {
         return CaptureEnd::Changed(capture_changed_text(total));
     }
@@ -161,7 +171,10 @@ pub(crate) fn capture_end(done: CaptureBatchDone, left_out: Option<CaptureLeftOu
     lines.extend(
         done.outcomes
             .iter()
-            .flat_map(|(path, change, outcome)| image_lines(path, change, outcome)),
+            .enumerate()
+            .flat_map(|(index, (path, change, outcome))| {
+                image_lines(path, change, outcome, done.notes.get(&index))
+            }),
     );
     if unchanged > 0 {
         lines.push(plain(already_right_text(unchanged)));
@@ -254,6 +267,7 @@ mod tests {
                 .into_iter()
                 .map(|(name, outcome)| (path(name), capture_change(), outcome))
                 .collect(),
+            notes: Default::default(),
         }
     }
 
@@ -324,6 +338,40 @@ mod tests {
             ]
         );
         assert_eq!(window.retry, []);
+    }
+
+    /// What was not saved stands before the image's other lines, as an error (T730).
+    #[test]
+    fn a_writes_note_gives_the_window_with_its_lines_at_the_image() {
+        let mut batch = done(vec![("a.ARW", plain_written()), ("b.ARW", plain_written())]);
+        let note = |unsaved: &[&str]| NoteLines {
+            unsaved: unsaved.iter().map(|text| (*text).to_owned()).collect(),
+            other: vec!["b.ARW: a detail".into()],
+        };
+        batch.notes.insert(1, note(&[]));
+        let (message, window) = summary(capture_end(batch, None));
+        assert_eq!(message, "2 of 2 images changed");
+        assert_eq!(
+            texts(&window.lines),
+            ["2 of 2 images changed", "b.ARW: a detail"]
+        );
+        assert!(window.lines.iter().all(|line| !line.error));
+
+        let remark = written_with(DateCreatedChange::Left, Vec::new());
+        let mut batch = done(vec![("b.ARW", remark), ("c.ARW", plain_written())]);
+        batch.notes.insert(0, note(&["b.ARW: left"]));
+        let (_, window) = summary(capture_end(batch, None));
+        assert_eq!(
+            texts(&window.lines),
+            [
+                "2 of 2 images changed",
+                "b.ARW: left",
+                "b.ARW: 2026-11-29 10:00:00 → 2026-11-29 11:00:00; Date Created was left as it was",
+                "b.ARW: a detail",
+            ]
+        );
+        let errors: Vec<_> = window.lines.iter().map(|line| line.error).collect();
+        assert_eq!(errors, [false, true, false, false]);
     }
 
     #[test]
@@ -570,6 +618,7 @@ mod tests {
                 capture_change(),
                 CaptureOutcome::Failed(WriteError::ReadOnly),
             )],
+            notes: Default::default(),
         };
         let (_, window) = summary(capture_end(batch, None));
         assert_eq!(
@@ -611,6 +660,7 @@ mod tests {
                     CaptureOutcome::Failed(WriteError::Locked),
                 ),
             ],
+            notes: Default::default(),
         };
         let (_, window) = summary(capture_end(batch, None));
         assert_eq!(

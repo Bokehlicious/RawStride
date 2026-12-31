@@ -43,6 +43,12 @@ dropped is removed; git history and `done/` keep it.
   leaves the property (Q-E40). For the same reason another program's change of one of them, made while the metadata
   window is open, may not be noticed; what the file has is kept. Seen with ExifTool on made-up files (T725, T727),
   not in a real one.
+- **A place that shows no text stands in the way of a template.** *You notice* (from when ADR 0032 H2 is turned on, T731;
+  nothing before that): a template or Apply to Marked with places is not saved in Location Created of an image, and
+  RawStride says to remove the old entries first, but the metadata window shows none to remove. *Details:* an old place
+  holds only details that RawStride does not know, so it has no row and cannot be removed there. The template cannot be
+  saved in that list until all places are cleared. The same holds for the persons and the artworks. Read in the code
+  (T730), not seen in a real file.
 - **An empty list inside a place, a person or an artwork.** *You notice* (from when ADR 0032 H2 is turned on, its part
   4c; nothing before that): a change of that place, person or artwork is not saved, and RawStride says that it was
   left as it is; the other changes are saved. *Details:* ExifTool says nothing of a field that is a list without

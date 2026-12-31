@@ -135,6 +135,7 @@ use crate::read::MetadataRead;
 use crate::recycle::{self, DeleteError, DeleteRefusal};
 use crate::relocate::{self, FolderListing, Moved};
 use crate::safe_write::{ImageCheck, WriteReport};
+use crate::sidecar_write::WriteNote;
 use crate::template_file::TemplateFile;
 use crate::write_pool::{
     JobAnswer, Running, Ticket, VersionResult, WritePool, start_backend, write_key,
@@ -330,6 +331,9 @@ pub enum Event {
         /// or it was refused because the sidecar was changed or removed. False for a write that
         /// never reached the backend.
         met_other: bool,
+        /// How the file was written and what became of what RawStride does not know in it; what the
+        /// user is to be told of that is [`WriteNote::to_tell`]. `None` when the write failed.
+        note: Option<WriteNote>,
     },
     /// The answer to [`MetadataWorker::write_orientation`] (ADR 0024 §2.5, T233), with `path` and
     /// `orientation` as they were sent. `Ok` also when the value was already in the file.
@@ -342,6 +346,8 @@ pub enum Event {
         kept: Option<PathBuf>,
         /// As [`Event::RatingWritten`]'s.
         met_other: bool,
+        /// As [`Event::RatingWritten`]'s.
+        note: Option<WriteNote>,
     },
     /// The answer to [`MetadataWorker::write_capture_time`] (ADR 0020 C3-Q13, T382), with `path`
     /// and `change` as they were sent. `Ok` also when nothing was written; the report says why.
@@ -352,6 +358,8 @@ pub enum Event {
         result: std::result::Result<CaptureTimeReport, WriteError>,
         /// As [`Event::RatingWritten`]'s.
         met_other: bool,
+        /// As [`Event::RatingWritten`]'s.
+        note: Option<WriteNote>,
     },
     /// The answer to [`MetadataWorker::read_metadata`] (T98).
     MetadataRead {
@@ -386,6 +394,8 @@ pub enum Event {
         result: std::result::Result<EditReport, WriteError>,
         /// As [`Event::RatingWritten`]'s.
         met_other: bool,
+        /// As [`Event::RatingWritten`]'s.
+        note: Option<WriteNote>,
     },
     /// The answer to [`MetadataWorker::move_image`] (T170): the moves in order, or the error as
     /// text (the folder read's error with the image's name, or [`relocate::MoveError`]'s text).
@@ -1403,6 +1413,7 @@ impl WriteHeader {
                 result: Err(error),
                 kept: None,
                 met_other: false,
+                note: None,
             },
             WriteHeader::Orientation {
                 id,
@@ -1415,6 +1426,7 @@ impl WriteHeader {
                 result: Err(error),
                 kept: None,
                 met_other: false,
+                note: None,
             },
             WriteHeader::CaptureTime { id, path, change } => Event::CaptureTimeWritten {
                 id,
@@ -1422,12 +1434,14 @@ impl WriteHeader {
                 change,
                 result: Err(error),
                 met_other: false,
+                note: None,
             },
             WriteHeader::Edits { id, path } => Event::EditsWritten {
                 id,
                 path,
                 result: Err(error),
                 met_other: false,
+                note: None,
             },
         }
     }
@@ -1537,20 +1551,7 @@ impl Write {
         journal: &Journal,
         options: &EditOptions,
     ) -> Event {
-        let event = self.write(tool, checks, journal, options);
-        // Taken also after a failure, so that the next write's is never this one's. Nothing is told
-        // of it yet (ADR 0032 H2, part 4c).
-        let _ = tool.take_write_note();
-        event
-    }
-
-    fn write(
-        self,
-        tool: &mut dyn MetadataBackend,
-        checks: &dyn ImageCheck,
-        journal: &Journal,
-        options: &EditOptions,
-    ) -> Event {
+        // The note is taken also after a failure, so that the next write's is never this one's.
         match self.header {
             WriteHeader::Rating { id, path, change } => {
                 let result = tool.write_rating_safely(&path, &change, options, checks, journal);
@@ -1560,6 +1561,7 @@ impl Write {
                     path,
                     change,
                     met_other: met_other(tool, kept.as_deref(), result.as_ref().err()),
+                    note: tool.take_write_note(),
                     result,
                     kept,
                 }
@@ -1577,6 +1579,7 @@ impl Write {
                     path,
                     orientation,
                     met_other: met_other(tool, kept.as_deref(), result.as_ref().err()),
+                    note: tool.take_write_note(),
                     result,
                     kept,
                 }
@@ -1591,6 +1594,7 @@ impl Write {
                     path,
                     change,
                     met_other: met_other(tool, kept, result.as_ref().err()),
+                    note: tool.take_write_note(),
                     result,
                 }
             }
@@ -1609,6 +1613,7 @@ impl Write {
                     id,
                     path,
                     met_other: met_other(tool, kept, result.as_ref().err()),
+                    note: tool.take_write_note(),
                     result,
                 }
             }
@@ -2452,6 +2457,8 @@ mod tests {
     use super::*;
     use crate::edit::PositionEdit;
     use crate::safe_write::{Meanwhile, NoImageCheck, OriginalState, SafeWriteError, Stage};
+    use crate::sidecar_settle::Report;
+    use crate::sidecar_write::{RefusalReason, SidecarWriter};
     use crate::test_support::{FakeFactory, FakeWrite, fake_args, fake_exiftool};
     use crate::value::{Metadata, PositionSource};
     use crate::{ImagePosition, ImageTime, ImageZone, PositionOrigin};
@@ -2618,6 +2625,7 @@ mod tests {
                 change: event_change,
                 result,
                 met_other,
+                note: _,
             } => {
                 assert!(!met_other, "no other program is there");
                 assert_eq!(event_id, id);
@@ -2700,6 +2708,7 @@ mod tests {
                 path: event_path,
                 result,
                 met_other,
+                note: _,
             } => {
                 assert!(!met_other, "no other program is there");
                 assert_eq!(event_id, id);
@@ -2726,6 +2735,7 @@ mod tests {
                 path: event_path,
                 result,
                 met_other,
+                note: _,
             } => {
                 assert!(!met_other, "no other program is there");
                 assert_eq!(event_id, id);
@@ -3952,10 +3962,12 @@ mod tests {
                 let writes = [
                     FakeWrite {
                         started_over,
+                        note: None,
                         result,
                     },
                     FakeWrite {
                         started_over: false,
+                        note: None,
                         result: written.clone(),
                     },
                 ];
@@ -3989,6 +4001,7 @@ mod tests {
         let raw = PathBuf::from("TN0001.ARW");
         let writes = [true, false, true, false, true].map(|started_over| FakeWrite {
             started_over,
+            note: None,
             result: Ok(WriteReport::Unchanged),
         });
         let journal = TempDir::new("met-other-turns-journal");
@@ -4003,6 +4016,48 @@ mod tests {
             answers.map(|(id, met, _)| (id, met)),
             std::array::from_fn(|index| (ids[index], expected[index]))
         );
+    }
+
+    /// Each write's answer carries its own note (T730), and the next one's does not carry it, with one
+    /// process and with several. The writes of one image are made in their order.
+    #[test]
+    fn every_write_answers_with_its_own_note() {
+        let raw = PathBuf::from("TN0001.ARW");
+        let note = |number: usize| WriteNote {
+            writer: Some(SidecarWriter::ExifTool),
+            refusal: Some(RefusalReason::Copy(number.to_string())),
+            report: Report::default(),
+        };
+        let notes: Vec<_> = (0..15)
+            .map(|number| (number % 3 != 1).then(|| note(number)))
+            .collect();
+        let journal = TempDir::new("notes-journal");
+        for processes in [1, 2] {
+            let writes = notes.iter().map(|note| FakeWrite {
+                started_over: false,
+                note: note.clone(),
+                result: Ok(WriteReport::Unchanged),
+            });
+            let factory = FakeFactory::new(Ok(crate::MIN_EXIFTOOL_VERSION)).with_writes(writes);
+            let mut setup = test_setup(journal.path());
+            setup.write_processes = processes;
+            let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), Some(setup))
+                .expect("worker should start");
+            let mut notes = notes.iter();
+            for _ in 0..3 {
+                for sent in send_every_write(&mut worker, &raw) {
+                    let (id, note) = match next_event(&worker) {
+                        Event::RatingWritten { id, note, .. }
+                        | Event::OrientationWritten { id, note, .. }
+                        | Event::CaptureTimeWritten { id, note, .. }
+                        | Event::EditsWritten { id, note, .. } => (id, note),
+                        other => panic!("expected a write's answer, got {other:?}"),
+                    };
+                    assert_eq!(id, sent, "{processes} processes");
+                    assert_eq!(&note, notes.next().unwrap(), "{processes} processes");
+                }
+            }
+        }
     }
 
     /// A write that never reached a backend met nobody.
@@ -8071,6 +8126,7 @@ mod tests {
                         change,
                         result,
                         met_other,
+                        note: _,
                     } => {
                         assert!(!met_other, "no other program is there");
                         assert_eq!(change, shift(T0, 3600));

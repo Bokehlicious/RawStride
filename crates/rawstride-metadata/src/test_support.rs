@@ -189,10 +189,11 @@ type FakeImages = HashMap<PathBuf, std::result::Result<Metadata, String>>;
 type BeforeRead = Arc<dyn Fn(&[PathBuf]) + Send + Sync>;
 type BeforeOrientation = Arc<dyn Fn(&Path) + Send + Sync>;
 
-/// What a write of the fake does: whether it says that it started over, and its answer.
+/// What a write of the fake does: whether it says that it started over, its note, and its answer.
 #[derive(Clone, Debug)]
 pub(crate) struct FakeWrite {
     pub(crate) started_over: bool,
+    pub(crate) note: Option<WriteNote>,
     pub(crate) result: std::result::Result<WriteReport, SafeWriteError>,
 }
 
@@ -349,6 +350,7 @@ impl BackendFactory for FakeFactory {
             kept: self.kept.clone(),
             writes: Arc::clone(&self.writes),
             started_over: false,
+            note: None,
             notes_taken: Arc::clone(&self.notes_taken),
             again: self.again.clone(),
             folder_values: Arc::clone(&self.folder_values),
@@ -370,6 +372,7 @@ pub(crate) struct FakeBackend {
     kept: Option<PathBuf>,
     writes: Arc<Mutex<VecDeque<FakeWrite>>>,
     started_over: bool,
+    note: Option<WriteNote>,
     notes_taken: Arc<AtomicUsize>,
     again: Option<FakeAgain>,
     folder_values: Arc<FolderValues>,
@@ -400,6 +403,9 @@ impl FakeBackend {
         let write = self.writes.lock().unwrap().pop_front()?;
         self.record(method, Some(image));
         self.started_over |= write.started_over;
+        if write.note.is_some() {
+            self.note = write.note;
+        }
         Some(write.result.map_err(EditError::Write))
     }
 
@@ -500,7 +506,7 @@ impl MetadataBackend for FakeBackend {
 
     fn take_write_note(&mut self) -> Option<WriteNote> {
         self.notes_taken.fetch_add(1, Ordering::Relaxed);
-        None
+        self.note.take()
     }
 
     fn read_metadata(&mut self, image: &Path, fallback: Fallback) -> Result<MetadataRead> {

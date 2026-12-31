@@ -83,6 +83,7 @@ mod preview;
 mod preview_text;
 mod rating_text;
 mod ratings;
+mod save_note_text;
 mod selection;
 mod settings;
 mod shell;
@@ -359,6 +360,7 @@ pub use rating_text::{
     star_condition_text, star_filter_text, star_glyphs, status_text, worker_stopped_text,
 };
 pub use ratings::{RatingKey, RatingRefused, RatingStore, RatingWriter, apply, rating_key_action};
+pub use save_note_text::{NoteLines, no_position_count_text, not_complete_count_text};
 pub use selection::Selection;
 pub use settings::{
     ExternalProgram, MAX_EXTERNAL_PROGRAMS, MapSource, SavedLibrary, Settings, ShellSettings,

@@ -14,13 +14,17 @@ use rawstride_metadata::journal::Journal;
 use rawstride_metadata::safe_write::ImageCheck;
 use rawstride_metadata::template_file::TemplateFile;
 use rawstride_metadata::write_pool::{JobAnswer, Ticket, WritePool, write_key};
-use rawstride_metadata::{BackendFactory, ExifToolFactory, MIN_EXIFTOOL_VERSION, MetadataBackend};
+use rawstride_metadata::{
+    BackendFactory, ExifToolFactory, LeftInRun, MIN_EXIFTOOL_VERSION, MetadataBackend, ToTell,
+    WriteNote,
+};
 
 use crate::editor::{WriteReason, write_reason_text};
 use crate::import_text::{
     ImportText, exiftool_too_old_text, exiftool_unavailable_text, import_text, scan_error_text,
     template_failure_reason, template_notice_text, template_version_kept_text,
 };
+use crate::save_note_text::{NoteLines, not_complete_count_text};
 
 const REQUEST_CAPACITY: usize = 8;
 
@@ -79,6 +83,16 @@ pub enum ImportEvent {
     VersionKept {
         text: String,
     },
+    /// What the note of a template's write says (T730), sent as [`ImportEvent::VersionKept`] is;
+    /// the lines are in [`ImportDone::note`] too.
+    SaveNote {
+        lines: NoteLines,
+    },
+    /// How many images the template was not written to completely, when something was left on more
+    /// than one; sent before [`ImportEvent::Done`], and in [`ImportDone::left_count`] too.
+    LeftCount {
+        text: String,
+    },
     Ejecting {
         id: RequestId,
     },
@@ -105,6 +119,10 @@ pub struct ImportDone {
     pub template_notices: Vec<String>,
     /// One line for each template write that kept another program's version of the sidecar.
     pub kept_versions: Vec<String>,
+    /// The lines of the template writes' notes (T730). Boxed, to keep [`ImportEvent`] small.
+    pub note: Box<NoteLines>,
+    /// The last line about them, when something was left on more than one image.
+    pub left_count: Option<String>,
     pub eject: Option<String>,
     pub cancelled: bool,
     pub elapsed: Duration,
@@ -631,6 +649,8 @@ fn run_import(
         iptc_errors: ended.iptc_errors,
         template_notices: ended.template_notices,
         kept_versions: ended.kept_versions,
+        note: Box::new(ended.note),
+        left_count: ended.left_count,
         // A cancel seen after the last file's progress call is not in the report.
         cancelled: report.cancelled || ended.cancelled,
         elapsed: started.elapsed(),
@@ -771,17 +791,28 @@ fn shot_targets(
     targets
 }
 
-/// What one template write given to the pool answers: the write's report, or `Err` with the reason
-/// it failed.
-type TemplateAnswer = Result<EditReport, String>;
+/// What one template write given to the pool answers: the write's report with its note, or `Err`
+/// with the reason it failed.
+type TemplateAnswer = Result<(EditReport, Option<WriteNote>), String>;
 
 /// What the template's writes of an import gave ([`ShotWriter::finish`]).
 struct TemplateWrites {
     iptc_errors: Vec<String>,
     template_notices: Vec<String>,
     kept_versions: Vec<String>,
+    note: NoteLines,
+    left_count: Option<String>,
     /// Whether a cancel was seen.
     cancelled: bool,
+}
+
+/// What the template's writes to one image gave, to its file in the destination and in the backup.
+#[derive(Debug, Default)]
+struct ImageAnswer {
+    is_left: bool,
+    is_failed: bool,
+    /// What has been told of the first file is not told again of the other.
+    told: Vec<ToTell>,
 }
 
 /// A finished shot whose [`ImportEvent::Placed`] waits for its template writes, or for an earlier
@@ -827,6 +858,11 @@ struct ShotWriter<'a> {
     template_notices: Vec<String>,
     /// One line for each write that kept another program's version of the sidecar.
     kept_versions: Vec<String>,
+    /// The lines of the writes' notes.
+    note: NoteLines,
+    /// The images whose writes have answered, by their path below the destination and the backup,
+    /// each once: whether something was left, and whether a write failed.
+    answered_images: HashMap<PathBuf, ImageAnswer>,
     /// With more than one write process: the pool, once the first write was given (T268).
     pool: Option<WritePool<TemplateAnswer>>,
     /// Each write given to the pool and not answered: its shot's number and its target.
@@ -860,6 +896,8 @@ impl<'a> ShotWriter<'a> {
             iptc_errors: Vec::new(),
             template_notices: Vec::new(),
             kept_versions: Vec::new(),
+            note: NoteLines::default(),
+            answered_images: HashMap::new(),
             pool: None,
             tickets: HashMap::new(),
             held: VecDeque::new(),
@@ -907,10 +945,30 @@ impl<'a> ShotWriter<'a> {
         if self.pooled() && self.pool.is_some() {
             self.wait_for_writes();
         }
+        let images = self.answered_images.values();
+        let run = LeftInRun {
+            left: images.clone().filter(|image| image.is_left).count(),
+            failed: images
+                .clone()
+                .filter(|image| image.is_failed && !image.is_left)
+                .count(),
+            total: images.count(),
+        };
+        let left_count = run
+            .to_tell()
+            .map(|(incomplete, total)| not_complete_count_text(incomplete, total));
+        if let Some(text) = &left_count {
+            let _ = self
+                .runtime
+                .events
+                .send(ImportEvent::LeftCount { text: text.clone() });
+        }
         TemplateWrites {
             iptc_errors: self.iptc_errors,
             template_notices: self.template_notices,
             kept_versions: self.kept_versions,
+            note: self.note,
+            left_count,
             cancelled: self.cancelled,
         }
     }
@@ -958,9 +1016,10 @@ impl<'a> ShotWriter<'a> {
         };
         let file = file_name(&target);
         match answer {
-            JobAnswer::Done(Ok(report)) => self.written(&file, &report),
+            JobAnswer::Done(Ok((report, note))) => self.written(&target, &report, note.as_ref()),
             JobAnswer::Discarded => {}
             JobAnswer::Done(Err(text)) | JobAnswer::Lost(text) => {
+                self.image_answered(&target).is_failed = true;
                 self.iptc_errors.push(format!("{file}: {text}"));
             }
             JobAnswer::TooOld(Ok(version)) => {
@@ -975,9 +1034,26 @@ impl<'a> ShotWriter<'a> {
         }
     }
 
-    /// Lists the version a write to `file` kept, which is also told at once, and each of its
-    /// notices (U13-Q19).
-    fn written(&mut self, file: &str, report: &EditReport) {
+    /// What is known of the image whose file is `target`.
+    fn image_answered(&mut self, target: &Path) -> &mut ImageAnswer {
+        let folders = [Some(&self.options.dest), self.options.backup.as_ref()];
+        let below = folders
+            .into_iter()
+            .flatten()
+            .find_map(|folder| target.strip_prefix(folder).ok());
+        let image = below.unwrap_or(target).to_path_buf();
+        self.answered_images.entry(image).or_default()
+    }
+
+    /// Lists the version a write to `target` kept and what its note says, which are also told at
+    /// once, and each of its notices (U13-Q19).
+    fn written(&mut self, target: &Path, report: &EditReport, note: Option<&WriteNote>) {
+        let file = &file_name(target);
+        let mut tell = note.map_or(Vec::new(), |note| note.to_tell(&report.notices));
+        let image = self.image_answered(target);
+        image.is_left |= tell.iter().any(ToTell::is_unsaved);
+        tell.retain(|told| !image.told.contains(told));
+        image.told.extend(tell.iter().cloned());
         if let Some(kept) = report.report.kept() {
             let text = template_version_kept_text(file, &file_name(kept));
             let _ = self
@@ -985,6 +1061,13 @@ impl<'a> ShotWriter<'a> {
                 .events
                 .send(ImportEvent::VersionKept { text: text.clone() });
             self.kept_versions.push(text);
+        }
+        let lines = NoteLines::of(Some(file), &tell);
+        if !lines.is_empty() {
+            let _ = self.runtime.events.send(ImportEvent::SaveNote {
+                lines: lines.clone(),
+            });
+            self.note.append(lines);
         }
         self.template_notices.extend(
             report
@@ -1106,8 +1189,10 @@ impl<'a> ShotWriter<'a> {
                 let written = tool
                     .apply_template_file_safely(&image, &template, &options, &*checks, &journal);
                 // As in [`ShotWriter::write_template`].
-                let _ = tool.take_write_note();
-                written.map_err(|error| template_failure_reason(&error))
+                let note = tool.take_write_note();
+                written
+                    .map(|report| (report, note))
+                    .map_err(|error| template_failure_reason(&error))
             }),
         );
         self.tickets.insert(ticket, (number, target.to_path_buf()));
@@ -1202,20 +1287,22 @@ impl<'a> ShotWriter<'a> {
             &*self.runtime.write.checks,
             journal,
         );
-        // Taken also after a failure, so that the next write's is never this one's. Nothing is told
-        // of it yet (ADR 0032 H2, part 4c).
-        let _ = tool.take_write_note();
+        // Taken also after a failure, so that the next write's is never this one's.
+        let note = tool.take_write_note();
         // The next write starts a fresh instance if this one broke.
         if tool.is_broken() {
             *self.runtime.backend_instance = None;
         }
         match written {
-            Ok(report) => self.written(&file_name(target), &report),
-            Err(error) => self.iptc_errors.push(format!(
-                "{}: {}",
-                file_name(target),
-                template_failure_reason(&error)
-            )),
+            Ok(report) => self.written(target, &report, note.as_ref()),
+            Err(error) => {
+                self.iptc_errors.push(format!(
+                    "{}: {}",
+                    file_name(target),
+                    template_failure_reason(&error)
+                ));
+                self.image_answered(target).is_failed = true;
+            }
         }
     }
 }
@@ -1398,6 +1485,9 @@ pub(crate) mod tests {
                 ImportEvent::Previewed { .. } => panic!("unexpected preview event"),
                 ImportEvent::Cards { .. } => panic!("unexpected cards event"),
                 ImportEvent::VersionKept { text } => panic!("unexpected kept version: {text}"),
+                event @ (ImportEvent::SaveNote { .. } | ImportEvent::LeftCount { .. }) => {
+                    panic!("nothing was left or kept: {event:?}")
+                }
             }
         }
     }
@@ -1481,6 +1571,9 @@ pub(crate) mod tests {
                 ImportEvent::Previewed { .. } => panic!("unexpected preview event"),
                 ImportEvent::Cards { .. } => panic!("unexpected cards event"),
                 ImportEvent::VersionKept { text } => panic!("unexpected kept version: {text}"),
+                event @ (ImportEvent::SaveNote { .. } | ImportEvent::LeftCount { .. }) => {
+                    panic!("nothing was left or kept: {event:?}")
+                }
             }
         };
 
@@ -3311,6 +3404,8 @@ pub(crate) mod tests {
         /// A write of `A001.jpg` keeps another program's version, and the two after it are stopped
         /// by one.
         meanwhile: bool,
+        /// The note of a successful write to a file of that name (T730).
+        notes: HashMap<&'static str, WriteNote>,
     }
 
     impl BackendFactory for FakeBackendFactory {
@@ -3322,6 +3417,8 @@ pub(crate) mod tests {
                 break_after_write: self.break_first && start == 0,
                 broken: false,
                 meanwhile: self.meanwhile,
+                notes: self.notes.clone(),
+                last: None,
             }))
         }
     }
@@ -3332,6 +3429,9 @@ pub(crate) mod tests {
         break_after_write: bool,
         broken: bool,
         meanwhile: bool,
+        notes: HashMap<&'static str, WriteNote>,
+        /// The file written last, until its note is taken.
+        last: Option<String>,
     }
 
     fn unexpected_backend_call() -> rawstride_metadata::Error {
@@ -3443,6 +3543,7 @@ pub(crate) mod tests {
                 return Err(EditError::Read(unexpected_backend_call()));
             }
             self.writes.lock().unwrap().push(file_name(image));
+            self.last = Some(file_name(image));
             self.broken = self.break_after_write;
             let report = match file_name(image).as_str() {
                 "A001.jpg" if self.meanwhile => WriteReport::WrittenAndKept {
@@ -3461,7 +3562,7 @@ pub(crate) mod tests {
 
         fn take_write_note(&mut self) -> Option<rawstride_metadata::WriteNote> {
             self.notes_taken.fetch_add(1, Ordering::Relaxed);
-            None
+            self.notes.get(self.last.take()?.as_str()).cloned()
         }
     }
 
@@ -3533,6 +3634,131 @@ pub(crate) mod tests {
             assert_eq!(factory.writes.lock().unwrap().len(), 4);
             // How each was made is taken too, also of the two that failed (T728).
             assert_eq!(factory.notes_taken.load(Ordering::Relaxed), 4);
+        }
+    }
+
+    /// What a template's write says of `text` in a list that it left, or in an entry it wrote.
+    fn note_of(text: &str, is_left: bool) -> WriteNote {
+        use rawstride_metadata::{
+            Detail, EntryDetails, LeftList, LeftReason, Report, SidecarWriter,
+        };
+        let property = "Iptc4xmpExt:LocationCreated";
+        let details = vec![Detail {
+            name: "Venue".into(),
+            text: text.into(),
+            known: None,
+            is_empty: false,
+        }];
+        let mut report = Report::default();
+        if is_left {
+            report.left.push(LeftList {
+                property,
+                texts: Vec::new(),
+                field: None,
+                reason: LeftReason::WouldBeLost,
+                details,
+                is_unreadable: false,
+                is_only_position: false,
+            });
+        } else {
+            report.kept.push(EntryDetails {
+                property,
+                texts: vec!["Umeå".into()],
+                outer_texts: 0,
+                field: None,
+                details,
+            });
+        }
+        WriteNote {
+            writer: Some(SidecarWriter::RawStride),
+            refusal: None,
+            report,
+        }
+    }
+
+    /// With one process and with a pool, with and without a backup: each image's lines are told
+    /// once, when its write has answered, and again in the finished import. The number of images
+    /// comes last and counts an image once, also when it was written in the backup too, and the
+    /// failed ones with those that were left (T730).
+    #[test]
+    fn what_a_templates_write_kept_and_left_is_told_once_for_each_image() {
+        for (processes, has_backup, second_is_left) in [
+            (1, false, true),
+            (2, false, true),
+            (1, true, true),
+            (2, true, true),
+            (1, true, false),
+            (2, false, false),
+        ] {
+            let what = format!("{processes}-{has_backup}-{second_is_left}");
+            let dirs = TempDirs::new(&format!("notes-{what}"));
+            for name in ["A001.jpg", "A002.jpg", "A004.jpg", "A005.jpg", "A006.jpg"] {
+                dirs.write_image(name, name.as_bytes());
+            }
+            let factory = Arc::new(FakeBackendFactory {
+                // A002 fails.
+                meanwhile: true,
+                notes: HashMap::from([
+                    ("A002.jpg", note_of("never told", true)),
+                    ("A004.jpg", note_of("Umeå", true)),
+                    ("A005.jpg", note_of("Lund", second_is_left)),
+                ]),
+                ..FakeBackendFactory::default()
+            });
+            let mut worker = ImportWorker::start_with_backend(
+                factory.clone(),
+                Some(test_journal(&dirs)),
+                Arc::new(NoImageCheck),
+                processes,
+            )
+            .unwrap();
+            let mut form = dirs.form("");
+            if has_backup {
+                form.backup_on = true;
+                form.backup = dirs.root.join("backup").to_string_lossy().into_owned();
+            }
+            worker
+                .run(form, EditOptions::default(), Some(creator_template()))
+                .unwrap();
+            let mut told = NoteLines::default();
+            let mut count = None;
+            let done = loop {
+                match next_event(&worker) {
+                    ImportEvent::SaveNote { lines } => {
+                        assert_eq!(count, None, "{what}: the number comes last");
+                        told.append(lines);
+                    }
+                    ImportEvent::LeftCount { text } => {
+                        assert_eq!(count.replace(text), None, "{what}: once");
+                    }
+                    ImportEvent::Done { done, .. } => break done,
+                    _ => {}
+                }
+            };
+            let writes = if has_backup { 10 } else { 5 };
+            assert_eq!(factory.writes.lock().unwrap().len(), writes, "{what}");
+            assert_eq!(*done.note, told, "{what}");
+            assert_eq!(done.left_count, count, "{what}");
+            let left = |file: &str, text: &str| {
+                format!(
+                    "{file}: Location Created was not saved, because \"Venue: {text}\" would have \
+                     been lost. The other changes were saved."
+                )
+            };
+            told.unsaved.sort();
+            if second_is_left {
+                let expected = [left("A004.jpg", "Umeå"), left("A005.jpg", "Lund")];
+                assert_eq!(told.unsaved, expected, "{what}");
+                assert_eq!(told.other, [""; 0], "{what}");
+                let expected = "3 of 5 images were not saved completely.";
+                assert_eq!(count.as_deref(), Some(expected), "{what}");
+            } else {
+                assert_eq!(told.unsaved, [left("A004.jpg", "Umeå")], "{what}");
+                let kept = "A005.jpg: Location Created (Umeå) kept \"Venue: Lund\", which RawStride does \
+                            not know. To remove it, remove the whole entry.";
+                assert_eq!(told.other, [kept], "{what}");
+                assert_eq!(count, None, "{what}: only one was left");
+            }
         }
     }
 

@@ -1490,6 +1490,694 @@ fn four_refused_writes_at_once_are_each_their_own() {
     }
 }
 
+/// What the user is to be told of a write (T730).
+mod told {
+    use super::*;
+    use crate::sidecar_entries::{EntryNumber, Numbers};
+    use crate::sidecar_settle::{Detail, EntryDetails, LeftList};
+
+    fn detail(name: &str, text: &str) -> Detail {
+        Detail {
+            name: name.to_owned(),
+            text: text.to_owned(),
+            known: None,
+            is_empty: text.is_empty(),
+        }
+    }
+
+    fn known(id: &'static str, text: &str) -> Detail {
+        Detail {
+            known: Some(id),
+            ..detail("Known", text)
+        }
+    }
+
+    fn venue() -> Vec<Detail> {
+        vec![detail("Venue", "Hall")]
+    }
+
+    fn left(property: &'static str, reason: LeftReason) -> LeftList {
+        LeftList {
+            property,
+            texts: Vec::new(),
+            field: None,
+            reason,
+            details: match reason {
+                LeftReason::WouldBeLost => venue(),
+                _ => Vec::new(),
+            },
+            is_unreadable: false,
+            is_only_position: false,
+        }
+    }
+
+    fn entry(property: &'static str, texts: &[&str], details: Vec<Detail>) -> EntryDetails {
+        EntryDetails {
+            property,
+            texts: texts.iter().map(|text| (*text).to_owned()).collect(),
+            outer_texts: 0,
+            field: None,
+            details,
+        }
+    }
+
+    fn name(property: &'static str, texts: &[&str]) -> EntryName {
+        EntryName {
+            property,
+            texts: texts.iter().map(|text| (*text).to_owned()).collect(),
+            field: None,
+        }
+    }
+
+    fn tell(writer: Option<SidecarWriter>, report: Report) -> Vec<ToTell> {
+        let refusal = Some(RefusalReason::TooLarge(MAX_WRITTEN_BYTES));
+        let note = WriteNote {
+            writer,
+            refusal,
+            report,
+        };
+        note.to_tell(&[])
+    }
+
+    fn list_left(why: WhyLeft, is_rest_saved: bool, is_position_left: bool) -> ToTell {
+        ToTell::ListLeft {
+            list: name(CREATED, &[]),
+            why,
+            is_rest_saved,
+            is_position_left,
+        }
+    }
+
+    const WRITERS: [Option<SidecarWriter>; 3] = [
+        None,
+        Some(SidecarWriter::RawStride),
+        Some(SidecarWriter::ExifTool),
+    ];
+
+    /// Each reason, with and without a new file; the position is told with the places, or alone when
+    /// nothing else in them was to be changed, or not at all when it was written.
+    #[test]
+    fn a_left_list_and_the_position_in_it_by_reason() {
+        let unreadable = |reason| LeftList {
+            is_unreadable: true,
+            details: Vec::new(),
+            ..left(CREATED, reason)
+        };
+        let nothing_named = LeftList {
+            details: Vec::new(),
+            ..left(CREATED, LeftReason::WouldBeLost)
+        };
+        for (list, why) in [
+            (
+                left(CREATED, LeftReason::WouldBeLost),
+                WhyLeft::WouldBeLost(venue()),
+            ),
+            (left(CREATED, LeftReason::NoPair), WhyLeft::NoPair),
+            (left(CREATED, LeftReason::Changed), WhyLeft::Changed),
+            (left(CREATED, LeftReason::OtherFields), WhyLeft::Unreadable),
+            (unreadable(LeftReason::NoPair), WhyLeft::Unreadable),
+            (unreadable(LeftReason::WouldBeLost), WhyLeft::Unreadable),
+            (nothing_named, WhyLeft::Unreadable),
+        ] {
+            for writer in WRITERS {
+                for is_position_left in [false, true] {
+                    let what = format!("{list:?}, {writer:?}, {is_position_left}");
+                    let report = |is_only_position| Report {
+                        left: vec![LeftList {
+                            is_only_position,
+                            ..list.clone()
+                        }],
+                        is_position_left,
+                        ..NO_REPORT
+                    };
+                    let is_rest_saved = writer.is_some() && !is_position_left;
+                    assert_eq!(
+                        tell(writer, report(false)),
+                        [list_left(why.clone(), is_rest_saved, is_position_left)],
+                        "{what}"
+                    );
+                    let position = ToTell::PositionLeft { why: why.clone() };
+                    let expected = is_position_left.then_some(position);
+                    assert_eq!(
+                        tell(writer, report(true)),
+                        expected.into_iter().collect::<Vec<_>>(),
+                        "{what}, only the position"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The other changes were not saved when another list, the position or a list with qualifiers
+    /// was left too.
+    #[test]
+    fn the_rest_is_saved_only_when_nothing_else_was_left() {
+        let is_rest_saved = |report: Report, notices: &[WriteNotice]| {
+            let note = WriteNote {
+                writer: Some(SidecarWriter::ExifTool),
+                refusal: None,
+                report,
+            };
+            let told = note.to_tell(notices);
+            let all = told.iter().filter_map(|told| match told {
+                ToTell::ListLeft { is_rest_saved, .. } => Some(*is_rest_saved),
+                _ => None,
+            });
+            all.collect::<Vec<_>>()
+        };
+        let artwork = left(ARTWORKS, LeftReason::WouldBeLost);
+        let report = |left: Vec<LeftList>, is_position_left| Report {
+            left,
+            is_position_left,
+            ..NO_REPORT
+        };
+        let one = report(vec![artwork.clone()], false);
+        assert_eq!(is_rest_saved(one.clone(), &[]), [true]);
+        let cut = WriteNotice::Truncated {
+            property: "dc:title".to_owned(),
+        };
+        assert_eq!(is_rest_saved(one.clone(), &[cut]), [true]);
+        let qualifiers = WriteNotice::QualifiersKept {
+            property: "dc:subject".to_owned(),
+        };
+        assert_eq!(is_rest_saved(one, &[qualifiers]), [false]);
+        let places = left(CREATED, LeftReason::Changed);
+        let two = report(vec![artwork.clone(), places.clone()], false);
+        assert_eq!(is_rest_saved(two, &[]), [false, false]);
+        // The places are not told as left, but the position in them is.
+        let only_position = LeftList {
+            is_only_position: true,
+            ..places
+        };
+        let both = report(vec![artwork, only_position], true);
+        assert_eq!(is_rest_saved(both, &[]), [false]);
+    }
+
+    /// A known field that was only empty gives no line, one that cannot be read has its own, and
+    /// what was not saved stands first. Nothing is kept in a list that was left as a whole, nor
+    /// without a new file, and the same is told once.
+    #[test]
+    fn what_was_kept_and_removed() {
+        let date = "Iptc4xmpExt:AODateCreated";
+        let more = vec![
+            detail("Venue", "Hall"),
+            known(date, "abc"),
+            known(CITY, ""),
+            detail("Seat", ""),
+        ];
+        let artwork = entry(ARTWORKS, &["Anna"], more);
+        let report = Report {
+            kept: vec![
+                artwork.clone(),
+                artwork,
+                entry(ARTWORKS, &["Bo"], vec![known(date, "")]),
+                entry(ARTWORKS, &[], venue()),
+                entry(CONTACT, &["A"], venue()),
+                entry(CREATED, &["A"], venue()),
+            ],
+            lost_positions: vec![
+                entry(CREATED, &["Lund"], vec![known(GPS_LATITUDE, "1")]),
+                entry(CREATED, &["Umea"], vec![known(GPS_LATITUDE, "")]),
+            ],
+            left: vec![left(CREATED, LeftReason::NoPair)],
+            is_position_left: false,
+        };
+        let kept = |entry, details, remove| ToTell::Kept {
+            entry,
+            details,
+            remove,
+        };
+        let seat = [venue(), vec![detail("Seat", "")]].concat();
+        let anna = name(ARTWORKS, &["Anna"]);
+        let expected = [
+            list_left(WhyLeft::NoPair, true, false),
+            ToTell::PositionRemoved {
+                entry: name(CREATED, &["Lund"]),
+            },
+            kept(anna.clone(), seat, Some(HowToRemove::RemoveEntry)),
+            ToTell::KeptUnreadable {
+                entry: anna,
+                details: vec![known(date, "abc")],
+            },
+            kept(name(ARTWORKS, &[]), venue(), None),
+            kept(
+                name(CONTACT, &["A"]),
+                venue(),
+                Some(HowToRemove::EmptyFields),
+            ),
+        ];
+        for writer in [SidecarWriter::RawStride, SidecarWriter::ExifTool] {
+            assert_eq!(tell(Some(writer), report.clone()), expected);
+        }
+        assert_eq!(
+            tell(None, report),
+            [list_left(WhyLeft::NoPair, false, false)]
+        );
+        assert!(expected[0].is_unsaved());
+        assert!(!expected[1..].iter().any(ToTell::is_unsaved));
+    }
+
+    /// A list inside an entry is named after that entry's texts, and what was left inside one says
+    /// nothing of what was kept in the entry itself.
+    #[test]
+    fn a_list_inside_an_entry() {
+        let traits = |texts: &[&str]| EntryDetails {
+            outer_texts: 1,
+            field: Some(TRAITS),
+            ..entry(PERSONS, texts, venue())
+        };
+        let inner = LeftList {
+            texts: vec!["Anna".to_owned()],
+            field: Some(TRAITS),
+            ..left(PERSONS, LeftReason::NoPair)
+        };
+        let report = Report {
+            kept: vec![
+                entry(PERSONS, &["Anna"], venue()),
+                traits(&["Anna", "tall"]),
+                traits(&["Bo"]),
+            ],
+            left: vec![inner],
+            ..NO_REPORT
+        };
+        let inside = |who: &str| EntryName {
+            field: Some(TRAITS),
+            ..name(PERSONS, &[who])
+        };
+        let kept = |entry, remove| ToTell::Kept {
+            entry,
+            details: venue(),
+            remove,
+        };
+        let expected = [
+            ToTell::ListLeft {
+                list: inside("Anna"),
+                why: WhyLeft::NoPair,
+                is_rest_saved: true,
+                is_position_left: false,
+            },
+            kept(name(PERSONS, &["Anna"]), Some(HowToRemove::RemoveEntry)),
+            kept(inside("Anna"), Some(HowToRemove::RemoveEntry)),
+            kept(inside("Bo"), None),
+        ];
+        assert_eq!(tell(Some(SidecarWriter::RawStride), report), expected);
+    }
+
+    /// Only a copy that was not accepted and a panic are told, and only when ExifTool then wrote.
+    #[test]
+    fn a_refusal_is_told_when_it_was_a_fault() {
+        let text = || "why".to_owned();
+        let copy = RefusalReason::Copy(text());
+        let panicked = RefusalReason::Panicked(text());
+        let stopped = panicked.to_string();
+        for (refusal, reason) in [
+            (copy, Some(text())),
+            (panicked, Some(stopped)),
+            (RefusalReason::NotInSidecar, None),
+            (RefusalReason::TooLarge(MAX_WRITTEN_BYTES), None),
+            (
+                RefusalReason::Unknown(crate::sidecar_build::Refusal::NoRdf),
+                None,
+            ),
+            (RefusalReason::ByExifTool(Vec::new()), None),
+        ] {
+            for writer in WRITERS {
+                let note = WriteNote {
+                    writer,
+                    refusal: Some(refusal.clone()),
+                    report: NO_REPORT,
+                };
+                let is_told = writer == Some(SidecarWriter::ExifTool);
+                let reason = reason.clone().filter(|_| is_told);
+                let expected = reason.map(|reason| ToTell::ByExifTool { reason });
+                let expected: Vec<_> = expected.into_iter().collect();
+                assert_eq!(note.to_tell(&[]), expected, "{refusal:?}, {writer:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_number_of_images_is_told_from_two() {
+        let run = |left, failed, total| LeftInRun {
+            left,
+            failed,
+            total,
+        };
+        assert_eq!(run(0, 5, 9).to_tell(), None);
+        assert_eq!(run(1, 5, 9).to_tell(), None);
+        assert_eq!(run(2, 0, 9).to_tell(), Some((2, 9)));
+        assert_eq!(run(300, 2, 302).to_tell(), Some((302, 302)));
+    }
+
+    /// The writes of every kind on an ordinary sidecar, by either writer.
+    #[test]
+    fn nothing_is_told_of_an_ordinary_write() {
+        let mut tool = exiftool();
+        let folder = folder(&mut tool, "told-ordinary");
+        let place = list(CREATED, &["<Iptc4xmpExt:City>A</Iptc4xmpExt:City>"]);
+        for writer in [SidecarWriter::RawStride, SidecarWriter::ExifTool] {
+            for (name, write) in WRITES {
+                for start in [None, Some(sidecar(&place))] {
+                    put(&folder, start.as_deref().map(str::as_bytes));
+                    write(
+                        &mut tool,
+                        &folder.raw,
+                        &options(writer),
+                        &NoImageCheck,
+                        &folder.journal,
+                    )
+                    .unwrap();
+                    let note = taken(&mut tool).unwrap();
+                    assert_eq!(note.writer, Some(writer), "{name}");
+                    assert_eq!(note.to_tell(&[]), [], "{name}, {writer:?}");
+                }
+            }
+        }
+    }
+
+    /// The details and the reason are what the file has, at every depth, after every refusal.
+    #[test]
+    fn the_details_that_exiftool_would_lose_are_told() {
+        let mut tool = exiftool();
+        let folder = Folder::new("told-details");
+        for (name, id, body, value) in with_details() {
+            for refused in [Refused::Unknown, Refused::Panicked] {
+                let what = format!("{name}, {refused:?}");
+                put(&folder, Some(refused.start(&body).as_bytes()));
+                let edits = [whole_property(id, value.clone()), top_city("X")];
+                let (report, note) = edit(&mut tool, &folder, &edits, &what);
+                all_right();
+                let why = match name {
+                    "an unreadable date in an artwork" => WhyLeft::Unreadable,
+                    "a structure in the contact info" => {
+                        WhyLeft::WouldBeLost(vec![detail("Row", "Seat: 7")])
+                    }
+                    _ => WhyLeft::WouldBeLost(vec![detail("Seat", "7")]),
+                };
+                let mut told = note.to_tell(&report.notices);
+                if refused == Refused::Panicked {
+                    let last = told.pop();
+                    assert!(matches!(last, Some(ToTell::ByExifTool { .. })), "{what}");
+                }
+                let expected = ToTell::ListLeft {
+                    list: EntryName {
+                        property: id,
+                        texts: Vec::new(),
+                        field: None,
+                    },
+                    why,
+                    is_rest_saved: true,
+                    is_position_left: false,
+                };
+                assert_eq!(told, [expected], "{what}");
+            }
+        }
+    }
+
+    /// The position alone, or with the places' texts, in places that ExifTool must not write.
+    #[test]
+    fn a_position_that_was_left_is_told_once() {
+        let mut tool = exiftool();
+        let folder = Folder::new("told-position");
+        let body = format!(
+            "{AT}{}",
+            list(CREATED, &[&format!("{}{AT}", place("A", "7"))])
+        );
+        let start = Refused::Unknown.start(&body);
+        let why = || WhyLeft::WouldBeLost(vec![detail("Seat", "7")]);
+        let places = || whole_property(CREATED, Value::StructList(vec![city("X")]));
+        let set = || position("3", "4", None);
+        for (name, edits, expected) in [
+            ("alone", vec![set()], ToTell::PositionLeft { why: why() }),
+            (
+                "with another text",
+                vec![set(), top_city("X")],
+                ToTell::PositionLeft { why: why() },
+            ),
+            (
+                "with the places",
+                vec![places(), set(), top_city("X")],
+                list_left(why(), false, true),
+            ),
+        ] {
+            put(&folder, Some(start.as_bytes()));
+            let at = positions(&mut tool, &folder);
+            let (_, note) = edit(&mut tool, &folder, &edits, name);
+            assert!(note.is_position_left(), "{name}");
+            assert_eq!(note.to_tell(&[]), [expected], "{name}");
+            assert_eq!(positions(&mut tool, &folder), at, "{name}");
+        }
+    }
+
+    /// RawStride writes the position in places that it leaves otherwise. Only then is nothing said of
+    /// them, and never that something in them was kept.
+    #[test]
+    fn a_position_written_in_left_places_is_not_told() {
+        let mut tool = exiftool();
+        let folder = Folder::new("told-left-places");
+        let window = {
+            put(
+                &folder,
+                Some(sidecar(&list(CREATED, &[&place("A", "7")])).as_bytes()),
+            );
+            now(&mut tool, &folder)
+        };
+        let changed = || {
+            let entries = vec![(city("X"), Some(0))];
+            numbered(&window, CREATED, entries)
+        };
+        let set = || position("3", "4", None);
+        let theirs = sidecar(&list(CREATED, &[&place("Theirs", "7")]));
+        put(&folder, Some(theirs.as_bytes()));
+        let (_, note) = edit(&mut tool, &folder, &[changed(), set()], "both");
+        assert_eq!(note.writer, Some(SidecarWriter::RawStride));
+        assert_eq!(
+            note.to_tell(&[]),
+            [list_left(WhyLeft::Changed, true, false)]
+        );
+        let new = positions(&mut tool, &folder);
+        assert!(new[0].is_some() && new[0] == new[1], "{new:?}");
+
+        // A detail with the name of a field, so that the places cannot be paired with the read.
+        let other = "<rdf:li rdf:parseType='Resource'><Iptc4xmpExt:City>A</Iptc4xmpExt:City>\
+                     <z:Sublocation>S</z:Sublocation></rdf:li>";
+        let body = format!("<{CREATED}><rdf:Bag>{other}</rdf:Bag></{CREATED}>");
+        put(&folder, Some(sidecar(&body).as_bytes()));
+        let (_, note) = edit(&mut tool, &folder, &[set()], "only the position");
+        assert_eq!(note.writer, Some(SidecarWriter::RawStride));
+        assert_eq!(note.report.left.len(), 1, "{note:?}");
+        assert_eq!(note.to_tell(&[]), []);
+        let new = positions(&mut tool, &folder);
+        assert!(new[0].is_some() && new[0] == new[1], "{new:?}");
+    }
+
+    /// What was kept is said by the entry's new texts, with the file's own names.
+    #[test]
+    fn what_rawstride_kept_is_told() {
+        let mut tool = exiftool();
+        let folder = Folder::new("told-kept");
+        let of = |city: &str| format!("{}<Iptc4xmpExt:Sublocation/>", place(city, "7"));
+        let start = sidecar(&list(CREATED, &[&of("A"), &of("B")]));
+        put(&folder, Some(start.as_bytes()));
+        let window = now(&mut tool, &folder);
+        let entries = vec![(city("X"), Some(0)), (city("B"), Some(1))];
+        let change = numbered(&window, CREATED, entries);
+        let (_, note) = edit(&mut tool, &folder, &[change], "kept");
+        assert_eq!(note.writer, Some(SidecarWriter::RawStride));
+        let expected = ToTell::Kept {
+            entry: name(CREATED, &["X"]),
+            details: vec![detail("Seat", "7")],
+            remove: Some(HowToRemove::RemoveEntry),
+        };
+        assert_eq!(note.to_tell(&[]), [expected]);
+    }
+
+    /// The lists without a pair: a list whose rows were shown can be emptied first; one that could
+    /// not be read cannot. An old field that is only empty is not one that cannot be read.
+    #[test]
+    fn a_list_without_a_pair_by_what_it_holds() {
+        let mut tool = exiftool();
+        let folder = Folder::new("told-no-pair");
+        let source = "<Iptc4xmpExt:AOSource>S</Iptc4xmpExt:AOSource>";
+        let date = |text: &str| {
+            format!("{source}<Iptc4xmpExt:AODateCreated>{text}</Iptc4xmpExt:AODateCreated>")
+        };
+        let title = StructValue {
+            fields: vec![(
+                "Iptc4xmpExt:AOTitle".to_owned(),
+                languages(&[("x-default", "New")]),
+            )],
+        };
+        for (name, body, why) in [
+            (
+                "unknown",
+                format!("{source}<z:Seat>7</z:Seat>"),
+                WhyLeft::NoPair,
+            ),
+            (
+                "unknown and unreadable",
+                format!("{}<z:Seat>7</z:Seat>", date("1880-1890")),
+                WhyLeft::NoPair,
+            ),
+            ("unreadable", date("1880-1890"), WhyLeft::Unreadable),
+            ("empty", date(""), WhyLeft::NoPair),
+        ] {
+            let start = sidecar(&list(ARTWORKS, &[&body]));
+            put(&folder, Some(start.as_bytes()));
+            let edits = [
+                whole_property(ARTWORKS, Value::StructList(vec![title.clone()])),
+                top_city("X"),
+            ];
+            let (_, note) = edit(&mut tool, &folder, &edits, name);
+            assert_eq!(note.writer, Some(SidecarWriter::RawStride), "{name}");
+            let expected = ToTell::ListLeft {
+                list: EntryName {
+                    property: ARTWORKS,
+                    texts: Vec::new(),
+                    field: None,
+                },
+                why,
+                is_rest_saved: true,
+                is_position_left: false,
+            };
+            assert_eq!(note.to_tell(&[]), [expected], "{name}");
+        }
+    }
+
+    /// Nothing of a list whose reading is refused is shown, so nobody can remove its entries: it is
+    /// told as one that cannot be read, whoever writes, and so is the position in it.
+    #[test]
+    fn a_list_whose_reading_is_refused_cannot_be_read() {
+        let mut tool = exiftool();
+        let folder = Folder::new("told-refused-list");
+        let entries = "<rdf:li>a text</rdf:li>\
+                       <rdf:li rdf:parseType='Resource'><Iptc4xmpExt:City>A</Iptc4xmpExt:City>\
+                       <z:Seat>7</z:Seat></rdf:li>";
+        for id in [CREATED, SHOWN] {
+            let body = format!("<{id}><rdf:Bag>{entries}</rdf:Bag></{id}>");
+            for start in [sidecar(&body), Refused::Unknown.start(&body)] {
+                put(&folder, Some(start.as_bytes()));
+                assert!(entries_of(&mut tool, &folder, id).is_refused);
+                let edits = [
+                    whole_property(id, Value::StructList(vec![city("X")])),
+                    top_city("X"),
+                ];
+                let (_, note) = edit(&mut tool, &folder, &edits, id);
+                let expected = ToTell::ListLeft {
+                    list: name(id, &[]),
+                    why: WhyLeft::Unreadable,
+                    is_rest_saved: true,
+                    is_position_left: false,
+                };
+                assert_eq!(note.to_tell(&[]), [expected], "{note:?}");
+                assert_eq!(entries_of(&mut tool, &folder, id).entries.len(), 2);
+            }
+        }
+    }
+
+    fn entries_of(tool: &mut ExifTool, folder: &Folder, id: &str) -> EntriesRead {
+        entries(&now(tool, folder), id)
+    }
+
+    /// The window's edit when the user has removed every old row, and perhaps added a new one: it is
+    /// written after every refusal too, as when the list is cleared as a whole. Not so when a row
+    /// was not removed, when an entry that shows no text holds a detail, or when another program
+    /// has changed the list since.
+    #[test]
+    fn a_list_whose_rows_were_all_removed_is_written_after_every_refusal() {
+        let mut tool = exiftool();
+        let folder = Folder::new("told-removed");
+        let two = [place("A", "7"), place("B", "8")];
+        let hidden = [place("A", "7"), "<z:Seat>8</z:Seat>".to_owned()];
+        let plain = [
+            "<Iptc4xmpExt:City>A</Iptc4xmpExt:City>".to_owned(),
+            place("B", "8"),
+        ];
+        for id in [CREATED, SHOWN] {
+            for (name, olds, removed, new, theirs, is_written) in [
+                ("all", &two, &[0, 1][..], None, false, true),
+                ("all, and a new one", &two, &[0, 1], Some("N"), false, true),
+                (
+                    "not the one that is hidden",
+                    &hidden,
+                    &[0],
+                    None,
+                    false,
+                    false,
+                ),
+                (
+                    "not the one with a detail",
+                    &plain,
+                    &[0],
+                    Some("B"),
+                    false,
+                    false,
+                ),
+                ("not the plain one", &plain, &[1], Some("A"), false, false),
+                ("changed since", &two, &[0, 1], None, true, false),
+            ] {
+                for refused in REFUSED {
+                    let what = format!("{id}, {name}, {refused:?}");
+                    let of = |olds: &[String; 2]| {
+                        let olds = [olds[0].as_str(), olds[1].as_str()];
+                        format!("{}{}", list(id, &olds), uneditable(TOP_CITY, "Old"))
+                    };
+                    let start = |olds: &[String; 2]| {
+                        let start = refused.start(&of(olds));
+                        match refused {
+                            Refused::Copy => start.replace("<!--x-->", ""),
+                            _ => start,
+                        }
+                    };
+                    put(&folder, Some(start(olds).as_bytes()));
+                    let window = now(&mut tool, &folder);
+                    let kept_from = (0..2).find(|number| !removed.contains(number));
+                    let from = kept_from.filter(|_| {
+                        name.starts_with("not the one with") || name.starts_with("not the plain")
+                    });
+                    let mut origin = window.list_origin(id);
+                    origin.numbers = Some(Numbers {
+                        entries: new
+                            .iter()
+                            .map(|_| EntryNumber {
+                                from,
+                                fields: Vec::new(),
+                            })
+                            .collect(),
+                        removed: removed.to_vec(),
+                    });
+                    let entries = new.into_iter().map(city).collect();
+                    let change = Edit::Numbered {
+                        edit: Box::new(whole_property(id, Value::StructList(entries))),
+                        origin,
+                    };
+                    if theirs {
+                        let theirs = [place("A", "7"), place("B", "9")];
+                        put(&folder, Some(start(&theirs).as_bytes()));
+                    }
+                    let (_, note) = edit(&mut tool, &folder, &[change, top_city("X")], &what);
+                    all_right();
+                    refused.assert_is(note.refusal.as_ref(), &what);
+                    assert_eq!(note.writer, Some(SidecarWriter::ExifTool), "{what}");
+                    let left = note.report.left.iter().map(|list| list.reason);
+                    // The same whether the refusal came before this was looked at or after.
+                    let expected = match (is_written, theirs) {
+                        (true, _) => Vec::new(),
+                        (false, true) => vec![LeftReason::Changed],
+                        (false, false) => vec![LeftReason::WouldBeLost],
+                    };
+                    assert_eq!(left.collect::<Vec<_>>(), expected, "{what}");
+                    let after = now(&mut tool, &folder);
+                    let cities = after.entries_read(id).map(|read| read.entries.len());
+                    let expected = if is_written { new.map(|_| 1) } else { Some(2) };
+                    assert_eq!(cities, expected, "{what}");
+                    assert_eq!(after.get(TOP_CITY).unwrap().value, text("X"), "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// The writes in the worker's own thread and in a pool's, and the failures that need Windows.
 #[cfg(windows)]
 mod whole {

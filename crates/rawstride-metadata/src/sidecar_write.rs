@@ -50,18 +50,18 @@ use crate::sidecar_build::{
     self, FieldValue, NewEntry, NewField, NewValue, SidecarBuild, Structure, Value as FileValue,
     is_default,
 };
-use crate::sidecar_changes::{NotGivenReason, SidecarChange};
-use crate::sidecar_entries::{EntriesRead, EntryRead};
+use crate::sidecar_changes::{NotGivenReason, SidecarChange, entries_in};
+use crate::sidecar_entries::{EntriesRead, EntryRead, ListOrigin, has_texts};
 use crate::sidecar_settle::{
-    CannotBeWritten, EntryDetails, File, LeftList, LeftReason, Report, Settled, has_position,
-    lost_positions, settle_and_make,
+    CannotBeWritten, Detail, EntryDetails, File, LeftList, LeftReason, Report, Settled,
+    changes_only_position, has_position, is_blank, lost_positions, settle_and_make,
 };
 use crate::template::LOCATION_CREATED;
-use crate::value::{GPS_ALTITUDE, GPS_ALTITUDE_REF, GPS_LATITUDE, GPS_LONGITUDE, Metadata};
+use crate::value::{GPS_ALTITUDE, GPS_ALTITUDE_REF, GPS_LATITUDE, GPS_LONGITUDE, Metadata, Value};
 use crate::vocabulary::{
     LICENSOR_TELEPHONE_TYPE_1, LICENSOR_TELEPHONE_TYPE_2, PLUS_PREFIX, PLUS_PROPERTIES,
 };
-use crate::write_plan::{self, FileState, WritePlan, X_DEFAULT};
+use crate::write_plan::{self, FileState, WriteNotice, WritePlan, X_DEFAULT};
 use crate::{ExifTool, supports_sidecar};
 
 /// The largest sidecar that is written, in bytes, before and after the change. Several writes run at
@@ -121,7 +121,8 @@ pub enum SidecarWriter {
     RawStride,
 }
 
-/// How a write that did not fail was made, and what the user is to be told of it.
+/// How a write that did not fail was made. [`WriteNote::to_tell`] says what the user is to be told of
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriteNote {
     /// Who made the new file; `None` when nothing was written.
@@ -131,6 +132,245 @@ pub struct WriteNote {
     /// What the write that was made kept, took away and left. There can be something in it although
     /// nothing was written.
     pub report: Report,
+}
+
+/// Something that the user is to be told of a write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToTell {
+    /// A list, or a structure, that the write was to change was left as it is.
+    ListLeft {
+        /// For a list inside an entry, which is all that was left, the entry's texts and the list.
+        list: EntryName,
+        why: WhyLeft,
+        /// Something was written, and it was everything else that was asked for.
+        is_rest_saved: bool,
+        /// The image's position was to be changed too, and was left.
+        is_position_left: bool,
+    },
+    /// The image's position was to be changed, and nothing else in the places. It was left, since
+    /// the first place, in which it is too, was; `why` is the places' reason.
+    PositionLeft { why: WhyLeft },
+    /// An entry of Location Created lost its position though nobody removed it.
+    PositionRemoved { entry: EntryName },
+    /// A changed entry kept something that RawStride does not know.
+    Kept {
+        entry: EntryName,
+        details: Vec<Detail>,
+        /// How the user can remove it; `None` when the entry is not shown.
+        remove: Option<HowToRemove>,
+    },
+    /// A changed entry kept something in fields that RawStride knows and cannot read.
+    KeptUnreadable {
+        entry: EntryName,
+        details: Vec<Detail>,
+    },
+    /// RawStride's own copy was not accepted, or could not be made, for this reason, so ExifTool
+    /// wrote the file.
+    ByExifTool { reason: String },
+}
+
+/// What a line of [`ToTell`] is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryName {
+    pub property: &'static str,
+    /// The entry's texts. None for the property as a whole, or when the entry shows none.
+    pub texts: Vec<String>,
+    /// The list inside the entry that it is about.
+    pub field: Option<&'static str>,
+}
+
+/// Why something was left as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WhyLeft {
+    /// These details, one or more, would have been lost.
+    WouldBeLost(Vec<Detail>),
+    /// The old entries have details that RawStride does not know, and none of the new ones is known
+    /// to come from them. It can be saved when they have been removed.
+    NoPair,
+    /// Another program has changed it since the user's change was begun.
+    Changed,
+    /// RawStride cannot read all of it.
+    Unreadable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HowToRemove {
+    /// A list's entry can be removed.
+    RemoveEntry,
+    /// A single structure goes when all its fields are empty.
+    EmptyFields,
+}
+
+impl ToTell {
+    /// Whether something that the user asked for was not saved.
+    pub fn is_unsaved(&self) -> bool {
+        match self {
+            Self::ListLeft { .. } | Self::PositionLeft { .. } => true,
+            Self::PositionRemoved { .. }
+            | Self::Kept { .. }
+            | Self::KeptUnreadable { .. }
+            | Self::ByExifTool { .. } => false,
+        }
+    }
+}
+
+impl WhyLeft {
+    fn of(list: &LeftList) -> Self {
+        match list.reason {
+            LeftReason::Changed => Self::Changed,
+            LeftReason::OtherFields => Self::Unreadable,
+            _ if list.is_unreadable => Self::Unreadable,
+            LeftReason::NoPair => Self::NoPair,
+            LeftReason::WouldBeLost if list.details.is_empty() => Self::Unreadable,
+            LeftReason::WouldBeLost => Self::WouldBeLost(list.details.clone()),
+        }
+    }
+}
+
+impl WriteNote {
+    /// The image's position was to be set or removed and is as it was, whatever else was written.
+    pub fn is_position_left(&self) -> bool {
+        self.report.is_position_left
+    }
+
+    /// What the user is to be told, each thing once and what was not saved first. Nothing for an
+    /// ordinary write, nor for a write by an ExifTool that was chosen. `notices` are the write's own,
+    /// which are told apart from this.
+    pub fn to_tell(&self, notices: &[WriteNotice]) -> Vec<ToTell> {
+        let mut tell = Vec::new();
+        for told in self.all_to_tell(notices) {
+            if !tell.contains(&told) {
+                tell.push(told);
+            }
+        }
+        tell
+    }
+
+    fn all_to_tell(&self, notices: &[WriteNotice]) -> Vec<ToTell> {
+        let is_written = self.writer.is_some();
+        let report = &self.report;
+        let is_places = |list: &LeftList| list.property == LOCATION_CREATED && list.field.is_none();
+        // Of the places only the position was to be changed: they are not told as left.
+        let is_told = |list: &&LeftList| !(is_places(list) && list.is_only_position);
+        let told: Vec<_> = report.left.iter().filter(is_told).collect();
+        let is_with_places = report.is_position_left && told.iter().any(|list| is_places(list));
+        let is_list_kept = |notice: &WriteNotice| {
+            // This change was left out too.
+            matches!(notice, WriteNotice::QualifiersKept { .. })
+        };
+        let is_rest_saved = is_written
+            && told.len() == 1
+            && !report.is_position_left
+            && !notices.iter().any(is_list_kept);
+        let mut tell: Vec<_> = told
+            .iter()
+            .map(|list| ToTell::ListLeft {
+                list: EntryName {
+                    property: list.property,
+                    texts: list.texts.clone(),
+                    field: list.field,
+                },
+                why: WhyLeft::of(list),
+                is_rest_saved,
+                is_position_left: is_with_places && is_places(list),
+            })
+            .collect();
+        if report.is_position_left && !is_with_places {
+            let places = report.left.iter().find(|list| is_places(list));
+            tell.push(ToTell::PositionLeft {
+                why: places.map_or(WhyLeft::Unreadable, WhyLeft::of),
+            });
+        }
+        // Without a new file nothing was kept in one or taken out of it.
+        if !is_written {
+            return tell;
+        }
+        let lost = report.lost_positions.iter();
+        let lost = lost.filter(|entry| entry.details.iter().any(|detail| !detail.is_empty));
+        tell.extend(lost.map(|entry| ToTell::PositionRemoved {
+            entry: entry_name(entry),
+        }));
+        let is_left = |property| {
+            let mut left = report.left.iter();
+            left.any(|list| list.property == property && list.field.is_none())
+        };
+        for entry in report.kept.iter().filter(|entry| !is_left(entry.property)) {
+            let (known, unknown): (Vec<_>, Vec<_>) = entry
+                .details
+                .iter()
+                .cloned()
+                .partition(|detail| detail.known.is_some());
+            let unreadable: Vec<_> = known.into_iter().filter(|known| !known.is_empty).collect();
+            if !unknown.is_empty() {
+                tell.push(ToTell::Kept {
+                    entry: entry_name(entry),
+                    details: unknown,
+                    remove: how_to_remove(entry),
+                });
+            }
+            if !unreadable.is_empty() {
+                tell.push(ToTell::KeptUnreadable {
+                    entry: entry_name(entry),
+                    details: unreadable,
+                });
+            }
+        }
+        if self.writer == Some(SidecarWriter::ExifTool) {
+            let reason = match &self.refusal {
+                Some(RefusalReason::Copy(reason)) => Some(reason.clone()),
+                Some(panicked @ RefusalReason::Panicked(_)) => Some(panicked.to_string()),
+                _ => None,
+            };
+            tell.extend(reason.map(|reason| ToTell::ByExifTool { reason }));
+        }
+        tell
+    }
+}
+
+/// How many images a run over many was asked to write, and what became of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftInRun {
+    /// Those with something that was not saved ([`ToTell::is_unsaved`]).
+    pub left: usize,
+    /// Those whose write failed.
+    pub failed: usize,
+    /// All that the run came to.
+    pub total: usize,
+}
+
+impl LeftInRun {
+    /// How many images did not get everything, of how many, when something was left on more than
+    /// one. The failed ones did not get it either.
+    pub fn to_tell(self) -> Option<(usize, usize)> {
+        (self.left > 1).then_some((self.left + self.failed, self.total))
+    }
+}
+
+/// A list inside an entry is named after the entry's texts, not its own entry's.
+fn entry_name(entry: &EntryDetails) -> EntryName {
+    let texts = match entry.field {
+        Some(_) => entry
+            .texts
+            .iter()
+            .take(entry.outer_texts)
+            .cloned()
+            .collect(),
+        None => entry.texts.clone(),
+    };
+    EntryName {
+        property: entry.property,
+        texts,
+        field: entry.field,
+    }
+}
+
+/// An entry without texts of its own is not shown, so nobody can remove it.
+fn how_to_remove(entry: &EntryDetails) -> Option<HowToRemove> {
+    let def = properties::property(entry.property)?;
+    if def.occurrence == Occurrence::Single {
+        return Some(HowToRemove::EmptyFields);
+    }
+    (entry.texts.len() > entry.outer_texts).then_some(HowToRemove::RemoveEntry)
 }
 
 /// A write of the app, planned from the values of its image.
@@ -415,7 +655,8 @@ fn plan_after(
 
 /// The changed structures and lists of them that ExifTool must not write: those that were to be left
 /// when RawStride refused, and those that would lose something unseen, whether or not the refusal
-/// came before they were looked at. One that is cleared as a whole is not among them.
+/// came before they were looked at. One that is cleared as a whole is not among them, nor one whose
+/// old entries the user has removed one by one.
 fn lists_left(refusal: &Refusal, metadata: &Metadata) -> Vec<LeftList> {
     let mut left = Vec::new();
     for (id, value) in metadata.changes() {
@@ -431,47 +672,118 @@ fn lists_left(refusal: &Refusal, metadata: &Metadata) -> Vec<LeftList> {
             continue;
         }
         let read = metadata.entries_read(id).map(|read| &**read);
-        let reason = if refusal.left.contains(&def.xmp_id) {
+        let details = read.map_or(Vec::new(), unknown_details);
+        // Of a refused value nothing was read as it is.
+        let is_unreadable = details.is_empty() || read.is_some_and(|read| read.is_refused);
+        let (reason, is_unreadable) = if refusal.left.contains(&def.xmp_id) {
             let mut told = refusal.report.left.iter();
             let told = told.find(|list| list.property == def.xmp_id);
-            Some(told.map_or(LeftReason::WouldBeLost, |list| list.reason))
-        } else if read.is_some_and(would_lose) {
-            Some(LeftReason::WouldBeLost)
+            told.map_or((LeftReason::WouldBeLost, is_unreadable), |list| {
+                (list.reason, list.is_unreadable)
+            })
         } else if !is_single && origin.read.as_deref() != read {
             // The refusal may have come before this was looked at (Q-E33, point 3).
-            Some(LeftReason::Changed)
+            (LeftReason::Changed, false)
+        } else if read.is_some_and(|read| {
+            would_lose(read) && !are_all_removed(&origin, read, value, def.xmp_id)
+        }) {
+            (LeftReason::WouldBeLost, is_unreadable)
         } else {
-            None
+            continue;
         };
-        left.extend(reason.map(|reason| LeftList {
+        left.push(LeftList {
             property: def.xmp_id,
             texts: Vec::new(),
             field: None,
             reason,
-        }));
+            details: match reason {
+                LeftReason::WouldBeLost => details,
+                _ => Vec::new(),
+            },
+            is_unreadable,
+            is_only_position: id == LOCATION_CREATED && changes_only_position(metadata),
+        });
     }
     left
 }
 
-/// Whether something in the entries would be lost when ExifTool writes them anew.
-fn would_lose(read: &EntriesRead) -> bool {
-    fn is_in(entry: &EntryRead) -> bool {
-        !entry.unknown.is_empty()
-            || entry.empty.iter().any(|(_, json)| !is_blank(json))
-            || entry.lists.iter().any(|(_, inner)| inner.iter().any(is_in))
-    }
-    // Nothing of a refused value was read as it is.
-    read.is_refused || read.entries.iter().any(is_in)
+/// Whether the user removed every old entry with something in it that would be lost, and every one
+/// that shows a text. The list must be the one that the user saw.
+fn are_all_removed(
+    origin: &ListOrigin,
+    read: &EntriesRead,
+    value: Option<&Value>,
+    property: &str,
+) -> bool {
+    let is_created = property == LOCATION_CREATED;
+    let olds = read.numbered();
+    let count = entries_in(value).len();
+    let numbers = origin.numbers.as_ref();
+    !read.is_refused
+        && origin.read.as_deref() == Some(read)
+        && numbers.is_some_and(|numbers| {
+            let mut entries = olds.iter().enumerate();
+            numbers.fit(count, olds, is_created)
+                && entries.all(|(number, old)| {
+                    let is_nothing = !has_texts(&old.value, is_created) && !loses(old);
+                    numbers.removed.contains(&number) || is_nothing
+                })
+        })
 }
 
-/// Whether nothing is in what ExifTool gave of a field. It was then only empty, not unreadable.
-fn is_blank(json: &Json) -> bool {
-    match json {
-        Json::Null => true,
-        Json::String(text) => crate::iim::is_blank(text),
-        Json::Array(items) => items.iter().all(is_blank),
-        Json::Object(_) | Json::Bool(_) | Json::Number(_) => false,
+/// What RawStride does not know in the entries, at every depth, each once.
+fn unknown_details(read: &EntriesRead) -> Vec<Detail> {
+    fn add(details: &mut Vec<Detail>, entry: &EntryRead) {
+        for (name, json) in &entry.unknown {
+            let detail = Detail {
+                name: name.clone(),
+                text: json_text(json),
+                known: None,
+                is_empty: is_blank(json),
+            };
+            if !details.contains(&detail) {
+                details.push(detail);
+            }
+        }
+        for inner in entry.lists.iter().flat_map(|(_, entries)| entries) {
+            add(details, inner);
+        }
     }
+    let mut details = Vec::new();
+    for entry in &read.entries {
+        add(&mut details, entry);
+    }
+    details
+}
+
+/// What ExifTool gave, as a text to read, in the form of [`Detail::text`].
+fn json_text(json: &Json) -> String {
+    let inside = |json: &Json| match json {
+        Json::Array(_) | Json::Object(_) => format!("({})", json_text(json)),
+        json => json_text(json),
+    };
+    match json {
+        Json::Array(items) => items.iter().map(inside).collect::<Vec<_>>().join(", "),
+        Json::Object(fields) => {
+            let fields = fields.iter();
+            let fields = fields.map(|(name, json)| format!("{name}: {}", inside(json)));
+            fields.collect::<Vec<_>>().join(", ")
+        }
+        json => scalar_text(json).unwrap_or_default(),
+    }
+}
+
+/// Whether something in the entries would be lost when ExifTool writes them anew.
+fn would_lose(read: &EntriesRead) -> bool {
+    // Nothing of a refused value was read as it is.
+    read.is_refused || read.entries.iter().any(loses)
+}
+
+/// The same of one entry, at every depth.
+fn loses(entry: &EntryRead) -> bool {
+    !entry.unknown.is_empty()
+        || entry.empty.iter().any(|(_, json)| !is_blank(json))
+        || entry.lists.iter().any(|(_, inner)| inner.iter().any(loses))
 }
 
 /// Whether the write was to set or remove the image's position. One that was only in the first place

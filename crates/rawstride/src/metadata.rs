@@ -5,11 +5,11 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use rawstride::{
-    CaptureTime, EditorText, OrientationStore, OrientationWriter, Preserved, RatingKey,
-    RatingRefused, RatingStore, RatingWriter, UNSUPPORTED_TEXT, WriteReason, capture_error_text,
-    capture_report_text, editor_text, followed_path, match_gpx_not_known_text,
-    match_gpx_not_reached_text, notice_text, path_resolution_error_text, same_path_key,
-    status_text, write_reason_text,
+    CaptureTime, EditorText, ImportEvent, NoteLines, OrientationStore, OrientationWriter,
+    Preserved, RatingKey, RatingRefused, RatingStore, RatingWriter, UNSUPPORTED_TEXT, WriteReason,
+    capture_error_text, capture_report_text, editor_text, followed_path, match_gpx_not_known_text,
+    match_gpx_not_reached_text, no_position_count_text, not_complete_count_text, notice_text,
+    path_resolution_error_text, same_path_key, status_text, write_reason_text,
 };
 use rawstride_metadata::FilterValues;
 use rawstride_metadata::edit::{Edit, EditReport};
@@ -18,9 +18,10 @@ use rawstride_metadata::safe_write::{OriginalState, WriteReport};
 use rawstride_metadata::template_file::TemplateFile;
 use rawstride_metadata::write_plan::WriteNotice;
 use rawstride_metadata::{
-    CaptureTimeChange, CaptureTimeReport, DeleteError, MetadataWorker, Moved, PositionRead,
-    PositionsCancel, PreparedDelete, Rating, RatingChange, RequestId, SubmitError,
-    TimeAndPositionRead, WorkerEvent, WriteError, supports_rating, supports_sidecar,
+    CaptureTimeChange, CaptureTimeReport, DeleteError, LeftInRun, MetadataWorker, Moved,
+    PositionRead, PositionsCancel, PreparedDelete, Rating, RatingChange, RequestId, SubmitError,
+    TimeAndPositionRead, ToTell, WorkerEvent, WriteError, WriteNote, supports_rating,
+    supports_sidecar,
 };
 
 use crate::camera_data::{CameraAnswer, CameraDataCache};
@@ -300,6 +301,10 @@ pub(crate) enum EditorEvent {
         notices: Vec<WriteNotice>,
         /// The file that keeps another program's version of the sidecar, if one was kept.
         kept: Option<PathBuf>,
+        /// The lines of the write's note, without the image's name (T730).
+        note: NoteLines,
+        /// Something was left and nothing else was there to write: the file is as it was.
+        is_nothing_saved: bool,
     },
     /// The write of `path` failed; `message` is the text the window shows.
     Failed { path: PathBuf, message: String },
@@ -316,7 +321,8 @@ pub(crate) enum EditorEvent {
 /// What a batch of "Apply to All Marked" gave (ADR 0017 §2.3.1, U12c-Q6, T126).
 #[derive(Debug, PartialEq)]
 pub(crate) struct BatchSummary {
-    /// How many images were written.
+    /// How many images were written; not one where something was left and nothing written, nor, in
+    /// a position batch, one whose position was left.
     pub written: usize,
     /// How many images the batch had.
     pub total: usize,
@@ -331,6 +337,11 @@ pub(crate) struct BatchSummary {
     /// The notices of the window's own image, shown as after its own write; empty for a template
     /// batch, which has no window image and lists every image's notices in `kept` (T302).
     pub notices: Vec<WriteNotice>,
+    /// The lines of every image's note (T730), the window's own among them; none in a position
+    /// batch, as with `kept`.
+    pub note: NoteLines,
+    /// The last line, when something was left on more than one image; none in a position batch.
+    pub left_count: Option<String>,
 }
 
 /// A line of the metadata window's status and whether it is drawn in the error colour (T290).
@@ -341,8 +352,9 @@ pub(crate) struct StatusLine {
 }
 
 impl BatchSummary {
-    /// The lines the window shows: the written count, the failed files, every notice of the other
-    /// images, then the window's image's notices. The window draws `status_lines`; the tests
+    /// The lines the window shows: the written count, the failed files, what was not saved, every
+    /// notice of the other images, what else the notes say, the window's image's notices, and how
+    /// many images were not saved completely. The window draws `status_lines`; the tests
     /// still use this one.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn lines(&self) -> Vec<String> {
@@ -352,7 +364,8 @@ impl BatchSummary {
             .collect()
     }
 
-    /// The lines of `lines` in the same order, each failed file marked as an error (T290).
+    /// The lines of `lines` in the same order, each failed file marked as an error (T290), and what
+    /// was not saved too.
     pub fn status_lines(&self) -> Vec<StatusLine> {
         let line = |text: String, error: bool| StatusLine { text, error };
         let written = editor_text(&EditorText::BatchWritten {
@@ -361,12 +374,20 @@ impl BatchSummary {
         });
         std::iter::once(line(written, false))
             .chain(self.failed.iter().map(|text| line(text.clone(), true)))
+            .chain(
+                self.note
+                    .unsaved
+                    .iter()
+                    .map(|text| line(text.clone(), true)),
+            )
             .chain(self.kept.iter().map(|text| line(text.clone(), false)))
+            .chain(self.note.other.iter().map(|text| line(text.clone(), false)))
             .chain(
                 self.notices
                     .iter()
                     .map(|notice| line(notice_text(notice), false)),
             )
+            .chain(self.left_count.iter().map(|text| line(text.clone(), true)))
             .collect()
     }
 }
@@ -409,6 +430,9 @@ struct EditorBatch {
     failed: Vec<String>,
     kept: Vec<String>,
     notices: Vec<WriteNotice>,
+    note: NoteLines,
+    /// How many images something was left on.
+    left: usize,
 }
 
 impl EditorBatch {
@@ -452,6 +476,8 @@ impl CaptureOutcome {
 pub(crate) struct CaptureBatchDone {
     pub total: usize,
     pub outcomes: Vec<(PathBuf, CaptureTimeChange, CaptureOutcome)>,
+    /// The lines of the writes' notes (T730) by the index of their outcome, for those with any.
+    pub notes: BTreeMap<usize, NoteLines>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -464,6 +490,7 @@ struct CaptureRow {
     path: PathBuf,
     change: CaptureTimeChange,
     outcome: Option<CaptureOutcome>,
+    note: NoteLines,
 }
 
 /// How many of a capture-time batch's writes and the sent capture rereads may be unanswered
@@ -534,6 +561,15 @@ pub(crate) enum MatchedOutcome {
         notices: Vec<WriteNotice>,
         /// The file that keeps another program's version of the sidecar, if one was kept.
         kept: Option<PathBuf>,
+        /// The lines of the write's note (T730).
+        note: NoteLines,
+    },
+    /// The write left the position as it was, since something in the sidecar was in its way (T730).
+    PositionLeft {
+        notices: Vec<WriteNotice>,
+        kept: Option<PathBuf>,
+        /// The reason among them.
+        note: NoteLines,
     },
     /// The write changed nothing (`WriteReport::Unchanged`).
     LeftAsItWas,
@@ -548,16 +584,24 @@ pub(crate) enum MatchedOutcome {
 }
 
 impl MatchedOutcome {
-    fn of(result: Result<EditReport, WriteError>) -> Self {
+    /// `note` is the lines of the write's note.
+    fn of(result: Result<EditReport, WriteError>, is_position_left: bool, note: NoteLines) -> Self {
         match result {
+            Ok(EditReport { report, notices }) if is_position_left => Self::PositionLeft {
+                kept: report.kept().map(Path::to_path_buf),
+                notices,
+                note,
+            },
             Ok(EditReport { report, notices }) => match report {
                 WriteReport::Written { .. } => Self::Written {
                     notices,
                     kept: None,
+                    note,
                 },
                 WriteReport::WrittenAndKept { kept, .. } => Self::Written {
                     notices,
                     kept: Some(kept),
+                    note,
                 },
                 WriteReport::Unchanged => Self::LeftAsItWas,
             },
@@ -579,11 +623,13 @@ impl MatchedRunDone {
     /// The lines for Tasks' error list. The failures come after the notices: the list shows the
     /// last line first, and when it is full it drops the first ones. Another program's kept version
     /// is not among them: it went there when its write answered ([`MetadataCache::take_kept_versions`]).
+    /// Nor are the lines of a write's note ([`MetadataCache::take_note_lines`]).
     pub fn error_lines(&self) -> Vec<String> {
         let (mut lines, mut failures) = (Vec::new(), Vec::new());
         for (path, outcome) in &self.outcomes {
             match outcome {
-                MatchedOutcome::Written { notices, .. } => {
+                MatchedOutcome::Written { notices, .. }
+                | MatchedOutcome::PositionLeft { notices, .. } => {
                     let notices = notices.iter();
                     lines.extend(notices.map(|notice| file_notice_text(path, notice)));
                 }
@@ -598,6 +644,23 @@ impl MatchedRunDone {
         lines.append(&mut failures);
         lines
     }
+}
+
+/// The last line about a matched run that left the position on more than one image. The images that
+/// were left out or not reached have lines of their own.
+pub(crate) fn matched_left_count(outcomes: &[(PathBuf, MatchedOutcome)]) -> Option<String> {
+    let mut run = LeftInRun::default();
+    for (_, outcome) in outcomes {
+        match outcome {
+            MatchedOutcome::PositionLeft { .. } => run.left += 1,
+            MatchedOutcome::Failed { .. } => run.failed += 1,
+            MatchedOutcome::Written { .. } | MatchedOutcome::LeftAsItWas => {}
+            MatchedOutcome::ChangedInWindow | MatchedOutcome::NotReached => continue,
+        }
+        run.total += 1;
+    }
+    let (without, total) = run.to_tell()?;
+    Some(no_position_count_text(without, total))
 }
 
 /// How far the run that writes matched positions has come.
@@ -772,6 +835,10 @@ pub(crate) struct MetadataCache {
     closing: bool,
     /// A line for each write that kept another program's version of a sidecar, until taken.
     kept_versions: Vec<String>,
+    /// The lines of the writes' notes (T730), with the images' names, until taken.
+    note_lines: NoteLines,
+    /// The last lines of the runs that left something on more than one image, until taken.
+    left_counts: Vec<String>,
     /// Which store's write failed last, so `failure_text` names the right kind (T237).
     last_failure: Option<FailedWrite>,
     window: WindowRead,
@@ -911,7 +978,7 @@ pub(crate) enum WrittenValue {
     Turn(u16),
     /// A successful write of the position batch's own edits (ADR 0028 L5-Q9, T593), not a
     /// rating's or a turn's write of the same file. Also a position that a matched run wrote
-    /// (L7), never one it left as it was.
+    /// (L7), never one it left as it was. Neither has it when the write left the position (T730).
     Position,
     /// Not a write's answer: the values in the file, read again after a write (T710), in their
     /// place among the writes' answers. The capture time is in the cache.
@@ -2344,6 +2411,8 @@ impl MetadataCache {
             failed: Vec::new(),
             kept: Vec::new(),
             notices: Vec::new(),
+            note: NoteLines::default(),
+            left: 0,
         });
         self.send_batch(worker);
     }
@@ -2455,7 +2524,10 @@ impl MetadataCache {
                     Err(SubmitError::QueueFull) => break,
                     Err(error) => {
                         let error = WriteError::Other(submit_error(error));
-                        run.answer(index, MatchedOutcome::of(Err(error)));
+                        run.answer(
+                            index,
+                            MatchedOutcome::of(Err(error), false, NoteLines::default()),
+                        );
                     }
                 }
             }
@@ -2495,20 +2567,31 @@ impl MetadataCache {
     fn finish_matched_run(&mut self) {
         let done = |run: &mut MatchedRun| run.answered == run.rows.len();
         if let Some(run) = self.matched_run.take_if(done) {
-            self.matched_run_done = Some(MatchedRunDone {
-                outcomes: run
-                    .rows
-                    .into_iter()
-                    .filter_map(|row| row.outcome.map(|outcome| (row.path, outcome)))
-                    .collect(),
-            });
+            let outcomes: Vec<_> = run
+                .rows
+                .into_iter()
+                .filter_map(|row| row.outcome.map(|outcome| (row.path, outcome)))
+                .collect();
+            self.left_counts.extend(matched_left_count(&outcomes));
+            self.matched_run_done = Some(MatchedRunDone { outcomes });
         }
     }
 
     /// The worker's answer to the matched run's write of the row `index`.
-    fn matched_answered(&mut self, index: usize, result: Result<EditReport, WriteError>) {
-        if let Some(run) = self.matched_run.as_mut() {
-            run.answer(index, MatchedOutcome::of(result));
+    fn matched_answered(
+        &mut self,
+        index: usize,
+        result: Result<EditReport, WriteError>,
+        note: &SaveNote,
+    ) {
+        if let Some(run) = self.matched_run.as_mut()
+            && let Some(row) = run.rows.get(index)
+        {
+            let lines = note.lines_of(&row.path);
+            run.answer(
+                index,
+                MatchedOutcome::of(result, note.is_position_left, lines),
+            );
         }
         self.finish_matched_run();
     }
@@ -2539,6 +2622,7 @@ impl MetadataCache {
                     path,
                     change,
                     outcome: None,
+                    note: NoteLines::default(),
                 })
                 .collect(),
             next_to_send: 0,
@@ -2611,13 +2695,21 @@ impl MetadataCache {
             batch.next_to_send == batch.rows.len() && batch.in_flight.is_empty()
         });
         if let Some(batch) = self.capture_batch.take_if(|_| done) {
+            let total = batch.rows.len();
+            let mut outcomes = Vec::with_capacity(total);
+            let mut notes = BTreeMap::new();
+            for row in batch.rows {
+                if let Some(outcome) = row.outcome {
+                    if !row.note.is_empty() {
+                        notes.insert(outcomes.len(), row.note);
+                    }
+                    outcomes.push((row.path, row.change, outcome));
+                }
+            }
             self.capture_batch_done = Some(CaptureBatchDone {
-                total: batch.rows.len(),
-                outcomes: batch
-                    .rows
-                    .into_iter()
-                    .filter_map(|row| row.outcome.map(|outcome| (row.path, row.change, outcome)))
-                    .collect(),
+                total,
+                outcomes,
+                notes,
             });
         }
     }
@@ -2628,6 +2720,7 @@ impl MetadataCache {
         path: PathBuf,
         change: &CaptureTimeChange,
         result: Result<CaptureTimeReport, WriteError>,
+        note: &SaveNote,
     ) {
         let Some(batch) = self.capture_batch.as_mut() else {
             return;
@@ -2665,6 +2758,7 @@ impl MetadataCache {
             _ => Some(None),
         };
         row.outcome = Some(outcome);
+        row.note = note.lines_of(&row.path);
         let row_path = row.path.clone();
         batch.complete_pending(&row_path);
         self.window_written(&path);
@@ -2776,12 +2870,28 @@ impl MetadataCache {
         let Some(batch) = self.editor.batch.take() else {
             return;
         };
+        let run = LeftInRun {
+            left: batch.left,
+            failed: batch.failed.len(),
+            total: batch.total,
+        };
+        let is_position = batch.kind == BatchKind::Position;
+        let left_count = run.to_tell().map(|(incomplete, total)| {
+            if is_position {
+                no_position_count_text(incomplete, total)
+            } else {
+                not_complete_count_text(incomplete, total)
+            }
+        });
+        self.left_counts.extend(left_count.clone());
         let summary = BatchSummary {
             written: batch.written,
             total: batch.total,
             failed: batch.failed,
             kept: batch.kept,
             notices: batch.notices,
+            note: batch.note,
+            left_count: left_count.filter(|_| !is_position),
         };
         match (batch.window_image, batch.kind) {
             (Some(window_image), _) => {
@@ -2803,6 +2913,7 @@ impl MetadataCache {
         id: RequestId,
         path: &Path,
         result: Result<rawstride_metadata::edit::EditReport, WriteError>,
+        note: &SaveNote,
     ) {
         let Some(batch) = self.editor.batch.as_mut() else {
             return;
@@ -2813,7 +2924,16 @@ impl MetadataCache {
         batch.in_flight.remove(index);
         match result {
             Ok(report) => {
-                batch.written += 1;
+                let is_left = batch.kind == BatchKind::Position && note.is_position_left;
+                if !is_left && !note.is_nothing_saved() {
+                    batch.written += 1;
+                }
+                if note.is_unsaved() {
+                    batch.left += 1;
+                }
+                if batch.kind != BatchKind::Position {
+                    batch.note.append(note.lines_of(path));
+                }
                 if batch.kind != BatchKind::Position
                     && let Some(kept) = report.report.kept()
                 {
@@ -2839,6 +2959,14 @@ impl MetadataCache {
     /// kept since the last call (ADR 0032 Q-E32), for the message line and Tasks' error list.
     pub fn take_kept_versions(&mut self) -> Vec<String> {
         std::mem::take(&mut self.kept_versions)
+    }
+
+    /// The lines of the notes of every kind of write since the last call (T730), in the order to
+    /// tell them in, for the message line and Tasks' error list: those of what was not saved after
+    /// the others, and last how many images a run left something on.
+    pub fn take_note_lines(&mut self) -> Vec<String> {
+        let lines = std::mem::take(&mut self.note_lines).into_unsaved_last();
+        lines.chain(std::mem::take(&mut self.left_counts)).collect()
     }
 
     /// The answers of the metadata writes since the last call, in the order they came, so the
@@ -3116,6 +3244,12 @@ impl MetadataCache {
         // Whatever else becomes of the answer, a kept file is told.
         self.kept_versions
             .extend(kept_version(&event).map(|(path, kept)| version_kept_text(path, kept)));
+        // So is what the write's note says, of every kind of write.
+        let (written_path, save_note) = save_note(&event).unzip();
+        let save_note = save_note.unwrap_or_default();
+        if let Some(path) = written_path {
+            self.note_lines.append(save_note.lines_of(path));
+        }
         match event {
             WorkerEvent::RatingsRead {
                 id,
@@ -3235,10 +3369,11 @@ impl MetadataCache {
                 change,
                 result,
                 met_other,
+                note: _,
             } => {
                 let succeeded = capture_time_changed(&result);
                 self.read_again_after(&path, met_other, &result, succeeded);
-                self.capture_written(id, path, &change, result);
+                self.capture_written(id, path, &change, result, &save_note);
             }
             WorkerEvent::RatingsRead {
                 id,
@@ -3374,6 +3509,7 @@ impl MetadataCache {
                 path,
                 result,
                 met_other,
+                note: _,
             } => {
                 self.read_again_after(&path, met_other, &result, result.is_ok());
                 self.window_written(&path);
@@ -3392,6 +3528,8 @@ impl MetadataCache {
                     .as_mut()
                     .and_then(|run| run.in_flight.remove(&id));
                 let position_written = match &result {
+                    // It was not saved, whatever else was (T730).
+                    Ok(_) if save_note.is_position_left => false,
                     Ok(answer) if matched.is_some() => {
                         !matches!(answer.report, WriteReport::Unchanged)
                     }
@@ -3404,14 +3542,14 @@ impl MetadataCache {
                     value: position_written.then_some(WrittenValue::Position),
                 });
                 if let Some(index) = matched {
-                    self.matched_answered(index, result);
+                    self.matched_answered(index, result, &save_note);
                 } else if self
                     .editor
                     .batch
                     .as_ref()
                     .is_some_and(|batch| batch.in_flight.iter().any(|(sent, _)| *sent == id))
                 {
-                    self.batch_written(id, &path, result);
+                    self.batch_written(id, &path, result, &save_note);
                 } else if self
                     .editor
                     .writing
@@ -3426,6 +3564,8 @@ impl MetadataCache {
                                 path,
                                 kept: report.report.kept().map(Path::to_path_buf),
                                 notices: report.notices,
+                                note: NoteLines::of(None, &save_note.tell),
+                                is_nothing_saved: save_note.is_nothing_saved(),
                             });
                         }
                         Err(error) => {
@@ -3482,6 +3622,72 @@ fn kept_version(event: &WorkerEvent) -> Option<(&Path, &Path)> {
     kept.map(|kept| (path.as_path(), kept))
 }
 
+/// What a write's note says that the program must follow or tell (T730). Nothing for a write that
+/// failed, whose reason is told.
+#[derive(Debug, Default)]
+struct SaveNote {
+    tell: Vec<ToTell>,
+    /// The image's position was to be changed and is as it was.
+    is_position_left: bool,
+    is_written: bool,
+}
+
+impl SaveNote {
+    fn of(note: &WriteNote, notices: &[WriteNotice]) -> Self {
+        Self {
+            tell: note.to_tell(notices),
+            is_position_left: note.is_position_left(),
+            is_written: note.writer.is_some(),
+        }
+    }
+
+    fn is_unsaved(&self) -> bool {
+        self.tell.iter().any(ToTell::is_unsaved)
+    }
+
+    /// Something was left, and nothing else was there to write.
+    fn is_nothing_saved(&self) -> bool {
+        self.is_unsaved() && !self.is_written
+    }
+
+    fn lines_of(&self, path: &Path) -> NoteLines {
+        NoteLines::of(Some(&file_name(path)), &self.tell)
+    }
+}
+
+/// The image that a successful write answered for and what its note says.
+fn save_note(event: &WorkerEvent) -> Option<(&Path, SaveNote)> {
+    let (path, note, notices) = match event {
+        WorkerEvent::RatingWritten {
+            path,
+            note,
+            result: Ok(_),
+            ..
+        }
+        | WorkerEvent::OrientationWritten {
+            path,
+            note,
+            result: Ok(_),
+            ..
+        } => (path, note, &[][..]),
+        WorkerEvent::EditsWritten {
+            path,
+            note,
+            result: Ok(edit),
+            ..
+        } => (path, note, &edit.notices[..]),
+        WorkerEvent::CaptureTimeWritten {
+            path,
+            note,
+            result: Ok(_),
+            ..
+        } => (path, note, &[][..]),
+        _ => return None,
+    };
+    let note = note.as_ref()?;
+    Some((path.as_path(), SaveNote::of(note, notices)))
+}
+
 /// The longest wait for rating writes, the editor's write and the batch's writes when the program
 /// exits (ADR 0013 Q6, T105, T126).
 pub(crate) const EXIT_WAIT_LIMIT: Duration = Duration::from_secs(5);
@@ -3503,14 +3709,17 @@ pub(crate) struct UnsavedRatings {
     /// How many images a stopped matched run never reached (ADR 0028 L7-Q12); their files are as
     /// they were.
     pub not_reached: usize,
+    /// What else the writes' notes say (T730): a detail that was kept, or who wrote the file. What
+    /// was not saved is in `failed`.
+    pub other: Vec<String>,
 }
 
 impl UnsavedRatings {
     pub fn is_empty(&self) -> bool {
-        self.kept.is_empty() && self.all_saved()
+        self.kept.is_empty() && self.other.is_empty() && self.all_saved()
     }
 
-    /// Whether nothing is unsaved: what there is to tell is only of kept versions.
+    /// Whether nothing is unsaved: what there is to tell is only of what was kept.
     fn all_saved(&self) -> bool {
         self.failed.is_empty() && self.pending.is_empty() && self.not_reached == 0
     }
@@ -3525,9 +3734,11 @@ impl UnsavedRatings {
     }
 
     /// The lines of the message box after those of the kept versions: the failures first, then the
-    /// files still pending, and last the number of images not reached (ADR 0028 L7-Q44).
+    /// files still pending, what else the notes say, and last the number of images not reached
+    /// (ADR 0028 L7-Q44).
     pub fn lines(&self) -> Vec<String> {
-        let files = self.failed.iter().chain(&self.pending).cloned();
+        let files = self.failed.iter().chain(&self.pending);
+        let files = files.chain(&self.other).cloned();
         files.chain(self.not_reached_line()).collect()
     }
 
@@ -3535,7 +3746,27 @@ impl UnsavedRatings {
         (self.not_reached > 0).then(|| match_gpx_not_reached_text(self.not_reached))
     }
 
-    /// Adds an image of a matched run; without an outcome its write is still unanswered.
+    /// Adds what an import's event says of a write that has answered.
+    pub fn add_import(&mut self, event: ImportEvent) {
+        match event {
+            ImportEvent::VersionKept { text } => self.kept.push(text),
+            ImportEvent::SaveNote { lines } => self.add_note_lines(lines, Vec::new()),
+            ImportEvent::LeftCount { text } => {
+                self.add_note_lines(NoteLines::default(), vec![text]);
+            }
+            _ => {}
+        }
+    }
+
+    /// Adds the lines of notes. The numbers of images come first, so that they are not cut away.
+    fn add_note_lines(&mut self, lines: NoteLines, left_counts: Vec<String>) {
+        self.failed.splice(0..0, left_counts);
+        self.failed.extend(lines.unsaved);
+        self.other.extend(lines.other);
+    }
+
+    /// Adds an image of a matched run; without an outcome its write is still unanswered. A position
+    /// that was left is told by its write's note.
     fn add_matched(&mut self, path: &Path, outcome: Option<&MatchedOutcome>) {
         match outcome {
             None => self
@@ -3547,6 +3778,7 @@ impl UnsavedRatings {
             Some(MatchedOutcome::NotReached) => self.not_reached += 1,
             Some(
                 MatchedOutcome::Written { .. }
+                | MatchedOutcome::PositionLeft { .. }
                 | MatchedOutcome::LeftAsItWas
                 | MatchedOutcome::ChangedInWindow,
             ) => {}
@@ -3652,6 +3884,10 @@ pub(crate) fn finish_pending_writes(
         }
     }
     unsaved.kept = cache.take_kept_versions();
+    unsaved.add_note_lines(
+        std::mem::take(&mut cache.note_lines),
+        std::mem::take(&mut cache.left_counts),
+    );
     unsaved
 }
 
@@ -3837,6 +4073,8 @@ pub(crate) mod tests {
         pub(crate) write_result: Option<Result<(), String>>,
         /// The kept file in those answers.
         pub(crate) write_kept: Option<PathBuf>,
+        /// The note that every answer of an image's write carries (T730).
+        pub(crate) notes: HashMap<PathBuf, WriteNote>,
         /// The images of every `read_metadata` call, with the id each was given.
         metadata_reads: Vec<(RequestId, PathBuf)>,
         /// Why the next `read_metadata` calls are refused, in order (T714).
@@ -4485,6 +4723,7 @@ pub(crate) mod tests {
                 result: Ok(()),
                 kept: None,
                 met_other: false,
+                note: None,
             },
             WorkerEvent::OrientationWritten {
                 id: 2,
@@ -4493,6 +4732,7 @@ pub(crate) mod tests {
                 result: Ok(()),
                 kept: None,
                 met_other: false,
+                note: None,
             },
             edits_written(3, image, Err(WriteError::Locked)),
         ]
@@ -4578,6 +4818,7 @@ pub(crate) mod tests {
                 next_write_id: 100,
                 write_result: None,
                 write_kept: None,
+                notes: HashMap::new(),
                 metadata_reads: Vec::new(),
                 focus_reads: Vec::new(),
                 focus_responses: VecDeque::new(),
@@ -4661,6 +4902,7 @@ pub(crate) mod tests {
                     result: result.map_err(WriteError::Other),
                     kept: self.write_kept.clone(),
                     met_other: self.write_kept.is_some(),
+                    note: None,
                 });
             }
             Ok(id)
@@ -4689,6 +4931,7 @@ pub(crate) mod tests {
                     result: result.map_err(WriteError::Other),
                     kept: self.write_kept.clone(),
                     met_other: self.write_kept.is_some(),
+                    note: None,
                 });
             }
             Ok(id)
@@ -4864,7 +5107,16 @@ pub(crate) mod tests {
         }
 
         fn try_recv(&mut self) -> Result<WorkerEvent, TryRecvError> {
-            self.events.pop_front().ok_or(TryRecvError::Empty)
+            let mut event = self.events.pop_front().ok_or(TryRecvError::Empty)?;
+            if let WorkerEvent::RatingWritten { path, note, .. }
+            | WorkerEvent::OrientationWritten { path, note, .. }
+            | WorkerEvent::CaptureTimeWritten { path, note, .. }
+            | WorkerEvent::EditsWritten { path, note, .. } = &mut event
+                && let Some(own) = self.notes.get(path)
+            {
+                *note = Some(own.clone());
+            }
+            Ok(event)
         }
     }
 
@@ -5374,6 +5626,7 @@ pub(crate) mod tests {
                 result: Ok(()),
                 kept: None,
                 met_other: false,
+                note: None,
             },
             &mut failures,
         );
@@ -5482,6 +5735,7 @@ pub(crate) mod tests {
                 result: Ok(()),
                 kept: None,
                 met_other: false,
+                note: None,
             },
             &mut failures,
         );
@@ -5873,6 +6127,7 @@ pub(crate) mod tests {
             result: Err(WriteError::Locked),
             kept: None,
             met_other: false,
+            note: None,
         });
 
         let failures = cache.poll(&mut worker);
@@ -5916,6 +6171,7 @@ pub(crate) mod tests {
             result: Err(WriteError::ReadOnly),
             kept: None,
             met_other: false,
+            note: None,
         });
 
         let failures = cache.poll(&mut worker);
@@ -6544,6 +6800,8 @@ pub(crate) mod tests {
                 path: first.clone(),
                 notices: Vec::new(),
                 kept: None,
+                is_nothing_saved: false,
+                note: NoteLines::default(),
             }]
         );
         // The write asked for the read after it (501) and, as the window still showed the first
@@ -6620,6 +6878,7 @@ pub(crate) mod tests {
                 .as_ref()
                 .is_ok_and(|edit| edit.report.kept().is_some()),
             result,
+            note: None,
         }
     }
 
@@ -6669,6 +6928,8 @@ pub(crate) mod tests {
                 path: image.clone(),
                 notices: vec![WriteNotice::DigestNotWritten],
                 kept: None,
+                is_nothing_saved: false,
+                note: NoteLines::default(),
             }]
         );
         assert_eq!(worker.metadata_reads, [(500, image.clone())]);
@@ -7447,6 +7708,8 @@ pub(crate) mod tests {
                 "No new IIM checksum written: rawstride-batch-c.DNG".to_owned(),
             ],
             notices: vec![WriteNotice::IimConvertedToUtf8],
+            left_count: None,
+            note: NoteLines::default(),
         };
         let lines = summary.status_lines();
         assert_eq!(
@@ -7596,6 +7859,8 @@ pub(crate) mod tests {
                 "No new IIM checksum written: rawstride-batch-c.DNG".to_owned(),
             ],
             notices: window_notices,
+            left_count: None,
+            note: NoteLines::default(),
         };
         assert_eq!(
             summary.lines(),
@@ -7679,6 +7944,8 @@ pub(crate) mod tests {
                 "List with qualifiers not written: rawstride-batch-b.ARW (Keywords)".to_owned(),
             ],
             notices: window_notices,
+            left_count: None,
+            note: NoteLines::default(),
         };
         assert_eq!(
             summary.lines(),
@@ -7752,6 +8019,8 @@ pub(crate) mod tests {
                 "No new IIM checksum written: rawstride-batch-b.ARW".to_owned(),
             ],
             notices: window_notices,
+            left_count: None,
+            note: NoteLines::default(),
         };
         assert_eq!(
             summary.lines(),
@@ -7835,6 +8104,8 @@ pub(crate) mod tests {
                 ],
                 kept: Vec::new(),
                 notices: Vec::new(),
+                left_count: None,
+                note: NoteLines::default(),
             })]
         );
         assert!(cache.poll(&mut worker).is_empty());
@@ -7995,6 +8266,8 @@ pub(crate) mod tests {
                 failed: Vec::new(),
                 kept: Vec::new(),
                 notices: Vec::new(),
+                left_count: None,
+                note: NoteLines::default(),
             })
         );
         // Taken once, and never given to the metadata window.
@@ -8060,6 +8333,7 @@ pub(crate) mod tests {
             result: Ok(()),
             kept: None,
             met_other: false,
+            note: None,
         });
         worker
             .events
@@ -8108,6 +8382,8 @@ pub(crate) mod tests {
                 ],
                 kept: vec!["No new IIM checksum written: rawstride-batch-c.DNG".to_owned()],
                 notices: Vec::new(),
+                left_count: None,
+                note: NoteLines::default(),
             })
         );
         assert_eq!(cache.take_position_batch_done(), None);
@@ -8210,6 +8486,8 @@ pub(crate) mod tests {
                 ],
                 kept: Vec::new(),
                 notices: Vec::new(),
+                left_count: None,
+                note: NoteLines::default(),
             }
         );
         assert_eq!(
@@ -8276,6 +8554,8 @@ pub(crate) mod tests {
                     "No new IIM checksum written: rawstride-batch-b.ARW".to_owned(),
                 ],
                 notices: Vec::new(),
+                left_count: None,
+                note: NoteLines::default(),
             }
         );
         assert!(cache.take_editor_events().is_empty());
@@ -8540,6 +8820,7 @@ pub(crate) mod tests {
                 result: Ok(()),
                 kept: None,
                 met_other: false,
+                note: None,
             });
             assert!(cache.poll(&mut worker).is_empty());
             assert_eq!(
@@ -9414,6 +9695,7 @@ pub(crate) mod tests {
             change,
             met_other: result.as_ref().is_ok_and(|report| report.kept().is_some()),
             result,
+            note: None,
         });
     }
 
@@ -10834,6 +11116,8 @@ pub(crate) mod tests {
                 notices: vec![WriteNotice::Truncated {
                     property: "dc:title".to_owned(),
                 }],
+                left_count: None,
+                note: NoteLines::default(),
             }
         );
         assert_eq!(in_order.1, [Some((2, 3)), Some((3, 3)), None]);
@@ -10915,6 +11199,7 @@ pub(crate) mod tests {
         MatchedOutcome::Written {
             notices: Vec::new(),
             kept: None,
+            note: NoteLines::default(),
         }
     }
 
@@ -11030,6 +11315,7 @@ pub(crate) mod tests {
                 0 => MatchedOutcome::Written {
                     notices: notices.clone(),
                     kept: None,
+                    note: NoteLines::default(),
                 },
                 1 => MatchedOutcome::LeftAsItWas,
                 _ => failed_outcome(
@@ -11606,6 +11892,7 @@ pub(crate) mod tests {
                     WriteNotice::DigestNotWritten,
                 ],
                 kept: None,
+                note: NoteLines::default(),
             },
             written_outcome(),
             MatchedOutcome::LeftAsItWas,
@@ -11724,6 +12011,7 @@ pub(crate) mod tests {
                 pending: Vec::new(),
                 not_reached: 3,
                 kept: Vec::new(),
+                other: Vec::new(),
             }
         );
 
@@ -11849,6 +12137,8 @@ pub(crate) mod tests {
                         path: kept_image(),
                         notices: Vec::new(),
                         kept: Some(image_path(KEPT_NAME)),
+                        is_nothing_saved: false,
+                        note: NoteLines::default(),
                     }]
                 ),
                 "batch" => {
@@ -11881,6 +12171,7 @@ pub(crate) mod tests {
                             MatchedOutcome::Written {
                                 notices: Vec::new(),
                                 kept: Some(image_path(KEPT_NAME)),
+                                note: NoteLines::default(),
                             }
                         )]
                     );
@@ -11983,6 +12274,7 @@ pub(crate) mod tests {
                 pending: names[3..].to_vec(),
                 not_reached: 1,
                 kept: Vec::new(),
+                other: Vec::new(),
             };
             let text = unsaved_list_text(&unsaved);
             let mut expected: Vec<_> = names.iter().take(20).map(String::as_str).collect();
@@ -12025,6 +12317,559 @@ pub(crate) mod tests {
         });
         assert!(unsaved.is_empty());
         assert_eq!(unsaved.lines(), [""; 0]);
+    }
+
+    /// Notes of writes for the tests of what is told of them (T730).
+    pub(crate) mod notes {
+        use rawstride_metadata::{
+            Detail, EntryDetails, LeftList, LeftReason, RefusalReason, Report, SidecarWriter,
+            WriteNote,
+        };
+
+        pub(crate) const CREATED: &str = "Iptc4xmpExt:LocationCreated";
+        const ARTWORKS: &str = "Iptc4xmpExt:ArtworkOrObject";
+
+        pub(crate) const KEPT: &str = "Location Created (Umeå) kept \"Venue: Umeå stadshus\", which \
+                                       RawStride does not know. To remove it, remove the whole \
+                                       entry.";
+        pub(crate) const BY_EXIFTOOL: &str =
+            "saved by ExifTool, because RawStride's own copy was not accepted (why).";
+        pub(crate) const LEFT: &str = "Artwork or Object in the Image was not saved, because \
+                                       \"Venue: Umeå stadshus\" would have been lost. The other \
+                                       changes were saved.";
+        pub(crate) const NOTHING_SAVED: &str = "Artwork or Object in the Image was not saved, \
+                                                because \"Venue: Umeå stadshus\" would have been \
+                                                lost.";
+        pub(crate) const POSITION_LEFT: &str = "The position was not saved, because \"Venue: Umeå \
+                                                stadshus\" in Location Created would have been \
+                                                lost.";
+
+        pub(crate) fn of(name: &str, text: &str) -> String {
+            format!("{name}: {text}")
+        }
+
+        fn venue() -> Vec<Detail> {
+            vec![Detail {
+                name: "Venue".into(),
+                text: "Umeå stadshus".into(),
+                known: None,
+                is_empty: false,
+            }]
+        }
+
+        fn left(property: &'static str) -> LeftList {
+            LeftList {
+                property,
+                texts: Vec::new(),
+                field: None,
+                reason: LeftReason::WouldBeLost,
+                details: venue(),
+                is_unreadable: false,
+                is_only_position: property == CREATED,
+            }
+        }
+
+        fn kept() -> Vec<EntryDetails> {
+            vec![EntryDetails {
+                property: CREATED,
+                texts: vec!["Umeå".into()],
+                outer_texts: 0,
+                field: None,
+                details: venue(),
+            }]
+        }
+
+        /// RawStride wrote, and there is nothing to tell.
+        pub(crate) fn ordinary() -> WriteNote {
+            WriteNote {
+                writer: Some(SidecarWriter::RawStride),
+                refusal: None,
+                report: Report::default(),
+            }
+        }
+
+        pub(crate) fn detail_kept() -> WriteNote {
+            WriteNote {
+                report: Report {
+                    kept: kept(),
+                    ..Report::default()
+                },
+                ..ordinary()
+            }
+        }
+
+        /// Everything that can be told of one write: [`LEFT`], [`KEPT`] and [`BY_EXIFTOOL`].
+        pub(crate) fn everything() -> WriteNote {
+            WriteNote {
+                writer: Some(SidecarWriter::ExifTool),
+                refusal: Some(RefusalReason::Copy("why".into())),
+                report: Report {
+                    kept: kept(),
+                    left: vec![left(ARTWORKS)],
+                    ..Report::default()
+                },
+            }
+        }
+
+        /// [`NOTHING_SAVED`]: the list was all that was to be written.
+        pub(crate) fn nothing_saved() -> WriteNote {
+            WriteNote {
+                writer: None,
+                ..everything()
+            }
+        }
+
+        /// [`POSITION_LEFT`]. Something else was written too when `is_written`.
+        pub(crate) fn position_left(is_written: bool) -> WriteNote {
+            WriteNote {
+                writer: is_written.then_some(SidecarWriter::ExifTool),
+                refusal: None,
+                report: Report {
+                    left: vec![left(CREATED)],
+                    is_position_left: true,
+                    ..Report::default()
+                },
+            }
+        }
+
+        /// The places were left, but the position in them, all that was asked for, was written.
+        pub(crate) fn position_written() -> WriteNote {
+            WriteNote {
+                report: Report {
+                    left: vec![left(CREATED)],
+                    ..Report::default()
+                },
+                ..ordinary()
+            }
+        }
+    }
+
+    /// What a write's note says is told once for each kind of write, in every place it has (T730).
+    mod save_notes {
+        use super::notes::{self, BY_EXIFTOOL, KEPT, LEFT, POSITION_LEFT};
+        use super::*;
+
+        fn name() -> String {
+            file_name(&kept_image())
+        }
+
+        fn everything_lines() -> NoteLines {
+            NoteLines {
+                unsaved: vec![notes::of(&name(), LEFT)],
+                other: vec![notes::of(&name(), KEPT), notes::of(&name(), BY_EXIFTOOL)],
+            }
+        }
+
+        /// The write of that kind has answered with `note`.
+        fn answered(send: SendKept, note: WriteNote) -> MetadataCache {
+            let (mut cache, mut worker) = (MetadataCache::default(), FakeSubmit::new([]));
+            worker.notes.insert(kept_image(), note);
+            send(&mut cache, &mut worker);
+            for _ in 0..3 {
+                assert_eq!(cache.poll(&mut worker), [""; 0]);
+            }
+            cache
+        }
+
+        /// Beside a kept version of another program, which is told as before.
+        #[test]
+        fn every_kind_of_write_tells_its_note_once_in_each_of_its_places() {
+            let lines = everything_lines();
+            for (kind, send) in kept_writes() {
+                let mut cache = answered(send, notes::everything());
+                assert_eq!(cache.take_kept_versions(), [kept_line()], "{kind}");
+                let queued = [&lines.other[..], &lines.unsaved[..]].concat();
+                assert_eq!(cache.take_note_lines(), queued, "{kind}");
+                assert_eq!(cache.take_note_lines(), [""; 0], "{kind}");
+                assert_eq!(cache.take_kept_versions(), [""; 0], "{kind}");
+                let answers = cache.take_written();
+                let answer = answers.iter().find(|answer| answer.path == kept_image());
+                assert!(answer.is_some_and(|answer| answer.succeeded), "{kind}");
+                let summary = |summary: BatchSummary| {
+                    assert_eq!(summary.failed, [""; 0], "{kind}");
+                    assert_eq!(summary.left_count, None, "{kind}: one image");
+                    summary.note
+                };
+                match kind {
+                    "rating" | "turn" => {}
+                    "window" => {
+                        let events = cache.take_editor_events();
+                        let [
+                            EditorEvent::Saved {
+                                note,
+                                is_nothing_saved,
+                                ..
+                            },
+                        ] = &events[..]
+                        else {
+                            panic!("{events:?}")
+                        };
+                        // Without the image's name.
+                        assert_eq!(note.unsaved, [LEFT]);
+                        assert_eq!(note.other, [KEPT, BY_EXIFTOOL]);
+                        assert!(!is_nothing_saved);
+                    }
+                    "batch" => {
+                        let mut events = cache.take_editor_events();
+                        let Some(EditorEvent::BatchDone(done)) = events.pop() else {
+                            panic!("the batch has ended")
+                        };
+                        assert_eq!(done.written, 2);
+                        assert_eq!(summary(done), lines);
+                    }
+                    "template" => {
+                        let done = cache.take_template_batch_done().unwrap();
+                        assert_eq!(done.written, 1);
+                        assert_eq!(summary(done), lines);
+                    }
+                    // Its lines go to the list that has them already.
+                    "position" => {
+                        let done = cache.take_position_batch_done().unwrap();
+                        assert_eq!(summary(done), NoteLines::default());
+                    }
+                    "matched" => {
+                        let done = cache.take_matched_run_done().unwrap();
+                        assert_eq!(done.error_lines(), [""; 0]);
+                        let [(_, MatchedOutcome::Written { note, .. })] = &done.outcomes[..] else {
+                            panic!("{done:?}")
+                        };
+                        assert_eq!(note, &lines);
+                    }
+                    "capture time" => {
+                        let done = cache.take_capture_batch_done().unwrap();
+                        assert_eq!(done.notes, BTreeMap::from([(0, lines.clone())]));
+                    }
+                    other => panic!("a new kind of write: {other}"),
+                }
+            }
+        }
+
+        /// The answer without a note is that of the writer that is chosen today.
+        #[test]
+        fn an_ordinary_write_tells_nothing_and_gives_what_it_gave_without_a_note() {
+            for (kind, send) in kept_writes() {
+                let seen = |mut cache: MetadataCache| {
+                    assert_eq!(cache.take_note_lines(), [""; 0], "{kind}");
+                    let summaries = [
+                        cache.take_template_batch_done(),
+                        cache.take_position_batch_done(),
+                    ];
+                    let matched = cache.take_matched_run_done();
+                    let capture = cache.take_capture_batch_done();
+                    let capture = capture.map(|done| (done.outcomes, done.notes));
+                    format!(
+                        "{:?}",
+                        (
+                            cache.take_editor_events(),
+                            cache.take_written(),
+                            summaries,
+                            matched,
+                            capture
+                        )
+                    )
+                };
+                let (mut cache, mut worker) = (MetadataCache::default(), FakeSubmit::new([]));
+                send(&mut cache, &mut worker);
+                for _ in 0..3 {
+                    cache.poll(&mut worker);
+                }
+                let without = seen(cache);
+                for note in [notes::ordinary(), notes::position_written()] {
+                    assert_eq!(seen(answered(send, note)), without, "{kind}");
+                }
+            }
+        }
+
+        #[test]
+        fn at_exit_what_was_not_saved_stands_with_the_failures() {
+            for (kind, send) in kept_writes() {
+                for is_answered in [false, true] {
+                    let (mut cache, mut worker) = (MetadataCache::default(), FakeSubmit::new([]));
+                    worker.notes.insert(kept_image(), notes::everything());
+                    send(&mut cache, &mut worker);
+                    if is_answered {
+                        for _ in 0..3 {
+                            cache.poll(&mut worker);
+                        }
+                    }
+                    let unsaved =
+                        finish_pending_writes(&mut cache, &mut worker, Instant::now, |_| {});
+                    let lines = everything_lines();
+                    assert_eq!(unsaved.failed, lines.unsaved, "{kind}, {is_answered}");
+                    assert_eq!(unsaved.other, lines.other, "{kind}, {is_answered}");
+                    assert_eq!(unsaved.title(), "Unsaved Changes");
+                    let mut expected = vec![kept_line()];
+                    expected.extend(lines.unsaved);
+                    expected.extend(lines.other);
+                    assert_eq!(unsaved_list_text(&unsaved), expected.join("\n"));
+
+                    // Only something kept: it is told, and nothing is unsaved.
+                    let (mut cache, mut worker) = (MetadataCache::default(), FakeSubmit::new([]));
+                    worker.notes.insert(kept_image(), notes::detail_kept());
+                    send(&mut cache, &mut worker);
+                    cache.poll(&mut worker);
+                    cache.take_kept_versions();
+                    let unsaved =
+                        finish_pending_writes(&mut cache, &mut worker, Instant::now, |_| {});
+                    let kept = notes::of(&name(), KEPT);
+                    let list = unsaved_list_text(&unsaved);
+                    assert!(list.ends_with(&kept), "{kind}: {list}");
+                    assert!(!unsaved.is_empty());
+                    assert_eq!(unsaved.title(), "RawStride", "{kind}");
+                }
+            }
+        }
+
+        /// A long list at exit has the numbers of images first, then what was not saved, and what was
+        /// kept is cut away before that.
+        #[test]
+        fn at_exit_the_numbers_and_what_was_not_saved_are_cut_last() {
+            let line = |text: &str, count: usize| -> Vec<String> {
+                (0..count).map(|n| format!("{n}: {text}")).collect()
+            };
+            let mut unsaved = UnsavedRatings {
+                failed: vec!["failed".into()],
+                ..UnsavedRatings::default()
+            };
+            unsaved.add_import(ImportEvent::VersionKept {
+                text: "version".into(),
+            });
+            unsaved.add_import(ImportEvent::SaveNote {
+                lines: NoteLines {
+                    unsaved: line("left", 15),
+                    other: line("kept", 15),
+                },
+            });
+            unsaved.add_import(ImportEvent::LeftCount {
+                text: "15 of 15".into(),
+            });
+            let mut expected = vec!["version".to_owned(), "15 of 15".into(), "failed".into()];
+            expected.extend(line("left", 15));
+            expected.extend(line("kept", 3));
+            expected.push("… and 12 more".into());
+            assert_eq!(unsaved_list_text(&unsaved), expected.join("\n"));
+            assert_eq!(unsaved.title(), "Unsaved Changes");
+        }
+
+        /// The metadata window's save, the position batch and the matched run: the position was not
+        /// saved, whatever else was written.
+        #[test]
+        fn a_position_that_was_left_is_no_written_position() {
+            for (kind, send) in kept_writes() {
+                if !["window", "position", "matched"].contains(&kind) {
+                    continue;
+                }
+                for is_written in [false, true] {
+                    let mut cache = answered(send, notes::position_left(is_written));
+                    let line = notes::of(&name(), POSITION_LEFT);
+                    assert_eq!(
+                        cache.take_note_lines(),
+                        std::slice::from_ref(&line),
+                        "{kind}"
+                    );
+                    let answers = cache.take_written();
+                    assert_eq!(answers.len(), 1);
+                    assert_eq!((answers[0].succeeded, &answers[0].value), (true, &None));
+                    match kind {
+                        "window" => {
+                            let events = cache.take_editor_events();
+                            let [
+                                EditorEvent::Saved {
+                                    note,
+                                    is_nothing_saved,
+                                    ..
+                                },
+                            ] = &events[..]
+                            else {
+                                panic!("{events:?}")
+                            };
+                            assert_eq!(note.unsaved, [POSITION_LEFT]);
+                            assert_eq!(*is_nothing_saved, !is_written);
+                        }
+                        "position" => {
+                            let done = cache.take_position_batch_done().unwrap();
+                            assert_eq!((done.written, done.total), (0, 1));
+                            assert_eq!(done.lines(), ["Written to 0 of 1 image."]);
+                        }
+                        _ => {
+                            let done = cache.take_matched_run_done().unwrap();
+                            assert_eq!(done.error_lines(), [""; 0]);
+                            let [(_, MatchedOutcome::PositionLeft { note, .. })] =
+                                &done.outcomes[..]
+                            else {
+                                panic!("{done:?}")
+                            };
+                            assert_eq!(note.unsaved, [line]);
+                        }
+                    }
+                }
+                // Written though the places are left otherwise.
+                let mut cache = answered(send, notes::position_written());
+                let position = (kind != "window").then_some(WrittenValue::Position);
+                assert_eq!(cache.take_written()[0].value, position, "{kind}");
+            }
+        }
+
+        /// A matched image that changed nothing, since its position was left, has not kept the
+        /// position by its own; a notice of such a write is still told.
+        #[test]
+        fn a_matched_image_that_was_left_is_an_outcome_of_its_own() {
+            let mut worker = FakeSubmit::new([]);
+            let (mut cache, paths) = started_run(5, &mut worker);
+            for index in [0, 1, 3] {
+                let note = notes::position_left(false);
+                worker.notes.insert(paths[index].clone(), note);
+            }
+            let notice = || vec![WriteNotice::DigestNotWritten];
+            queue_edits_answer(&mut worker, 3, Ok(report(notice())));
+            queue_edits_answer(&mut worker, 0, Ok(report(Vec::new())));
+            queue_edits_answer(&mut worker, 1, Err(WriteError::ReadOnly));
+            queue_edits_answer(&mut worker, 2, Ok(report(Vec::new())));
+            queue_edits_answer(&mut worker, 4, position_written(Vec::new()));
+            assert_eq!(cache.poll(&mut worker), [""; 0]);
+            let done = cache.take_matched_run_done().unwrap();
+            let kinds: Vec<_> = done
+                .outcomes
+                .iter()
+                .map(|(path, outcome)| match outcome {
+                    MatchedOutcome::PositionLeft { note, .. } => {
+                        assert_eq!(note.unsaved, [notes::of(&file_name(path), POSITION_LEFT)]);
+                        "left"
+                    }
+                    MatchedOutcome::Failed { .. } => "failed",
+                    MatchedOutcome::LeftAsItWas => "as it was",
+                    MatchedOutcome::Written { .. } => "written",
+                    _ => "other",
+                })
+                .collect();
+            assert_eq!(kinds, ["left", "failed", "as it was", "left", "written"]);
+            // The failed one, whose write said the same, is told by its failure alone.
+            let queued = cache.take_note_lines();
+            assert_eq!(queued.len(), 3, "{queued:?}");
+            assert_eq!(
+                queued.last().map(String::as_str),
+                Some("3 of 5 images did not get their position.")
+            );
+            let errors = done.error_lines();
+            assert_eq!(errors.len(), 2, "{errors:?}");
+            assert!(errors.iter().all(|line| !line.contains("The position was")));
+        }
+
+        /// Images that the stopped run never came to are not in the number.
+        #[test]
+        fn a_stopped_run_counts_the_images_it_came_to() {
+            let mut worker = FakeSubmit::new([]);
+            let (mut cache, paths) = started_run(8, &mut worker);
+            let sent = worker.edits_writes.len();
+            assert!(sent < 8);
+            cache.stop_matched_run();
+            for path in &paths[..2] {
+                worker
+                    .notes
+                    .insert(path.clone(), notes::position_left(false));
+            }
+            for index in 0..sent {
+                queue_edits_answer(&mut worker, index, position_written(Vec::new()));
+            }
+            cache.poll(&mut worker);
+            let expected = format!("2 of {sent} images did not get their position.");
+            assert_eq!(cache.take_note_lines().last(), Some(&expected));
+        }
+
+        /// The window's own image and two others; each line names its own image, and an image where
+        /// nothing was written is not counted as written.
+        #[test]
+        fn a_batch_lists_each_images_lines_and_how_many_were_left() {
+            for (own, second, third, written, count) in [
+                (Some(notes::everything()), None, None, 3, None),
+                (
+                    Some(notes::everything()),
+                    Some(notes::nothing_saved()),
+                    None,
+                    2,
+                    Some("2 of 3 images were not saved completely."),
+                ),
+                (
+                    Some(notes::nothing_saved()),
+                    Some(notes::nothing_saved()),
+                    Some(notes::nothing_saved()),
+                    0,
+                    Some("3 of 3 images were not saved completely."),
+                ),
+                (
+                    Some(notes::detail_kept()),
+                    Some(notes::detail_kept()),
+                    None,
+                    3,
+                    None,
+                ),
+            ] {
+                let (mut cache, mut worker) = (MetadataCache::default(), FakeSubmit::new([]));
+                let (a, b, c) = start_three(&mut cache, &mut worker);
+                let mut expected = NoteLines::default();
+                for (path, note) in [(&a, own), (&b, second), (&c, third)] {
+                    if let Some(note) = note {
+                        let told = note.to_tell(&[]);
+                        expected.append(NoteLines::of(Some(&file_name(path)), &told));
+                        worker.notes.insert(path.clone(), note);
+                    }
+                }
+                for index in 0..3 {
+                    queue_edits_answer(&mut worker, index, Ok(report(Vec::new())));
+                }
+                assert_eq!(cache.poll(&mut worker), [""; 0]);
+                let mut events = cache.take_editor_events();
+                let Some(EditorEvent::BatchDone(summary)) = events.pop() else {
+                    panic!("the batch has ended")
+                };
+                assert_eq!(summary.written, written);
+                assert_eq!(summary.note, expected);
+                assert_eq!(summary.left_count.as_deref(), count);
+                let line = |text: &str, error| StatusLine {
+                    text: text.into(),
+                    error,
+                };
+                let mut lines = vec![line(&format!("Written to {written} of 3 images."), false)];
+                lines.extend(expected.unsaved.iter().map(|text| line(text, true)));
+                lines.extend(expected.other.iter().map(|text| line(text, false)));
+                lines.extend(count.map(|text| line(text, true)));
+                assert_eq!(summary.status_lines(), lines);
+                let mut queued = expected.other;
+                queued.extend(expected.unsaved);
+                queued.extend(count.map(str::to_owned));
+                assert_eq!(cache.take_note_lines(), queued);
+            }
+        }
+
+        /// A failed image did not get everything either.
+        #[test]
+        fn the_failed_images_are_in_the_number_when_two_were_left() {
+            let (mut cache, mut worker) = (MetadataCache::default(), FakeSubmit::new([]));
+            let images: Vec<_> = (0..4)
+                .map(|index| image_path(&format!("rawstride-left-{index}.ARW")))
+                .collect();
+            assert!(cache.start_template_batch(images.clone(), headline_template(), &mut worker));
+            for path in &images[..2] {
+                worker.notes.insert(path.clone(), notes::everything());
+            }
+            for (index, path) in images.iter().enumerate() {
+                let id = worker.template_writes[index].0;
+                let result = match index {
+                    2 => Err(WriteError::ReadOnly),
+                    _ => Ok(report(Vec::new())),
+                };
+                worker.events.push_back(edits_written(id, path, result));
+            }
+            cache.poll(&mut worker);
+            let summary = cache.take_template_batch_done().unwrap();
+            let count = "3 of 4 images were not saved completely.";
+            assert_eq!((summary.written, summary.failed.len()), (3, 1));
+            assert_eq!(summary.left_count.as_deref(), Some(count));
+            assert_eq!(
+                cache.take_note_lines().last().map(String::as_str),
+                Some(count)
+            );
+        }
     }
 
     /// The values of an image are read again after a write that met another program, or that left
@@ -12093,6 +12938,7 @@ pub(crate) mod tests {
                 result,
                 kept: None,
                 met_other,
+                note: None,
             }
         }
 
@@ -12195,12 +13041,14 @@ pub(crate) mod tests {
                             result,
                             kept: None,
                             met_other,
+                            note: None,
                         },
                         "edits" => WorkerEvent::EditsWritten {
                             id,
                             path,
                             result: result.map(|()| report(Vec::new())),
                             met_other,
+                            note: None,
                         },
                         _ => {
                             let rows = vec![(path.clone(), capture_change())];
@@ -12211,6 +13059,7 @@ pub(crate) mod tests {
                                 change: capture_change(),
                                 result: result.map(|()| CaptureTimeReport::Unchanged),
                                 met_other,
+                                note: None,
                             }
                         }
                     };
@@ -12292,6 +13141,7 @@ pub(crate) mod tests {
                     result: Err(WriteError::ChangedMeanwhile),
                     kept: None,
                     met_other,
+                    note: None,
                 };
                 let sent_in_time = moment != "not sent";
                 if moment == "before the answer" {

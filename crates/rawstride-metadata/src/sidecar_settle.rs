@@ -85,6 +85,8 @@ pub struct EntryDetails {
     /// The entry's texts after the write, in the property table's order. For an entry of a list
     /// inside another entry, that one's texts come first. None when it shows no text.
     pub texts: Vec<String>,
+    /// How many of `texts` are those of the entry that the list `field` is in.
+    pub outer_texts: usize,
     /// For an entry of a list inside another entry: the list.
     pub field: Option<&'static str>,
     pub details: Vec<Detail>,
@@ -98,6 +100,11 @@ pub struct Detail {
     /// Its text. A list has commas between its items, a language is before its text, and a
     /// structure has its fields' names before theirs. Empty for a field that is empty.
     pub text: String,
+    /// The XMP id, when RawStride knows the field. One that was kept could not be read, or was only
+    /// empty.
+    pub known: Option<&'static str>,
+    /// Nothing is in it.
+    pub is_empty: bool,
 }
 
 /// A list, or a single structure, that was left as it is though the write was to change it.
@@ -108,6 +115,14 @@ pub struct LeftList {
     pub texts: Vec<String>,
     pub field: Option<&'static str>,
     pub reason: LeftReason,
+    /// What would have been lost ([`LeftReason::WouldBeLost`]) of what RawStride does not know, by
+    /// ExifTool's names, each once.
+    pub details: Vec<Detail>,
+    /// Not something that RawStride does not know is in the way, but something that it cannot read:
+    /// the whole value, so that its entries are not shown, or a known field.
+    pub is_unreadable: bool,
+    /// The places' own texts were not to be changed, only the image's position in the first one.
+    pub is_only_position: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +253,23 @@ pub(crate) fn lost_positions(changes: &SidecarChanges, metadata: &Metadata) -> V
     settling.report.lost_positions
 }
 
+/// Whether the places of `metadata` say the same as those that the write read, but for the position.
+/// The image's position alone was then to be changed, though it is in the first place too.
+pub(crate) fn changes_only_position(metadata: &Metadata) -> bool {
+    let Some(definition) = properties::struct_def("Location") else {
+        return false;
+    };
+    let value = metadata.get(LOCATION_CREATED).map(|stored| &stored.value);
+    let read = metadata.entries_read(LOCATION_CREATED);
+    let olds = read.map_or(&[][..], |read| read.numbered());
+    let shows_text = |entry: &&StructValue| has_texts(entry, true);
+    let new: Vec<_> = entries_in(value).iter().filter(shows_text).collect();
+    let old = olds.iter().map(|old| &old.value).filter(shows_text);
+    let old: Vec<_> = old.collect();
+    let mut both = new.iter().zip(&old);
+    new.len() == old.len() && both.all(|(new, old)| is_same_entry(definition, new, old, true))
+}
+
 /// The property, when it is a structure or a list of them, and the structure's name.
 fn structure_of(property: &str) -> Option<(&'static PropertyDef, &'static str)> {
     let def = properties::property(property)?;
@@ -291,6 +323,7 @@ impl<'a> Settling<'a> {
             let is_other = in_file
                 .as_deref()
                 .is_some_and(|entries| !self.file.fits(definition, in_read, entries));
+            let mut is_unreadable = false;
             let reason = if is_other {
                 Some(LeftReason::OtherFields)
             } else if !is_single
@@ -306,12 +339,13 @@ impl<'a> Settling<'a> {
                 read.is_refused && self.file.has_unreadable(def, definition, read, &in_file)
             }) {
                 // Nothing of a refused list was shown, so nobody can have removed its entries.
+                is_unreadable = true;
                 Some(LeftReason::NoPair)
             } else {
                 None
             };
             if let Some(reason) = reason {
-                self.leave(id, reason);
+                self.leave(id, reason, is_unreadable);
                 return;
             }
         }
@@ -343,7 +377,8 @@ impl<'a> Settling<'a> {
                 })
         };
         let Some(numbers) = numbers else {
-            self.leave(id, LeftReason::NoPair);
+            let is_unreadable = self.file.holds_only_unreadable(definition, olds, &in_file);
+            self.leave(id, LeftReason::NoPair, is_unreadable);
             return;
         };
         list.numbers = numbers;
@@ -380,13 +415,16 @@ impl<'a> Settling<'a> {
         });
     }
 
-    fn leave(&mut self, property: &'static str, reason: LeftReason) {
+    fn leave(&mut self, property: &'static str, reason: LeftReason, is_unreadable: bool) {
         self.left.push(property);
         self.report.left.push(LeftList {
             property,
             texts: Vec::new(),
             field: None,
             reason,
+            details: Vec::new(),
+            is_unreadable,
+            is_only_position: property == LOCATION_CREATED && changes_only_position(self.metadata),
         });
     }
 
@@ -443,6 +481,11 @@ impl<'a> Settling<'a> {
                             texts: texts_of(definition, value),
                             field: Some(id),
                             reason: LeftReason::NoPair,
+                            details: Vec::new(),
+                            is_unreadable: self
+                                .file
+                                .holds_only_unreadable(inner, inner_olds, &in_file),
+                            is_only_position: false,
                         });
                         FieldOrigin::AsRead
                     }
@@ -507,12 +550,15 @@ impl<'a> Settling<'a> {
                 .map(|(id, value)| Detail {
                     name: local_name(id).to_owned(),
                     text: text_of(value).unwrap_or_default().to_owned(),
+                    known: LOCATION_POSITION.iter().copied().find(|known| known == id),
+                    is_empty: !has_content(value),
                 })
                 .collect();
             if !details.is_empty() {
                 self.report.lost_positions.push(EntryDetails {
                     property: LOCATION_CREATED,
                     texts: texts_of(definition, &old.value),
+                    outer_texts: 0,
                     field: None,
                     details,
                 });
@@ -992,7 +1038,45 @@ impl<'a> File<'a> {
         old: &EntryRead,
         structure: Option<&Structure>,
     ) -> bool {
-        old.has_more()
+        self.holds(definition, old, structure, EntryRead::has_more)
+    }
+
+    /// Whether the entries have nothing that RawStride does not know, but something that it cannot
+    /// read, at any depth.
+    fn holds_only_unreadable(
+        self,
+        definition: &StructDef,
+        olds: &[EntryRead],
+        in_file: &[Option<&Structure>],
+    ) -> bool {
+        let is_unreadable = |old: &EntryRead| old.empty.iter().any(|(_, json)| !is_blank(json));
+        fn any_unreadable(olds: &[EntryRead], is_in: &dyn Fn(&EntryRead) -> bool) -> bool {
+            olds.iter().any(|old| {
+                is_in(old)
+                    || old
+                        .lists
+                        .iter()
+                        .any(|(_, inner)| any_unreadable(inner, is_in))
+            })
+        }
+        let mut olds_in_file = olds.iter().enumerate();
+        let has_unknown = olds_in_file.any(|(number, old)| {
+            let structure = in_file.get(number).copied().flatten();
+            self.holds(definition, old, structure, |old| !old.unknown.is_empty())
+        });
+        !has_unknown && any_unreadable(olds, &is_unreadable)
+    }
+
+    /// Whether the file has a field that RawStride does not know in the entry, or `is_in` says that
+    /// ExifTool gave something, at any depth.
+    fn holds(
+        self,
+        definition: &StructDef,
+        old: &EntryRead,
+        structure: Option<&Structure>,
+        is_in: fn(&EntryRead) -> bool,
+    ) -> bool {
+        is_in(old)
             || structure.is_some_and(|structure| {
                 let mut fields = structure.fields.iter();
                 fields.any(|field| self.known(definition, field).is_none())
@@ -1008,7 +1092,8 @@ impl<'a> File<'a> {
                 let mut olds = old.list(id).iter().enumerate();
                 properties::struct_def(name).is_some_and(|inner| {
                     olds.any(|(number, old)| {
-                        self.has_more(inner, old, entries.get(number).copied().flatten())
+                        let entry = entries.get(number).copied().flatten();
+                        self.holds(inner, old, entry, is_in)
                     })
                 })
             })
@@ -1127,19 +1212,26 @@ impl<'a> File<'a> {
                         && old.is_some_and(|old| old.is_empty_field(id))
                 })
             };
-            let details: Vec<_> = structure
-                .fields
-                .iter()
-                .filter(|field| is_kept(field))
-                .map(|field| Detail {
+            let detail = |field: &crate::sidecar_build::Field| {
+                let text = self.readable(&field.value);
+                let known = self.known(definition, field).map(|known| known.xmp_id);
+                Detail {
                     name: self.name(field).to_owned(),
-                    text: self.readable(&field.value),
-                })
-                .collect();
+                    is_empty: match (known, old) {
+                        (Some(id), Some(old)) => is_only_empty(old, id),
+                        _ => text.trim().is_empty(),
+                    },
+                    text,
+                    known,
+                }
+            };
+            let fields = structure.fields.iter();
+            let details: Vec<_> = fields.filter(|field| is_kept(field)).map(detail).collect();
             if !details.is_empty() {
                 kept.push(EntryDetails {
                     property: outer.property,
                     texts: texts.clone(),
+                    outer_texts: outer.texts.len(),
                     field: outer.field,
                     details,
                 });
@@ -1234,6 +1326,22 @@ fn is_position(id: &str) -> bool {
 pub(crate) fn has_position(old: &EntryRead) -> bool {
     let mut ids = LOCATION_POSITION.iter();
     ids.any(|id| old.field(id).is_some() || old.is_empty_field(id))
+}
+
+/// Whether nothing is in what ExifTool gave of a field. It was then only empty, not unreadable.
+pub(crate) fn is_blank(json: &Json) -> bool {
+    match json {
+        Json::Null => true,
+        Json::String(text) => crate::iim::is_blank(text),
+        Json::Array(items) => items.iter().all(is_blank),
+        Json::Object(_) | Json::Bool(_) | Json::Number(_) => false,
+    }
+}
+
+/// Whether the field, one of [`EntryRead::empty`], was only empty.
+fn is_only_empty(old: &EntryRead, id: &str) -> bool {
+    let mut given = old.empty.iter().filter(|(field, _)| field == id);
+    given.all(|(_, json)| is_blank(json))
 }
 
 /// The name that ExifTool gives a detail: it begins with a capital letter.

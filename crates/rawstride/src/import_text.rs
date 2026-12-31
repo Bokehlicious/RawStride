@@ -443,6 +443,17 @@ pub fn done_lines(done: &ImportDone) -> Vec<DoneLine> {
         });
     }
 
+    // What was not saved stands before what was kept.
+    let line = |error: bool| move |text: String| DoneLine { text, error };
+    let some_of = |all: &[String]| {
+        let more = all.len().saturating_sub(MAX_NOTICE_LINES);
+        let more = (more > 0).then(|| format!("… and {more} more"));
+        let some = all.iter().take(MAX_NOTICE_LINES).cloned();
+        some.chain(more).collect::<Vec<_>>()
+    };
+    lines.extend(some_of(&done.note.unsaved).into_iter().map(line(true)));
+    lines.extend(done.left_count.iter().cloned().map(line(true)));
+
     // Every one: each names a file that holds another program's metadata.
     for kept in &done.kept_versions {
         lines.push(DoneLine {
@@ -450,6 +461,8 @@ pub fn done_lines(done: &ImportDone) -> Vec<DoneLine> {
             error: false,
         });
     }
+
+    lines.extend(some_of(&done.note.other).into_iter().map(line(false)));
 
     for notice in done.template_notices.iter().take(MAX_NOTICE_LINES) {
         lines.push(DoneLine {
@@ -526,6 +539,50 @@ mod tests {
         assert_eq!(lines[1], "IPTC: a.ARW: error");
         assert_eq!(lines[2..27], kept);
         assert_eq!(lines[27], "b.ARW: notice");
+    }
+
+    /// What was not saved is an error and comes first, with its number; each list is short, and a
+    /// line says how many more there are (T730).
+    #[test]
+    fn the_finished_import_has_the_lines_of_the_notes() {
+        let line = |text: &str, count: usize| -> Vec<String> {
+            (0..count).map(|n| format!("{n}.ARW: {text}")).collect()
+        };
+        let lines_of = |unsaved: usize, other: usize, left_count: Option<&str>| {
+            let done = ImportDone {
+                note: Box::new(crate::NoteLines {
+                    unsaved: line("left", unsaved),
+                    other: line("a detail", other),
+                }),
+                left_count: left_count.map(str::to_owned),
+                kept_versions: vec!["a version".into()],
+                template_notices: vec!["a notice".into()],
+                ..ImportDone::default()
+            };
+            let lines = done_lines(&done).into_iter().skip(1);
+            lines
+                .map(|line| (line.text, line.error))
+                .collect::<Vec<_>>()
+        };
+        let own = |text: &str, error| (text.to_owned(), error);
+        assert_eq!(
+            lines_of(2, 1, Some("the number")),
+            [
+                own("0.ARW: left", true),
+                own("1.ARW: left", true),
+                own("the number", true),
+                own("a version", false),
+                own("0.ARW: a detail", false),
+                own("a notice", false),
+            ]
+        );
+        let long = lines_of(11, 12, Some("the number"));
+        assert_eq!(long.len(), 11 + 2 + 11 + 1);
+        assert_eq!(long[9], own("9.ARW: left", true));
+        assert!(long[10].0.contains(" 1 ") && long[10].1, "{:?}", long[10]);
+        assert_eq!(long[11], own("the number", true));
+        assert!(long[23].0.contains(" 2 ") && !long[23].1, "{:?}", long[23]);
+        assert_eq!(lines_of(10, 0, None).len(), 12);
     }
 
     fn empty_preview() -> Preview {

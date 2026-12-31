@@ -1271,6 +1271,12 @@ enum EditorStatus {
     Idle,
     /// "Sparat." and the notice texts of the write.
     Saved(Vec<String>),
+    /// The same for a write whose note says something (T730). `is_saved` is whether anything was
+    /// written: "Saved." stands above the lines only then.
+    SavedWithNote {
+        is_saved: bool,
+        lines: Vec<StatusLine>,
+    },
     /// The summary of "Apply to All Marked" (U12c-Q6, T126), each line as
     /// `BatchSummary::status_lines` gives it, and a failed read after the batch; the lines marked
     /// as errors are drawn in the error colour (T290).
@@ -1280,6 +1286,16 @@ enum EditorStatus {
     /// Load Template… or Save as Template… (ADR 0017 U13-Q22, T301): the lines of the load's or
     /// the save's answer, or of a refused save, each in the error colour when it is an error.
     Template(Vec<StatusLine>),
+}
+
+fn draw_status_lines(ui: &mut egui::Ui, lines: &[StatusLine], error_color: egui::Color32) {
+    for line in lines {
+        if line.error {
+            ui.label(egui::RichText::new(&line.text).color(error_color));
+        } else {
+            ui.label(&line.text);
+        }
+    }
 }
 
 /// The status when OK, Save and Next, Save or "Apply to {n} Marked" wrote nothing because of
@@ -1625,15 +1641,21 @@ impl MetadataWindow {
                 path,
                 notices,
                 kept,
+                note,
+                is_nothing_saved,
             } if path == self.path => {
-                // The values written become recent values (U12a-Q2, T141), notices or not.
-                self.recorded.append(&mut self.written);
+                if is_nothing_saved {
+                    self.written.clear();
+                } else {
+                    // The values written become recent values (U12a-Q2, T141), notices or not.
+                    self.recorded.append(&mut self.written);
+                }
                 let kept = kept.map(|kept| {
                     editor_text(&EditorText::VersionKept {
                         kept: file_name_text(&kept),
                     })
                 });
-                let outcome = if notices.is_empty() && kept.is_none() {
+                let outcome = if notices.is_empty() && kept.is_none() && note.is_empty() {
                     WriteOutcome::Success
                 } else {
                     WriteOutcome::Notices
@@ -1646,8 +1668,18 @@ impl MetadataWindow {
                     | LeaveDecision::StayShowingNotices => {}
                 }
                 // The asked-for move is not done; the next press of a move moves on (U12-Q5).
-                let notices = notices.iter().map(notice_text);
-                self.status = EditorStatus::Saved(kept.into_iter().chain(notices).collect());
+                let notices = kept.into_iter().chain(notices.iter().map(notice_text));
+                self.status = if note.is_empty() {
+                    EditorStatus::Saved(notices.collect())
+                } else {
+                    let line = |error| move |text| StatusLine { text, error };
+                    let unsaved = note.unsaved.into_iter().map(line(true));
+                    let others = notices.chain(note.other).map(line(false));
+                    EditorStatus::SavedWithNote {
+                        is_saved: !is_nothing_saved,
+                        lines: unsaved.chain(others).collect(),
+                    }
+                };
                 self.expect_reload = true;
             }
             EditorEvent::Failed { path, message } if path == self.path => {
@@ -1660,9 +1692,10 @@ impl MetadataWindow {
                 self.expect_reload = false;
                 match result {
                     Ok(read) => self.fill(read),
-                    // After a batch the summary stays, with the read's error under it.
+                    // After a batch the summary stays, with the read's error under it, and so do
+                    // the lines of a note.
                     Err(error) => match &mut self.status {
-                        EditorStatus::Batch(lines) => {
+                        EditorStatus::Batch(lines) | EditorStatus::SavedWithNote { lines, .. } => {
                             lines.push(StatusLine {
                                 text: panel_text(&PanelText::ReadError(error)),
                                 error: true,
@@ -2040,25 +2073,32 @@ enum TemplateBatchReport {
 /// The report of the template batch that wrote the template `name` (T303): with nothing failed and
 /// no notice, `Template {name} applied to {n} images.`; otherwise the summary's `status_lines`
 /// (the written count, the failed files, the notices), at most `TEMPLATE_REPORT_LINES` and then
-/// "… and {more} more", with the written-count line for the status line.
+/// "… and {more} more", with the written-count line for the status line. The number of images that
+/// were not saved completely is never cut away.
 fn template_batch_report(name: &str, summary: &BatchSummary) -> TemplateBatchReport {
-    if summary.failed.is_empty() && summary.kept.is_empty() && summary.notices.is_empty() {
+    if summary.failed.is_empty()
+        && summary.kept.is_empty()
+        && summary.notices.is_empty()
+        && summary.note.is_empty()
+    {
         return TemplateBatchReport::Applied(template_text(&TemplateText::Applied {
             name: name.to_string(),
             images: summary.written,
         }));
     }
-    let all: Vec<String> = summary
+    let mut all: Vec<String> = summary
         .status_lines()
         .into_iter()
         .map(|line| line.text)
         .collect();
+    let left_count = summary.left_count.as_ref().and_then(|_| all.pop());
     let message = all.first().cloned().unwrap_or_default();
     let more = all.len().saturating_sub(TEMPLATE_REPORT_LINES);
     let mut lines: Vec<String> = all.into_iter().take(TEMPLATE_REPORT_LINES).collect();
     if more > 0 {
         lines.push(editor_text(&EditorText::MoreUnsaved { more }));
     }
+    lines.extend(left_count);
     TemplateBatchReport::Listed { lines, message }
 }
 
@@ -11587,8 +11627,10 @@ impl Loupe {
                     match event {
                         ImportEvent::Planned { images, .. } => self.import_planned(images),
                         ImportEvent::Placed { images, .. } => self.import_shot_placed(ctx, &images),
-                        ImportEvent::VersionKept { text } => self.tell_kept_version(text),
                         ImportEvent::Done { .. } => self.import_ended(),
+                        event @ (ImportEvent::VersionKept { .. }
+                        | ImportEvent::SaveNote { .. }
+                        | ImportEvent::LeftCount { .. }) => self.tell_of_import_write(event),
                         _ => {}
                     }
                     if refresh_cards {
@@ -15196,15 +15238,13 @@ impl Loupe {
                                 }
                             }
                             EditorStatus::Batch(lines) | EditorStatus::Template(lines) => {
-                                for line in lines {
-                                    if line.error {
-                                        ui.label(
-                                            egui::RichText::new(&line.text).color(error_color),
-                                        );
-                                    } else {
-                                        ui.label(&line.text);
-                                    }
+                                draw_status_lines(ui, lines, error_color);
+                            }
+                            EditorStatus::SavedWithNote { is_saved, lines } => {
+                                if *is_saved {
+                                    ui.label(editor_text(&EditorText::Saved));
                                 }
+                                draw_status_lines(ui, lines, error_color);
                             }
                             EditorStatus::Failed(message) => {
                                 ui.label(egui::RichText::new(message).color(error_color));
@@ -21903,9 +21943,24 @@ impl Loupe {
         self.tabs.set_written_position(cwd, &written.path, position);
     }
 
-    /// A write kept another program's version of a sidecar: `line` goes where failures go, Tasks'
-    /// error list and the message line.
-    fn tell_kept_version(&mut self, line: String) {
+    /// What an import's event says of a template write that has answered.
+    fn tell_of_import_write(&mut self, event: ImportEvent) {
+        match event {
+            ImportEvent::VersionKept { text } | ImportEvent::LeftCount { text } => {
+                self.tell_of_save(text);
+            }
+            ImportEvent::SaveNote { lines } => {
+                for line in lines.into_unsaved_last() {
+                    self.tell_of_save(line);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What a save kept or left, or another program's version of a sidecar that it kept: `line` goes
+    /// where failures go, Tasks' error list and the message line.
+    fn tell_of_save(&mut self, line: String) {
         self.tasks.add_error(&line, ClockTime::now());
         self.message = Some(line);
     }
@@ -24878,7 +24933,10 @@ impl Loupe {
         // After the failures, so that it is the one the message line shows: a file nobody else
         // tells of (ADR 0032 Q-E32).
         for line in self.metadata.take_kept_versions() {
-            self.tell_kept_version(line);
+            self.tell_of_save(line);
+        }
+        for line in self.metadata.take_note_lines() {
+            self.tell_of_save(line);
         }
         // The moves to subfolders and their undo follow the answers and are sent (T174).
         self.follow_moves(ctx);
@@ -31210,11 +31268,10 @@ impl eframe::App for Loupe {
             Instant::now,
             std::thread::sleep,
         );
-        // What a running import has kept since the last frame; the import itself is not waited for.
+        // What a running import has kept or left since the last frame; the import itself is not
+        // waited for.
         while let Ok(event) = self.import_worker.try_recv() {
-            if let ImportEvent::VersionKept { text } = event {
-                unsaved.kept.push(text);
-            }
+            unsaved.add_import(event);
         }
         if !unsaved.is_empty() {
             let _ = rfd::MessageDialog::new()
@@ -34551,6 +34608,8 @@ mod tests {
                 path: path.to_path_buf(),
                 notices: Vec::new(),
                 kept: kept.then(|| path.with_file_name("IMG_1.pwbak-1.xmp")),
+                is_nothing_saved: false,
+                note: Default::default(),
             }
         }
 
@@ -34562,6 +34621,73 @@ mod tests {
             assert_eq!(window.apply(saved(&path, false)), Some(WindowLeave::Close));
             assert_eq!(window.apply(saved(&path, true)), None);
             assert_eq!(window.status, EditorStatus::Saved(vec![KEPT.to_owned()]));
+        }
+
+        /// The note's lines stand with the version and the notices, what was not saved first and
+        /// as an error. The window that would close or move stays (T730).
+        #[test]
+        fn the_metadata_window_stays_with_the_lines_of_the_note() {
+            use super::super::metadata::StatusLine;
+            use rawstride::{NoteLines, PanelText, panel_text};
+            let path = PathBuf::from("IMG_1.ARW");
+            let line = |text: &str, error| StatusLine {
+                text: text.to_owned(),
+                error,
+            };
+            let note = |unsaved: &[&str], other: &[&str]| NoteLines {
+                unsaved: unsaved.iter().map(|text| (*text).to_owned()).collect(),
+                other: other.iter().map(|text| (*text).to_owned()).collect(),
+            };
+            let cases = [
+                (note(&["left"], &["a detail"]), false),
+                (note(&[], &["a detail"]), false),
+                (note(&["left"], &[]), true),
+            ];
+            for (note, is_nothing_saved) in cases {
+                let mut window = MetadataWindow::new(path.clone(), Vec::new());
+                window.written = vec![(rawstride::EditorField::City, vec!["Umeå".to_owned()])];
+                let mut lines: Vec<_> = note.unsaved.iter().map(|text| line(text, true)).collect();
+                lines.push(line(KEPT, false));
+                lines.push(line(
+                    "No new IIM checksum was written, because IIM and XMP still differ",
+                    false,
+                ));
+                lines.extend(note.other.iter().map(|text| line(text, false)));
+                let event = EditorEvent::Saved {
+                    path: path.clone(),
+                    notices: vec![rawstride_metadata::write_plan::WriteNotice::DigestNotWritten],
+                    kept: Some(path.with_file_name("IMG_1.pwbak-1.xmp")),
+                    is_nothing_saved,
+                    note,
+                };
+                assert_eq!(window.apply(event), None);
+                let is_saved = !is_nothing_saved;
+                // Only values that were written become recent ones.
+                assert_eq!(window.recorded.len(), usize::from(is_saved));
+                assert!(window.written.is_empty());
+                let status = |lines| EditorStatus::SavedWithNote { is_saved, lines };
+                assert_eq!(window.status, status(lines.clone()));
+
+                // A read afterwards that fails adds its line and takes none away.
+                let event = EditorEvent::Reloaded {
+                    path: path.clone(),
+                    result: Err("no".to_owned()),
+                };
+                assert_eq!(window.apply(event), None);
+                lines.push(line(&panel_text(&PanelText::ReadError("no".into())), true));
+                assert_eq!(window.status, status(lines));
+            }
+            // An event of the image the window has left is not shown in it.
+            let mut window = MetadataWindow::new(PathBuf::from("IMG_2.ARW"), Vec::new());
+            let event = EditorEvent::Saved {
+                path,
+                notices: Vec::new(),
+                kept: None,
+                is_nothing_saved: false,
+                note: note(&["left"], &[]),
+            };
+            assert_eq!(window.apply(event), None);
+            assert_eq!(window.status, EditorStatus::Idle);
         }
     }
 
@@ -34587,6 +34713,8 @@ mod tests {
                 failed: vec![failure.clone()],
                 kept: Vec::new(),
                 notices: Vec::new(),
+                left_count: None,
+                note: Default::default(),
             };
             assert_eq!(window.apply(EditorEvent::BatchDone(summary)), None);
             let mut expected = vec![
@@ -34821,6 +34949,8 @@ mod tests {
                     .map(|n| format!("Unresolved conflict kept: Keywords ({n}.jpg)"))
                     .collect(),
                 notices: Vec::new(),
+                left_count: None,
+                note: Default::default(),
             }
         }
 
@@ -34855,6 +34985,41 @@ mod tests {
             );
             let notice_only = template_batch_report("News", &summary(3, 3, 0, 1));
             assert!(matches!(notice_only, TemplateBatchReport::Listed { .. }));
+        }
+
+        /// What was not saved comes before what was kept, and the number of images stands last,
+        /// also when the list is cut (T730).
+        #[test]
+        fn the_message_box_has_the_notes_and_never_cuts_the_number() {
+            let mut one = summary(1, 1, 0, 0);
+            one.note.other = vec!["1.jpg: a detail".into()];
+            let report = template_batch_report("News", &one);
+            let expected = TemplateBatchReport::Listed {
+                lines: vec!["Written to 1 of 1 image.".into(), "1.jpg: a detail".into()],
+                message: "Written to 1 of 1 image.".into(),
+            };
+            assert_eq!(report, expected);
+
+            for count in [2, 25] {
+                let mut left = summary(count, count, 0, 0);
+                left.note.unsaved = (1..=count).map(|n| format!("{n}.jpg: left")).collect();
+                left.note.other = vec!["1.jpg: a detail".into()];
+                left.left_count = Some("the number".into());
+                let TemplateBatchReport::Listed { lines, message } =
+                    template_batch_report("News", &left)
+                else {
+                    panic!("something was left");
+                };
+                assert_eq!(message, format!("Written to {count} of {count} images."));
+                assert_eq!(lines[1], "1.jpg: left");
+                assert_eq!(lines.last().unwrap(), "the number");
+                if count == 2 {
+                    assert_eq!(lines[3..], ["1.jpg: a detail", "the number"]);
+                } else {
+                    assert_eq!(lines.len(), 22);
+                    assert_eq!(lines[19..21], ["19.jpg: left", "… and 7 more"]);
+                }
+            }
         }
 
         /// At most 20 lines, then "… and {more} more"; exactly 20 lines get no "more" line.
@@ -38298,6 +38463,7 @@ mod tests {
                         })
                     },
                     met_other: true,
+                    note: None,
                 };
                 let read = WorkerEvent::RatingsRead {
                     id: 101,
@@ -38389,6 +38555,7 @@ mod tests {
                             result: Ok(()),
                             kept: None,
                             met_other: false,
+                            note: None,
                         });
                     }
                     loupe.metadata.poll(&mut worker);
@@ -45116,6 +45283,7 @@ mod tests {
                     path: path.to_path_buf(),
                     result,
                     met_other: false,
+                    note: None,
                 };
                 let unchanged = || rawstride_metadata::edit::EditReport {
                     report: rawstride_metadata::safe_write::WriteReport::Unchanged,
@@ -45184,6 +45352,171 @@ mod tests {
                     errors.iter().any(|error| error.contains("frame-1.jpg")),
                     "{errors:?}"
                 );
+            }
+
+            /// The error list, the newest first.
+            fn listed(window: &MapWindow) -> Vec<String> {
+                let errors = window.loupe.tasks.errors();
+                errors.map(|error| error.text.clone()).collect()
+            }
+
+            fn edits_answer(id: u64, path: &Path) -> rawstride_metadata::WorkerEvent {
+                rawstride_metadata::WorkerEvent::EditsWritten {
+                    id,
+                    path: path.to_path_buf(),
+                    result: Ok(rawstride_metadata::edit::EditReport {
+                        report: rawstride_metadata::safe_write::WriteReport::Unchanged,
+                        notices: Vec::new(),
+                    }),
+                    met_other: false,
+                    note: None,
+                }
+            }
+
+            /// The pin stays, and Tasks and the message line say so, each line once (T730).
+            #[test]
+            fn a_position_that_was_left_moves_no_pin_and_is_told_once() {
+                use crate::metadata::tests::{FakeSubmit, notes};
+                let mut window = MapWindow::new("set-position-left");
+                let files = window.photos(3);
+                window.fill_positions(&[
+                    Some((20.0, 40.0)),
+                    Some((20.0, 50.0)),
+                    Some((20.0, 60.0)),
+                ]);
+                let targets: Vec<_> = files
+                    .iter()
+                    .map(|path| crate::PositionTarget {
+                        path: path.clone(),
+                        has_other: true,
+                    })
+                    .collect();
+                let mut fake = FakeSubmit::new([]);
+                let own = [
+                    notes::position_left(false),
+                    notes::position_written(),
+                    notes::position_left(true),
+                ];
+                fake.notes = files.iter().cloned().zip(own).collect();
+                let loupe = &mut window.loupe;
+                assert!(crate::start_position_batch_on(
+                    &mut loupe.metadata,
+                    &mut loupe.pins_after_write,
+                    &mut fake,
+                    &targets,
+                    (-20.0, 50.0),
+                    false,
+                ));
+                for (id, file) in (900..).zip(&files) {
+                    fake.events.push_back(edits_answer(id, file));
+                }
+                window.loupe.metadata.poll(&mut fake);
+                window.frame(vec![]);
+                let place = |latitude, longitude| ImagePosition::At {
+                    latitude,
+                    longitude,
+                };
+                let values = &window.tab().filter_values;
+                assert_eq!(values.position(&files[0]), place(20.0, 40.0));
+                assert_eq!(values.position(&files[1]), place(-20.0, 50.0));
+                assert_eq!(values.position(&files[2]), place(20.0, 60.0));
+                let count = "2 of 3 images did not get their position.";
+                for _ in 0..2 {
+                    assert_eq!(
+                        listed(&window),
+                        [
+                            count.to_owned(),
+                            notes::of("frame-2.jpg", notes::POSITION_LEFT),
+                            notes::of("frame-0.jpg", notes::POSITION_LEFT),
+                        ]
+                    );
+                    assert_eq!(window.loupe.message.as_deref(), Some(count));
+                    window.frame(vec![]);
+                }
+            }
+
+            /// What a save in the metadata window draws, and what Tasks and the message line get:
+            /// the same lines with the image's name (T730).
+            #[test]
+            fn the_metadata_window_draws_what_its_save_kept_and_left() {
+                use crate::metadata::tests::{FakeSubmit, notes};
+                use notes::{BY_EXIFTOOL, KEPT, LEFT, NOTHING_SAVED, POSITION_LEFT};
+                let cases: [(_, bool, &[&str]); 5] = [
+                    (notes::everything(), true, &[LEFT, KEPT, BY_EXIFTOOL]),
+                    (notes::detail_kept(), true, &[KEPT]),
+                    (notes::nothing_saved(), false, &[NOTHING_SAVED]),
+                    (notes::position_left(true), true, &[POSITION_LEFT]),
+                    (notes::position_left(false), false, &[POSITION_LEFT]),
+                ];
+                for (index, (note, is_saved, lines)) in cases.into_iter().enumerate() {
+                    let mut window = MapWindow::new(&format!("save-note-window-{index}"));
+                    let file = window.photos(1).remove(0);
+                    let mut fake = FakeSubmit::new([]);
+                    fake.notes.insert(file.clone(), note);
+                    let loupe = &mut window.loupe;
+                    let shown = crate::MetadataWindow::new(file.clone(), Vec::new());
+                    loupe.metadata_window = Some(shown);
+                    assert_eq!(
+                        loupe.metadata.save_edits(&file, Vec::new(), &mut fake),
+                        Ok(())
+                    );
+                    fake.events.push_back(edits_answer(900, &file));
+                    loupe.metadata.poll(&mut fake);
+                    let shapes = frames_until(&mut window, "the note's lines", |_, shapes| {
+                        lines.iter().all(|line| shows_text(shapes, line))
+                    });
+                    assert_eq!(shows_text(&shapes, "Saved."), is_saved, "{index}");
+                    for line in lines {
+                        let texts = texts_of(&shapes);
+                        let count = texts.iter().filter(|text| text == line).count();
+                        assert_eq!(count, 1, "{line}");
+                    }
+                    assert!(window.loupe.metadata_window.is_some(), "it stays open");
+                    let mut told: Vec<_> = listed(&window);
+                    assert_eq!(window.loupe.message, told.first().cloned());
+                    told.sort();
+                    let mut expected: Vec<_> = lines
+                        .iter()
+                        .map(|line| notes::of("frame-0.jpg", line))
+                        .collect();
+                    // The newest is what was not saved, if anything was not.
+                    assert_eq!(
+                        window.loupe.message.as_ref() == Some(&expected[0]),
+                        lines[0] != KEPT || lines.len() == 1
+                    );
+                    expected.sort();
+                    assert_eq!(told, expected);
+                }
+            }
+
+            fn texts_of(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+                let texts = shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                });
+                texts.collect()
+            }
+
+            fn shows_text(shapes: &[egui::epaint::ClippedShape], text: &str) -> bool {
+                texts_of(shapes).iter().any(|shown| shown == text)
+            }
+
+            /// While the import runs; what was not saved is the last, which the message line
+            /// shows (T730).
+            #[test]
+            fn an_imports_note_goes_to_tasks_and_the_message_line() {
+                let mut window = MapWindow::new("save-note-import");
+                let lines = rawstride::NoteLines {
+                    unsaved: vec!["left".into()],
+                    other: vec!["a detail".into()],
+                };
+                let loupe = &mut window.loupe;
+                loupe.tell_of_import_write(crate::ImportEvent::SaveNote { lines });
+                assert_eq!(loupe.message.as_deref(), Some("left"));
+                let text = "the number".to_owned();
+                loupe.tell_of_import_write(crate::ImportEvent::LeftCount { text });
+                assert_eq!(loupe.message.as_deref(), Some("the number"));
+                assert_eq!(listed(&window), ["the number", "left", "a detail"]);
             }
 
             #[test]
@@ -53379,6 +53712,7 @@ mod tests {
                         path,
                         result,
                         met_other: false,
+                        note: None,
                     };
                     worker.events.push_back(event);
                     assert!(window.loupe.metadata.poll(worker).is_empty());
@@ -53956,6 +54290,66 @@ mod tests {
                     // Listed once.
                     window.frame(vec![]);
                     assert_eq!(error_texts(&window).len(), 1);
+                }
+
+                /// Its pin stays, it is listed with the failed ones, and Tasks has each line once
+                /// (T730).
+                #[test]
+                fn a_left_position_moves_no_pin_and_is_listed_with_the_failed() {
+                    use crate::metadata::tests::notes;
+                    let minutes = [0, 1, 2, 3];
+                    let mut worker = FakeSubmit::new([]);
+                    let (mut window, files) =
+                        running_on_the_map("gpx-write-left", &minutes, &mut worker);
+                    let own = [
+                        notes::position_left(false),
+                        notes::detail_kept(),
+                        notes::position_left(true),
+                    ];
+                    worker.notes = files.iter().cloned().zip(own).collect();
+                    let results = [
+                        left_as_it_was(),
+                        position_written(),
+                        position_written(),
+                        Err(WriteError::ReadOnly),
+                    ];
+                    for (index, result) in results.into_iter().enumerate() {
+                        answer_write(&mut window, &mut worker, index, result);
+                    }
+                    window.frame(vec![]);
+                    assert_eq!(
+                        moved(&window, &files, &minutes),
+                        [false, true, false, false]
+                    );
+                    let left = |index: usize| {
+                        notes::of(&format!("frame-{index}.jpg"), notes::POSITION_LEFT)
+                    };
+                    let kept = notes::of("frame-1.jpg", notes::KEPT);
+                    let failure = "Could not save metadata for frame-3.jpg: the file is read-only";
+                    let count = "3 of 4 images did not get their position.";
+                    let mut expected =
+                        [failure, &left(0), &left(2), &kept, count].map(str::to_owned);
+                    expected.sort();
+                    let mut told = error_texts(&window);
+                    assert_eq!(told[0], count);
+                    told.sort();
+                    assert_eq!(told, expected);
+                    assert_eq!(window.loupe.message.as_deref(), Some(count));
+
+                    let shapes = window.frame(vec![]);
+                    for text in [
+                        "1 image got a position.",
+                        "3 images failed:",
+                        &left(0),
+                        &left(2),
+                        failure,
+                        &kept,
+                        count,
+                    ] {
+                        let texts = shapes_text(&shapes);
+                        let shown = texts.iter().filter(|shown| *shown == text).count();
+                        assert_eq!(shown, 1, "{text}: {texts:?}");
+                    }
                 }
 
                 #[test]
@@ -55698,6 +56092,7 @@ mod tests {
                     MatchedOutcome::Written {
                         notices: Vec::new(),
                         kept: None,
+                        note: Default::default(),
                     }
                 }
 
@@ -55814,6 +56209,23 @@ mod tests {
                     assert_eq!(window.loupe.metadata.pending_writes(), 0);
                     assert!(!window.loupe.metadata.batch_running());
                     assert_eq!(bytes(&files), before);
+                }
+
+                /// Its position was not saved (T730).
+                #[test]
+                fn a_left_image_is_not_marked() {
+                    let mut window = MapWindow::new("gpx-mark-left");
+                    let files = window.photos(2);
+                    mark_only(&mut window, &[]);
+                    let left = MatchedOutcome::PositionLeft {
+                        notices: Vec::new(),
+                        kept: None,
+                        note: Default::default(),
+                    };
+                    let images = files.iter().cloned().zip([left, written()]).collect();
+                    summary_here(&mut window, images);
+                    press_mark(&mut window);
+                    assert_eq!(marked(&window), [1]);
                 }
 
                 #[test]
@@ -59598,6 +60010,7 @@ mod tests {
                         id: 900,
                         path: first.clone(),
                         met_other: false,
+                        note: None,
                         result: Err(WriteError::ReadOnly),
                     });
                     w.loupe.metadata.poll(&mut fake);
@@ -60733,6 +61146,7 @@ mod tests {
                             id: 900,
                             path: ON_R.into(),
                             met_other: false,
+                            note: None,
                             result: Err(WriteError::ReadOnly),
                         });
                         cache.poll(&mut worker);
@@ -62058,6 +62472,7 @@ mod tests {
                             path: search.paths[0].clone(),
                             result: Err(rawstride_metadata::WriteError::ChangedMeanwhile),
                             met_other: true,
+                            note: None,
                         };
                         let read = rawstride_metadata::WorkerEvent::RatingsRead {
                             id: 101,
@@ -72319,6 +72734,7 @@ mod tests {
                                 id: 900,
                                 path: first,
                                 met_other: false,
+                                note: None,
                                 result: Err(rawstride_metadata::WriteError::ReadOnly),
                             });
                         metadata.poll(&mut worker);
@@ -72379,6 +72795,7 @@ mod tests {
                             id,
                             path,
                             met_other: false,
+                            note: None,
                             result: if fail {
                                 Err(rawstride_metadata::WriteError::ReadOnly)
                             } else {
@@ -90051,6 +90468,7 @@ mod tests {
                 let done = CaptureBatchDone {
                     total: 1,
                     outcomes: Vec::new(),
+                    notes: Default::default(),
                 };
                 finish_capture_sort(
                     &mut tabs,

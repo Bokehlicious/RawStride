@@ -12,7 +12,8 @@ use rawstride::{
 use rawstride_map::MapView;
 
 use crate::metadata::{
-    FileAfterFailure, MatchedOutcome, StatusLine, matched_failure_text, version_kept_text,
+    FileAfterFailure, MatchedOutcome, StatusLine, matched_failure_text, matched_left_count,
+    version_kept_text,
 };
 use crate::resolve_path;
 
@@ -295,12 +296,22 @@ impl MatchedSummary {
         let (mut failed, mut may_have) = (0_usize, 0);
         let mut named = Vec::new();
         let mut versions = Vec::new();
+        let mut notes = Vec::new();
         for (path, outcome) in &self.outcomes {
             match outcome {
-                MatchedOutcome::Written { kept, .. } => {
+                MatchedOutcome::Written { kept, note, .. } => {
                     got += 1;
+                    notes.extend(note.unsaved.iter().chain(&note.other).cloned());
                     // Each is named: nothing else in the window tells of the file.
                     versions.extend(kept.as_ref().map(|kept| version_kept_text(path, kept)));
+                }
+                MatchedOutcome::PositionLeft { kept, note, .. } => {
+                    failed += 1;
+                    if named.len() < NAMED_FAILURES {
+                        named.extend(note.unsaved.iter().cloned());
+                    }
+                    versions.extend(kept.as_ref().map(|kept| version_kept_text(path, kept)));
+                    notes.extend(note.other.iter().cloned());
                 }
                 MatchedOutcome::LeftAsItWas => kept += 1,
                 MatchedOutcome::ChangedInWindow => changed += 1,
@@ -343,7 +354,13 @@ impl MatchedSummary {
             match_gpx_summary_line(Line::MayHavePosition, may_have)
                 .into_iter()
                 .chain(versions)
+                .chain(notes)
                 .map(line(false)),
+        )
+        .chain(
+            matched_left_count(&self.outcomes)
+                .into_iter()
+                .map(line(true)),
         )
         .collect()
     }
@@ -399,6 +416,7 @@ mod tests {
         MatchedOutcome::Written {
             notices: Vec::new(),
             kept: None,
+            note: Default::default(),
         }
     }
 
@@ -474,6 +492,7 @@ mod tests {
         let with_notice = MatchedOutcome::Written {
             notices: vec![WriteNotice::DigestNotWritten],
             kept: None,
+            note: Default::default(),
         };
         assert_eq!(
             lines(vec![with_notice]),
@@ -486,6 +505,7 @@ mod tests {
         let kept = || MatchedOutcome::Written {
             notices: Vec::new(),
             kept: Some("x.pwbak-1.xmp".into()),
+            note: Default::default(),
         };
         let line = |index: usize| {
             let text = format!(
@@ -505,6 +525,75 @@ mod tests {
             ]
         );
         assert!(summary(vec![kept()]).any_written());
+    }
+
+    fn position_left(index: usize) -> MatchedOutcome {
+        MatchedOutcome::PositionLeft {
+            notices: Vec::new(),
+            kept: None,
+            note: rawstride::NoteLines {
+                unsaved: vec![format!("{index}.jpg: left")],
+                other: vec![format!("{index}.jpg: a detail")],
+            },
+        }
+    }
+
+    /// An image whose position was left has got none: it is counted and named with the failed ones,
+    /// which are read before what was kept (T730).
+    #[test]
+    fn a_left_position_is_with_the_failed_and_is_not_marked() {
+        let own = |text: &str, error| (text.to_owned(), error);
+        assert_eq!(
+            lines(vec![position_left(0)]),
+            [
+                own("1 image failed:", true),
+                own("0.jpg: left", true),
+                own("0.jpg: a detail", false),
+            ]
+        );
+        assert!(!summary(vec![position_left(0)]).any_written());
+        let kept = MatchedOutcome::Written {
+            notices: Vec::new(),
+            kept: None,
+            note: rawstride::NoteLines {
+                unsaved: Vec::new(),
+                other: vec!["3.jpg: a detail".into()],
+            },
+        };
+        let outcomes = vec![
+            position_left(0),
+            failed(FileAfterFailure::Unchanged),
+            position_left(2),
+            kept,
+            MatchedOutcome::NotReached,
+        ];
+        assert_eq!(
+            lines(outcomes),
+            [
+                own("1 image got a position.", false),
+                own("1 image was not reached, and is unchanged.", false),
+                own("3 images failed:", true),
+                own("0.jpg: left", true),
+                (read_only(1), true),
+                own("2.jpg: left", true),
+                own("0.jpg: a detail", false),
+                own("2.jpg: a detail", false),
+                own("3.jpg: a detail", false),
+                own("3 of 4 images did not get their position.", true),
+            ]
+        );
+    }
+
+    /// More than are named, and more than Tasks keeps: the number tells of them all.
+    #[test]
+    fn of_300_left_images_200_are_named_and_all_are_in_the_numbers() {
+        let lines = lines((0..300).map(position_left).collect());
+        assert_eq!(lines[0].0, "300 images failed:");
+        assert_eq!(lines[200].0, "199.jpg: left");
+        assert_eq!(lines[201].0, "and 100 more");
+        let last = "300 of 300 images did not get their position.";
+        assert_eq!(lines.last(), Some(&(last.to_owned(), true)));
+        assert_eq!(lines.len(), 1 + 200 + 1 + 300 + 1);
     }
 
     #[test]
