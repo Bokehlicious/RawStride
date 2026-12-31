@@ -1,5 +1,5 @@
 //! What a write plan changes in a sidecar, in RawStride's own form: each property and its value as
-//! XMP writes it (ADR 0032 §4 H2, Q-E24, Q-E27). Nothing uses it yet.
+//! XMP writes it (ADR 0032 §4 H2, Q-E24, Q-E27). `sidecar_write` writes from it.
 //!
 //! The values are made beside ExifTool's arguments: both come from the same `XmpWrite`, and the
 //! value is taken before anything is escaped for ExifTool. One property that cannot be given stops

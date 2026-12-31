@@ -3322,6 +3322,55 @@ pub(crate) mod tests {
         );
     }
 
+    /// With the app's own options RawStride writes the template in the copied sidecar (T731): what it does
+    /// not change is there byte for byte, which ExifTool's own form of the file would not give.
+    #[cfg(windows)]
+    #[test]
+    fn with_the_apps_options_the_copied_sidecar_keeps_every_other_byte() {
+        let mut exiftool = required_exiftool();
+        let theirs = "<z:Own   z:a = '1' >\n<!-- theirs --></z:Own>";
+        let place = "<Iptc4xmpExt:LocationCreated><rdf:Bag><rdf:li rdf:parseType='Resource'>\
+            <Iptc4xmpExt:City>Lund</Iptc4xmpExt:City><z:Venue>Hall</z:Venue></rdf:li></rdf:Bag>\
+            </Iptc4xmpExt:LocationCreated>";
+        let start = format!(
+            "<x:xmpmeta xmlns:x='adobe:ns:meta/'>\
+             <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\
+             <rdf:Description rdf:about='' \
+             xmlns:Iptc4xmpExt='http://iptc.org/std/Iptc4xmpExt/2008-02-29/' \
+             xmlns:z='http://example.com/z/'>{place}{theirs}\
+             </rdf:Description></rdf:RDF></x:xmpmeta>"
+        );
+        let dirs = TempDirs::new("app-options");
+        dirs.write_image("A001.ARW", b"not really a raw file");
+        dirs.write_image("A001.xmp", start.as_bytes());
+        let mut worker =
+            ImportWorker::start(Some(test_journal(&dirs)), Arc::new(NoImageCheck)).unwrap();
+        let options = crate::Settings::default().edit_options();
+        let id = worker
+            .run(dirs.form(""), options, Some(creator_template()))
+            .unwrap();
+
+        let done = done_event(&worker, id);
+
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        assert!(done.iptc_errors.is_empty(), "{:?}", done.iptc_errors);
+        let sidecar = dirs.dest.join("A001.xmp");
+        let now = fs::read_to_string(&sidecar).unwrap();
+        assert!(now.contains(theirs) && now.contains(place), "{now}");
+        let creator = exiftool
+            .execute(&[
+                "-XMP-dc:Creator".to_string(),
+                "-s3".to_string(),
+                sidecar.to_string_lossy().into_owned(),
+            ])
+            .unwrap();
+        assert_eq!(creator.trim(), "Fotograf");
+        assert_eq!(
+            fs::read(dirs.dest.join("A001.ARW")).unwrap(),
+            b"not really a raw file"
+        );
+    }
+
     // ---------- the template through several write processes (ADR 0007 §9.6 point 2, T268) ----------
 
     /// How long the tests below wait for a condition.

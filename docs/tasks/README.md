@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T731](T731-rawstride-writes-the-sidecars.md) | H2: RawStride writes the sidecars; turned on | Open |
+| [T731](T731-rawstride-writes-the-sidecars.md) | H2: RawStride writes the sidecars; turned on | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

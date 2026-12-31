@@ -9,6 +9,19 @@ Downloads are on the [Releases page](https://github.com/Bokehlicious/RawStride/r
 
 ## [Unreleased]
 
+### Changed
+
+- RawStride writes the XMP sidecars of RAW files itself, and ExifTool checks each one before it is
+  put in place. Everything you did not change then stays exactly as it was in the file. A sidecar
+  that RawStride cannot write is written by ExifTool, as before.
+
+### Fixed
+
+- Details that another program saved in a place, a person or an artwork, and that RawStride does not
+  know, are no longer lost from a RAW file's sidecar when you change that entry or set a position.
+  RawStride says what it kept. If it cannot be sure to keep such a detail, that change is not saved,
+  and RawStride says so and why. In JPEG, TIFF and DNG files such details can still be lost.
+
 ## [0.13.0] - 2026-12-30
 
 ### Added

@@ -3,8 +3,8 @@
 //!
 //! Every write of `edit.rs` and `capture_time.rs` gives its plan to [`ExifTool::write_planned`]. When
 //! [`EditOptions::writer`] is RawStride and the file is a manufacturer RAW, that one tries
-//! [`ExifTool::write_own_from`] first; else ExifTool writes the plan. The app chooses ExifTool until
-//! H2's part 4c.
+//! [`ExifTool::write_own_from`] first; else ExifTool writes the plan. The app chooses RawStride, and
+//! ExifTool when `settings.txt` has the line `sidecar_writer = exiftool` (Q-E26).
 //!
 //! [`ExifTool::write_own_from`] takes a write plan and the metadata that it was made from:
 //!

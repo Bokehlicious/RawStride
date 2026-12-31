@@ -13608,4 +13608,297 @@ pub(crate) mod tests {
             assert!(!cache.capture_rereads_pending());
         }
     }
+
+    /// Every kind of write with the app's own options, through ExifTool and the worker (T731). The safe
+    /// write uses Windows file operations.
+    #[cfg(windows)]
+    pub(crate) mod sidecar_writer {
+        use rawstride::{EditorForm, Settings, load_settings};
+        use rawstride_metadata::edit::PositionEdit;
+        use rawstride_metadata::template_file::TemplateFile;
+        use rawstride_metadata::value::Value;
+        use rawstride_metadata::{MetadataWorker, SidecarWriter, WriteNote};
+
+        use super::*;
+
+        const START: &str = "<x:xmpmeta xmlns:x='adobe:ns:meta/'>\
+            <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\
+            <rdf:Description rdf:about='' \
+            xmlns:Iptc4xmpExt='http://iptc.org/std/Iptc4xmpExt/2008-02-29/' \
+            xmlns:exif='http://ns.adobe.com/exif/1.0/' xmlns:z='http://example.com/z/'>";
+        const END: &str = "</rdf:Description></rdf:RDF></x:xmpmeta>";
+        /// Another program's property, written as ExifTool would not write it.
+        const THEIRS: &str = "<z:Own   z:a = '1' >\n<!-- theirs --></z:Own>";
+        const CREATED: &str = EditorForm::LOCATION_CREATED;
+        const VENUE: &str = "<z:Venue>Hall</z:Venue>";
+        const CITY: &str = "Iptc4xmpExt:City";
+        const HEADLINE: &str = "photoshop:Headline";
+
+        /// A JPEG as short as ExifTool takes.
+        const JPEG: &[u8] = b"\xff\xd8\xff\xfe\x00\x04ab\xff\xda\x00\x02\x00\xff\xd9";
+        const RAW: &[u8] = b"not really a raw file";
+
+        fn sidecar() -> String {
+            format!(
+                "{START}<{CREATED}><rdf:Bag><rdf:li rdf:parseType='Resource'>\
+                 <{CITY}>Lund</{CITY}>{VENUE}</rdf:li></rdf:Bag></{CREATED}>{THEIRS}\
+                 <exif:DateTimeOriginal>2026-05-01T10:00:00</exif:DateTimeOriginal>{END}"
+            )
+        }
+
+        /// A folder with a RAW, its sidecar and a JPEG. Declared before the worker, so that the worker
+        /// is dropped first.
+        struct Files {
+            _folder: JournalFolder,
+            raw: PathBuf,
+            jpeg: PathBuf,
+        }
+
+        impl Files {
+            fn new(folder: JournalFolder) -> Self {
+                let path = |name| folder.0.join(name);
+                let (raw, jpeg) = (path("A001.ARW"), path("A002.jpg"));
+                std::fs::write(&jpeg, JPEG).unwrap();
+                let files = Self {
+                    _folder: folder,
+                    raw,
+                    jpeg,
+                };
+                files.reset();
+                files
+            }
+
+            fn reset(&self) {
+                std::fs::write(&self.raw, RAW).unwrap();
+                std::fs::write(self.raw.with_extension("xmp"), sidecar()).unwrap();
+            }
+
+            fn sidecar(&self) -> String {
+                std::fs::read_to_string(self.raw.with_extension("xmp")).unwrap()
+            }
+        }
+
+        fn start(settings: &Settings) -> (Files, MetadataWorker) {
+            let folder = JournalFolder::new();
+            let setup = WriteSetup {
+                options: settings.edit_options(),
+                ..test_setup(&folder)
+            };
+            let files = Files::new(folder);
+            let worker = MetadataWorker::start(Some(setup))
+                .expect("ExifTool is required for this test (docs/TESTING.md §4.5)");
+            (files, worker)
+        }
+
+        /// The answer to the one request that was sent.
+        fn answer(worker: &MetadataWorker, what: &str) -> WorkerEvent {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            loop {
+                match worker.try_recv() {
+                    Ok(event) => return event,
+                    Err(error) => assert!(
+                        error == TryRecvError::Empty && Instant::now() < deadline,
+                        "no answer to {what}: {error}"
+                    ),
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// The note of the one write that was sent, which was made.
+        fn note(worker: &MetadataWorker, what: &str) -> WriteNote {
+            let (is_written, note) = match answer(worker, what) {
+                WorkerEvent::RatingWritten { result, note, .. }
+                | WorkerEvent::OrientationWritten { result, note, .. } => {
+                    result.unwrap_or_else(|error| panic!("{what}: {error:?}"));
+                    (true, note)
+                }
+                WorkerEvent::CaptureTimeWritten { result, note, .. } => (
+                    matches!(result, Ok(CaptureTimeReport::Written { .. })),
+                    note,
+                ),
+                WorkerEvent::EditsWritten { result, note, .. } => (
+                    matches!(result, Ok(report) if matches!(report.report, WriteReport::Written { .. })),
+                    note,
+                ),
+                event => panic!("{what}: {event:?}"),
+            };
+            assert!(is_written, "{what}");
+            note.unwrap_or_else(|| panic!("{what}: no note"))
+        }
+
+        /// A changed text in the place, as the metadata window sends it.
+        fn changed_place(worker: &mut MetadataWorker, raw: &Path) -> Vec<Edit> {
+            worker.read_metadata(raw.to_path_buf()).unwrap();
+            let WorkerEvent::MetadataRead { result, .. } = answer(worker, "the read") else {
+                panic!("not the read's answer");
+            };
+            let mut form = EditorForm::from_read(&result.unwrap());
+            *form.location_text_mut(CREATED, 0, CITY).unwrap() = "Oslo".into();
+            form.edits().unwrap()
+        }
+
+        fn headline() -> Value {
+            Value::Text("News".into())
+        }
+
+        fn change_of_both() -> RatingChange {
+            RatingChange {
+                stars: Some(Some(4)),
+                label: Some(Some("Green".into())),
+            }
+        }
+
+        fn template() -> TemplateFile {
+            TemplateFile::new(vec![(HEADLINE.into(), headline())], Vec::new())
+        }
+
+        /// The new values as ExifTool reads them.
+        fn values(
+            tool: &mut rawstride_metadata::ExifTool,
+            file: &Path,
+            tags: &[&str],
+        ) -> Vec<String> {
+            let mut args: Vec<String> = vec!["-s3".into(), "-n".into()];
+            args.extend(tags.iter().map(|tag| format!("-{tag}")));
+            args.push(file.to_string_lossy().into_owned());
+            let answer = tool.execute(&args).unwrap();
+            answer.lines().map(|line| line.trim().to_owned()).collect()
+        }
+
+        type Send = fn(&mut MetadataWorker, &Path);
+
+        #[test]
+        fn rawstride_makes_every_kind_of_write_and_keeps_what_it_does_not_know() {
+            let writes: [(&str, Send, &[&str], &[&str]); 6] = [
+                (
+                    "rating and label",
+                    |worker, raw| {
+                        worker.write_rating(raw.into(), change_of_both()).unwrap();
+                    },
+                    &["XMP-xmp:Rating", "XMP-xmp:Label"],
+                    &["4", "Green"],
+                ),
+                (
+                    "rotation",
+                    |worker, raw| {
+                        worker.write_orientation(raw.into(), 6).unwrap();
+                    },
+                    &["XMP-tiff:Orientation"],
+                    &["6"],
+                ),
+                (
+                    "capture time",
+                    |worker, raw| {
+                        let change = CaptureTimeChange {
+                            expected: "2026:05:01 10:00:00".into(),
+                            shift_seconds: 3600,
+                            zone_minutes: None,
+                        };
+                        worker.write_capture_time(raw.into(), change).unwrap();
+                    },
+                    &["XMP-exif:DateTimeOriginal"],
+                    &["2026:05:01 11:00:00"],
+                ),
+                (
+                    "a place's text",
+                    |worker, raw| {
+                        let edits = changed_place(worker, raw);
+                        worker.write_edits(raw.into(), edits).unwrap();
+                    },
+                    &["XMP-iptcExt:LocationCreatedCity"],
+                    &["Oslo"],
+                ),
+                (
+                    "position",
+                    |worker, raw| {
+                        let position = PositionEdit {
+                            latitude: "59.5".into(),
+                            longitude: "18.25".into(),
+                            altitude: None,
+                        };
+                        let edit = Edit::Position {
+                            position: Some(position),
+                            keep_other: false,
+                        };
+                        worker.write_edits(raw.into(), vec![edit]).unwrap();
+                    },
+                    &[
+                        "XMP-exif:GPSLatitude",
+                        "XMP-exif:GPSLongitude",
+                        "XMP-iptcExt:LocationCreatedCity",
+                    ],
+                    &["59.5", "18.25", "Lund"],
+                ),
+                (
+                    "template",
+                    |worker, raw| {
+                        worker.apply_template(raw.into(), template()).unwrap();
+                    },
+                    &["XMP-photoshop:Headline"],
+                    &["News"],
+                ),
+            ];
+            let mut tool = rawstride_metadata::ExifTool::start()
+                .expect("ExifTool is required for this test (docs/TESTING.md §4.5)");
+            let (files, mut worker) = start(&Settings::default());
+            for (what, send, tags, expected) in writes {
+                files.reset();
+                send(&mut worker, &files.raw);
+                let note = note(&worker, what);
+                assert_eq!(
+                    note.writer,
+                    Some(SidecarWriter::RawStride),
+                    "{what}: {note:?}"
+                );
+                assert_eq!(note.refusal, None, "{what}");
+                let now = files.sidecar();
+                assert!(now.contains(THEIRS), "{what}: {now}");
+                let (_, places) = now.split_once("<rdf:li").unwrap();
+                let (place, rest) = places.split_once("</rdf:li>").unwrap();
+                assert!(
+                    place.contains(VENUE) && !rest.contains("<rdf:li"),
+                    "{what}: {now}"
+                );
+                assert_eq!(std::fs::read(&files.raw).unwrap(), RAW, "{what}");
+                let sidecar = files.raw.with_extension("xmp");
+                assert_eq!(values(&mut tool, &sidecar, tags), expected, "{what}: {now}");
+            }
+        }
+
+        /// `sidecar_writer = exiftool` gives the write to ExifTool, which writes the file in its own form.
+        #[test]
+        fn exiftool_writes_when_the_settings_file_says_so() {
+            let folder = JournalFolder::new();
+            std::fs::create_dir_all(&folder.0).unwrap();
+            let path = folder.0.join("settings.txt");
+            std::fs::write(&path, "sidecar_writer = ExifTool\n").unwrap();
+            let (settings, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            let (files, mut worker) = start(&settings);
+            worker
+                .write_rating(files.raw.clone(), change_of_both())
+                .unwrap();
+            let note = note(&worker, "the rating");
+            assert_eq!(
+                (note.writer, note.refusal),
+                (Some(SidecarWriter::ExifTool), None)
+            );
+            assert!(!files.sidecar().contains(THEIRS));
+        }
+
+        #[test]
+        fn a_jpeg_is_still_written_by_exiftool() {
+            let (files, mut worker) = start(&Settings::default());
+            worker
+                .apply_template(files.jpeg.clone(), template())
+                .unwrap();
+            let note = note(&worker, "the JPEG");
+            assert_eq!(
+                (note.writer, note.refusal),
+                (Some(SidecarWriter::ExifTool), None)
+            );
+            assert!(!files.jpeg.with_extension("xmp").exists());
+        }
+    }
 }

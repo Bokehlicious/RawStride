@@ -579,8 +579,11 @@ impl Settings {
                 create_iim: self.create_iim,
             },
             fallback: self.fallback,
-            // Also without [`Settings::exiftool_writes_sidecars`] until ADR 0032 H2's part 4c.
-            writer: SidecarWriter::ExifTool,
+            writer: if self.exiftool_writes_sidecars {
+                SidecarWriter::ExifTool
+            } else {
+                SidecarWriter::RawStride
+            },
         }
     }
 }
@@ -663,7 +666,9 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                     path.display()
                 )),
             },
-            SIDECAR_WRITER if value == EXIFTOOL => settings.exiftool_writes_sidecars = true,
+            SIDECAR_WRITER if value.eq_ignore_ascii_case(EXIFTOOL) => {
+                settings.exiftool_writes_sidecars = true;
+            }
             SIDECAR_WRITER => problems.push(bad(EXIFTOOL)),
             CHECK_UPDATES_AT_STARTUP => match parse_bool(value) {
                 Some(on) => settings.check_updates_at_startup = on,
@@ -1792,8 +1797,8 @@ mod tests {
         );
     }
 
-    /// The way back to ExifTool's writing (T728): read, written back at every save only when it was
-    /// there, and no choice of the writer yet, whatever the file says.
+    /// The way back to ExifTool's writing (T728, T731): read in any letter case, written back at every
+    /// save only when it was there, and without it RawStride writes.
     #[test]
     fn the_sidecar_writer_line_is_kept_only_when_it_was_there() {
         let line = "sidecar_writer = exiftool";
@@ -1801,39 +1806,42 @@ mod tests {
             save_settings_with_library(path, settings, &SavedLibrary::default()).unwrap();
             std::fs::read_to_string(path).unwrap()
         };
-        let (_dir, path) = TempDir::with_file(&format!("# RawStride\n{line}\n"));
-        for theme in [Theme::Light, Theme::Dark] {
-            let (mut settings, problems) = load_settings(&path);
-            assert!(problems.is_empty(), "{problems:?}");
-            assert!(settings.exiftool_writes_sidecars);
-            assert_eq!(settings.edit_options(), EditOptions::default());
-            settings.shell.theme = theme;
-            let text = save(&path, &settings);
-            assert_eq!(
-                text.lines().filter(|saved| *saved == line).count(),
-                1,
-                "{text}"
-            );
+        for value in ["exiftool", "ExifTool", "EXIFTOOL"] {
+            let (_dir, path) =
+                TempDir::with_file(&format!("# RawStride\nsidecar_writer = {value}\n"));
+            for theme in [Theme::Light, Theme::Dark] {
+                let (mut settings, problems) = load_settings(&path);
+                assert!(problems.is_empty(), "{problems:?}");
+                assert!(settings.exiftool_writes_sidecars);
+                assert_eq!(settings.edit_options().writer, SidecarWriter::ExifTool);
+                settings.shell.theme = theme;
+                let text = save(&path, &settings);
+                assert_eq!(
+                    text.lines().filter(|saved| *saved == line).count(),
+                    1,
+                    "{text}"
+                );
+            }
         }
 
         let (_dir, path) = TempDir::with_file("# RawStride\n");
         let (settings, problems) = load_settings(&path);
         assert!(problems.is_empty(), "{problems:?}");
         assert!(!settings.exiftool_writes_sidecars);
-        assert_eq!(settings.edit_options().writer, SidecarWriter::ExifTool);
+        assert_eq!(settings.edit_options().writer, SidecarWriter::RawStride);
         assert!(!save(&path, &settings).contains("sidecar_writer"));
     }
 
     #[test]
     fn another_sidecar_writer_is_a_problem_and_gone_after_a_save() {
-        for value in ["rawstride", "ExifTool", ""] {
+        for value in ["rawstride", "exif tool", ""] {
             let (_dir, path) =
                 TempDir::with_file(&format!("create_iim = true\nsidecar_writer = {value}\n"));
             let (settings, problems) = load_settings(&path);
             assert_one_problem_on_line(&problems, 2);
             assert!(problems[0].contains("expected exiftool"), "{problems:?}");
             assert!(settings.create_iim && !settings.exiftool_writes_sidecars);
-            assert_eq!(settings.edit_options().writer, SidecarWriter::ExifTool);
+            assert_eq!(settings.edit_options().writer, SidecarWriter::RawStride);
             save_settings_with_library(&path, &settings, &SavedLibrary::default()).unwrap();
             assert!(
                 !std::fs::read_to_string(&path)
@@ -2251,7 +2259,11 @@ mod tests {
 
     #[test]
     fn edit_options_carry_both_settings() {
-        assert_eq!(Settings::default().edit_options(), EditOptions::default());
+        let rawstride = EditOptions {
+            writer: SidecarWriter::RawStride,
+            ..EditOptions::default()
+        };
+        assert_eq!(Settings::default().edit_options(), rawstride);
         let settings = Settings {
             create_iim: true,
             fallback: Fallback::Latin1,
@@ -2262,7 +2274,7 @@ mod tests {
             EditOptions {
                 settings: WriteSettings { create_iim: true },
                 fallback: Fallback::Latin1,
-                writer: SidecarWriter::ExifTool,
+                writer: SidecarWriter::RawStride,
             }
         );
     }

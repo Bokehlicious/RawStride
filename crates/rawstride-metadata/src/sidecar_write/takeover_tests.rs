@@ -404,6 +404,54 @@ fn every_write_can_be_rawstrides() {
     }
 }
 
+/// A product with one Identifier, which ExifTool cannot write (T724), is written by RawStride and read
+/// back.
+#[test]
+fn a_products_only_identifier_is_written() {
+    const PRODUCTS: &str = "Iptc4xmpExt:ProductInImage";
+    const IDENTIFIER: &str = "Iptc4xmpExt:ProductId";
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-identifier");
+    let identifiers = |count: usize| {
+        let all = ["https://example.com/1", "https://example.com/2"];
+        texts(all.get(..count).unwrap())
+    };
+    for start in [None, Some(sidecar(""))] {
+        for count in [1, 2] {
+            let what = format!("{count}, {}", start.is_some());
+            put(&folder, start.as_deref().map(str::as_bytes));
+            let product = StructValue {
+                fields: vec![
+                    ("Iptc4xmpExt:ProductGTIN".to_owned(), text("7")),
+                    (IDENTIFIER.to_owned(), identifiers(count)),
+                ],
+            };
+            let edits = [whole_property(PRODUCTS, Value::StructList(vec![product]))];
+            tool.write_edits_safely(&folder.raw, &edits, &own(), &NoImageCheck, &folder.journal)
+                .unwrap();
+            let note = taken(&mut tool).unwrap();
+            assert_eq!(note.writer, Some(SidecarWriter::RawStride), "{what}");
+            assert_eq!(note.refusal, None, "{what}");
+            let read = tool
+                .read_metadata(&folder.raw, own().fallback)
+                .unwrap()
+                .reconciled
+                .metadata;
+            let Some(Value::StructList(products)) = read.get(PRODUCTS).map(|stored| &stored.value)
+            else {
+                panic!("{what}: no product");
+            };
+            let read: Vec<_> = products
+                .iter()
+                .flat_map(|product| &product.fields)
+                .filter(|(id, _)| id == IDENTIFIER)
+                .map(|(_, value)| value.clone())
+                .collect();
+            assert_eq!(read, [identifiers(count)], "{what}");
+        }
+    }
+}
+
 /// After every refusal ExifTool makes the write, and the sidecar is byte for byte the one that it
 /// makes when it is chosen; so is the answer.
 #[test]

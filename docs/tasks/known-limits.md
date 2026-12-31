@@ -30,30 +30,29 @@ dropped is removed; git history and `done/` keep it.
   fields is the one used, and it is listed last. (T546, 2026-12-13.) Corrected the next time the
   info panel's code is changed (owner, 2026-12-13, at the sort after ADR 0028 L1).
 - **Extra details in a place or a person can be lost.** *You notice:* another program has saved a detail
-  that RawStride does not know in a place or a person of an image; after you change that place or person in
-  RawStride, or set a position on an image that has Location Created, the detail is gone. *Details:*
+  that RawStride does not know in a place or a person of a JPEG, TIFF or DNG; after you change that place or
+  person in RawStride, or set a position on an image that has Location Created, the detail is gone. The same for
+  a RAW file when `settings.txt` gives the writing to ExifTool (`sidecar_writer = exiftool`). *Details:*
   `build_struct` (`read.rs`) leaves out fields that are not in the property table, and the whole structure is
-  written back. Read in the code, not tried or seen in use. ADR 0032 H2 keeps them in sidecars; images with
-  embedded metadata follow with H6 and H7 (Q-E31, owner, 2026-12-23; the chain review of H2).
-- **Two unknown details with the same name in a place or a person.** *You notice* (from when ADR 0032 H2 is turned on,
-  its part 4c; nothing before that): now and then a change of that place, person or artwork is not saved, and
-  RawStride says that it was left as it is; the same change may be saved the next time. *Details:* two programs have
-  each saved a detail with the same name but another namespace. ExifTool gives either one, not always the same, so the
-  safe write now and then refuses a right copy (`verify_copy`), and ExifTool, which would lose the details, then
-  leaves the property (Q-E40). For the same reason another program's change of one of them, made while the metadata
-  window is open, may not be noticed; what the file has is kept. Seen with ExifTool on made-up files (T725, T727),
-  not in a real one.
-- **A place that shows no text stands in the way of a template.** *You notice* (from when ADR 0032 H2 is turned on, T731;
-  nothing before that): a template or Apply to Marked with places is not saved in Location Created of an image, and
-  RawStride says to remove the old entries first, but the metadata window shows none to remove. *Details:* an old place
-  holds only details that RawStride does not know, so it has no row and cannot be removed there. The template cannot be
-  saved in that list until all places are cleared. The same holds for the persons and the artworks. Read in the code
-  (T730), not seen in a real file.
-- **An empty list inside a place, a person or an artwork.** *You notice* (from when ADR 0032 H2 is turned on, its part
-  4c; nothing before that): a change of that place, person or artwork is not saved, and RawStride says that it was
-  left as it is; the other changes are saved. *Details:* ExifTool says nothing of a field that is a list without
-  items, so its answer and the file do not have the same fields (`OtherFields` in `sidecar_settle.rs`), and nothing
-  is guessed. Seen with ExifTool on a made-up file (T725), not in a real one.
+  written back. Read in the code, not tried or seen in use. In sidecars they are kept since ADR 0032 H2 (T731);
+  images with embedded metadata follow with H6 and H7 (Q-E31, owner, 2026-12-23; the chain review of H2).
+- **Two unknown details with the same name in a place or a person.** *You notice:* now and then a change of that
+  place, person or artwork is not saved, and RawStride says that it was left as it is; the same change may be saved
+  the next time. *Details:* two programs have each saved a detail with the same name but another namespace.
+  ExifTool gives either one, not always the same, so the safe write now and then refuses a right copy
+  (`verify_copy`), and ExifTool, which would lose the details, then leaves the property (Q-E40). For the same
+  reason another program's change of one of them, made while the metadata window is open, may not be noticed; what
+  the file has is kept. Seen with ExifTool on made-up files (T725, T727), not in a real one.
+- **A place that shows no text stands in the way of a template.** *You notice:* a template or Apply to Marked with
+  places is not saved in Location Created of an image, and RawStride says to remove the old entries first, but the
+  metadata window shows none to remove. *Details:* an old place holds only details that RawStride does not know, so
+  it has no row and cannot be removed there. The template cannot be saved in that list until all places are
+  cleared. The same holds for the persons and the artworks. Read in the code (T730), not seen in a real file.
+- **An empty list inside a place, a person or an artwork.** *You notice:* a change of that place, person or artwork
+  is not saved, and RawStride says that it was left as it is; the other changes are saved. *Details:* ExifTool says
+  nothing of a field that is a list without items, so its answer and the file do not have the same fields
+  (`OtherFields` in `sidecar_settle.rs`), and nothing is guessed. Seen with ExifTool on a made-up file (T725), not
+  in a real one.
 - **The metadata window can take long to fill the first time.** *You notice:* after a folder is opened, M gives the
   form only after many seconds; the next image goes faster. A user saw about 15 seconds for a CR3 on an internal
   hard disk and almost a minute for an ORF on an external one (reported to the owner, 2026-12-29; not reproduced).
@@ -86,10 +85,11 @@ dropped is removed; git history and `done/` keep it.
   refuses warnings it does not know. Tried on a made-up file (T716); not seen in a real one. Accepting the
   warning is the owner's choice, as ADR 0007 D17–D19.
 - **A product's Identifier is not saved.** *You notice:* a message that the image was not saved when Identifier is
-  filled in for a product in Product Shown; the file is as it was. *Details:* ExifTool leaves the field out and
+  filled in for a product in Product Shown in a JPEG, TIFF or DNG; the file is as it was. The same for a RAW file
+  when ExifTool writes its sidecar: RawStride cannot write that one, or `settings.txt` says so. *Details:* ExifTool leaves the field out and
   warns that it is not a list, and the safe write refuses warnings it does not know. Seen with ExifTool on a
-  made-up file (T724), not tried in RawStride. It goes for a RAW file with ADR 0032 H2's task 4b, for a JPEG, TIFF
-  or DNG with H6 and H7.
+  made-up file (T724), not tried in RawStride. RawStride's own writing has no such limit
+  (T731); a JPEG, TIFF or DNG follows with ADR 0032 H6 and H7.
 - **More than 1,000 keywords on one image.** *You notice:* only the first 1,000 are shown, and a change of the keywords
   takes away the rest. *Details:* ExifTool gives at most 1,000 entries of a list unless it is told to ignore minor
   errors. Tried with ExifTool on a made-up file with 1,200 (T727's cold read), not in RawStride. RawStride's own
