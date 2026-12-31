@@ -679,6 +679,14 @@ impl Metadata {
         self.changed.remove(xmp_id);
         self.structures.origins.remove(xmp_id);
     }
+
+    /// Puts the image's position back as it was read, so that no change of it is written. The
+    /// position in the first place is a part of that property ([`Metadata::restore`]).
+    pub(crate) fn restore_position(&mut self, original: &Metadata) {
+        self.position.clone_from(&original.position);
+        self.position_change.clone_from(&original.position_change);
+        self.structures.is_position_removed = original.structures.is_position_removed;
+    }
 }
 
 /// True for an empty text or one of only spaces.
@@ -1173,6 +1181,30 @@ mod tests {
         assert_eq!(metadata.get("dc:subject"), None);
         assert_eq!(metadata.changes().count(), 0);
         Ok(())
+    }
+
+    /// Only the position itself is put back: whether it was changed, removed or moved from another
+    /// source (T728).
+    #[test]
+    fn restore_position_puts_back_what_was_read() {
+        let position = |latitude: &str| Position {
+            latitude: latitude.to_string(),
+            longitude: "2".to_string(),
+            altitude: None,
+            source: PositionSource::Xmp,
+        };
+        let mut read = Metadata::new();
+        read.insert_position(position("1"), true);
+        for original in [Metadata::new(), read] {
+            let mut metadata = original.clone();
+            metadata.set_position(Some(position("3")));
+            metadata.set_position_change(PositionChange::Set(Box::new(position("3"))));
+            metadata.set_position_removed(true);
+            metadata.restore_position(&original);
+            assert_eq!(metadata.position(), original.position());
+            assert_eq!(metadata.position_change(), None);
+            assert!(!metadata.is_position_removed());
+        }
     }
 
     #[test]

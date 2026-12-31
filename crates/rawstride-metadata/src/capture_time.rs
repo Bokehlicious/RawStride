@@ -21,6 +21,7 @@ use crate::journal::Journal;
 use crate::read::{MetadataRead, exif_text, preferred_exif_time};
 use crate::reconcile::{FileKind, Notice};
 use crate::safe_write::{Before, ImageCheck, WriteReport};
+use crate::sidecar_write::PlannedWrite;
 use crate::value::{Origin, Value};
 use crate::write_plan::{
     self, CaptureTimeProperty, WriteNotice, WritePlan, WriteSettings, XmpWrite,
@@ -100,6 +101,7 @@ impl ExifTool {
         checks: &dyn ImageCheck,
         journal: &Journal,
     ) -> Result<CaptureTimeReport, EditError> {
+        self.clear_write_note();
         if !supports_rating(image) {
             return Err(EditError::Unsupported(format!(
                 "the capture time cannot be written to {}",
@@ -169,10 +171,17 @@ impl ExifTool {
             &mut read,
             options.settings,
         )?;
-        match self
-            .write_from(before, image, &plan, checks, journal)
-            .map_err(EditError::Write)?
-        {
+        let (report, plan) = self.write_planned(PlannedWrite {
+            before,
+            image,
+            plan,
+            metadata: &read.reconciled.metadata,
+            unedited: None,
+            options,
+            checks,
+            journal,
+        })?;
+        match report {
             WriteReport::Written { .. } => Ok(CaptureTimeReport::Written {
                 old,
                 new,

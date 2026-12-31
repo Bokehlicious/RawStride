@@ -3,7 +3,7 @@
 //! Most need ExifTool on PATH (or `PW_EXIFTOOL_PL`) and fail with an explanation without it
 //! (docs/TESTING.md §4.5). [`own_write`] makes the whole write on Windows. Elsewhere the Windows file
 //! operations are missing, and the steps between the journal's entry and the replace are the real
-//! ones ([`write_finished_by_hand`]). The tests in [`whole`] run on Windows only.
+//! ones ([`crate::safe_write::meanwhile_tests::run_by_hand`]). The tests in [`whole`] run on Windows only.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -13,8 +13,6 @@ use serde_json::json;
 use super::*;
 use crate::edit::{Edit, PositionEdit, apply_edits};
 use crate::properties::{Occurrence, PropertyDef};
-#[cfg(not(windows))]
-use crate::safe_write::meanwhile_tests::write_finished_by_hand;
 use crate::safe_write::meanwhile_tests::{
     Folder, Step, block_entry, no_hooks, no_room, on_copy, on_each, stop_exiftool,
 };
@@ -41,6 +39,11 @@ thread_local! {
     static BYTES: RefCell<Option<ChangeBytes>> = const { RefCell::new(None) };
 }
 
+/// The engine panics at `step` from now on.
+pub(super) fn panic_at(step: Option<Engine>) {
+    PANIC.set(step);
+}
+
 /// Called by the engine's part: panics where this thread's test wants it.
 pub(super) fn at(step: Engine) {
     if PANIC.get() == Some(step) {
@@ -57,11 +60,11 @@ pub(super) fn engines_bytes(bytes: Vec<u8>) -> Vec<u8> {
 }
 
 /// The engine makes other bytes than it should, until [`right_engine`].
-fn wrong_engine(change: impl Fn(Vec<u8>) -> Vec<u8> + 'static) {
+pub(super) fn wrong_engine(change: impl Fn(Vec<u8>) -> Vec<u8> + 'static) {
     BYTES.set(Some(Box::new(change)));
 }
 
-fn right_engine() {
+pub(super) fn right_engine() {
     BYTES.set(None);
 }
 
@@ -84,34 +87,34 @@ xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/' xmlns:z='http://example.com
 xmlns:y='http://example.com/y/'>";
 const END: &str = "</rdf:Description></rdf:RDF></x:xmpmeta>";
 
-const CREATED: &str = "Iptc4xmpExt:LocationCreated";
-const SHOWN: &str = "Iptc4xmpExt:LocationShown";
-const ARTWORKS: &str = "Iptc4xmpExt:ArtworkOrObject";
-const CITY: &str = "Iptc4xmpExt:City";
-const TOP_CITY: &str = "photoshop:City";
+pub(super) const CREATED: &str = "Iptc4xmpExt:LocationCreated";
+pub(super) const SHOWN: &str = "Iptc4xmpExt:LocationShown";
+pub(super) const ARTWORKS: &str = "Iptc4xmpExt:ArtworkOrObject";
+pub(super) const CITY: &str = "Iptc4xmpExt:City";
+pub(super) const TOP_CITY: &str = "photoshop:City";
 const REGIONS: &str = "Iptc4xmpExt:ImageRegion";
-const AT: &str = "<exif:GPSLatitude>1,30.0N</exif:GPSLatitude>\
+pub(super) const AT: &str = "<exif:GPSLatitude>1,30.0N</exif:GPSLatitude>\
 <exif:GPSLongitude>2,30.0E</exif:GPSLongitude>";
 
-fn sidecar(body: &str) -> String {
+pub(super) fn sidecar(body: &str) -> String {
     format!("{START}{body}{END}")
 }
 
-fn list(id: &str, entries: &[&str]) -> String {
+pub(super) fn list(id: &str, entries: &[&str]) -> String {
     let entry = |body: &&str| format!("<rdf:li rdf:parseType='Resource'>{body}</rdf:li>");
     let entries: String = entries.iter().map(entry).collect();
     format!("<{id}><rdf:Bag>{entries}</rdf:Bag></{id}>")
 }
 
-fn place(city: &str, seat: &str) -> String {
+pub(super) fn place(city: &str, seat: &str) -> String {
     format!("<Iptc4xmpExt:City>{city}</Iptc4xmpExt:City><z:Seat>{seat}</z:Seat>")
 }
 
-fn text(text: &str) -> Value {
+pub(super) fn text(text: &str) -> Value {
     Value::Text(text.to_owned())
 }
 
-fn texts(items: &[&str]) -> Value {
+pub(super) fn texts(items: &[&str]) -> Value {
     Value::List(items.iter().map(|item| (*item).to_owned()).collect())
 }
 
@@ -123,19 +126,19 @@ fn date(xmp: &str) -> Value {
     Value::Date(IptcDate::parse_xmp(xmp).unwrap())
 }
 
-fn languages(entries: &[(&str, &str)]) -> Value {
+pub(super) fn languages(entries: &[(&str, &str)]) -> Value {
     let owned = |(language, text): &(&str, &str)| ((*language).to_owned(), (*text).to_owned());
     Value::LangAlt(LangAlt::from_entries(entries.iter().map(owned).collect()))
 }
 
-fn city(name: &str) -> StructValue {
+pub(super) fn city(name: &str) -> StructValue {
     StructValue {
         fields: vec![(CITY.to_owned(), text(name))],
     }
 }
 
 /// An edit of a whole property.
-fn whole_property(id: &str, value: Value) -> Edit {
+pub(super) fn whole_property(id: &str, value: Value) -> Edit {
     match value {
         Value::StructList(entries) if id == CREATED => Edit::Locations { entries },
         value => Edit::Set {
@@ -146,14 +149,14 @@ fn whole_property(id: &str, value: Value) -> Edit {
     }
 }
 
-fn clear(id: &str) -> Edit {
+pub(super) fn clear(id: &str) -> Edit {
     Edit::Clear {
         property: id.to_owned(),
         field: None,
     }
 }
 
-fn position(latitude: &str, longitude: &str, altitude: Option<&str>) -> Edit {
+pub(super) fn position(latitude: &str, longitude: &str, altitude: Option<&str>) -> Edit {
     Edit::Position {
         position: Some(PositionEdit {
             latitude: latitude.to_owned(),
@@ -164,13 +167,17 @@ fn position(latitude: &str, longitude: &str, altitude: Option<&str>) -> Edit {
     }
 }
 
-fn top_city(name: &str) -> Edit {
+pub(super) fn top_city(name: &str) -> Edit {
     whole_property(TOP_CITY, text(name))
 }
 
 /// The places of `window`, a sidecar as it was when the edit was begun, are these now, each from the
 /// old one with the number.
-fn numbered(window: &Metadata, id: &str, entries: Vec<(StructValue, Option<usize>)>) -> Edit {
+pub(super) fn numbered(
+    window: &Metadata,
+    id: &str,
+    entries: Vec<(StructValue, Option<usize>)>,
+) -> Edit {
     let mut origin = window.list_origin(id);
     origin.numbers = Some(Numbers {
         entries: entries
@@ -198,12 +205,7 @@ fn own_write(
     metadata: &Metadata,
 ) -> Result<OwnReport, OwnWriteError> {
     let (raw, journal) = (&folder.raw, &folder.journal);
-    #[cfg(windows)]
-    return tool.write_own_from(before, raw, plan, metadata, &NoImageCheck, journal);
-    #[cfg(not(windows))]
-    write_made(before, raw, plan, metadata, |finished| {
-        write_finished_by_hand(tool, before, raw, plan, finished, &NoImageCheck, journal)
-    })
+    tool.write_own_from(before, raw, plan, metadata, &NoImageCheck, journal)
 }
 
 fn before_of(folder: &Folder) -> Before {
@@ -211,7 +213,7 @@ fn before_of(folder: &Folder) -> Before {
 }
 
 /// The plan of a change of what the sidecar has now, and the metadata it was made from.
-fn planned(
+pub(super) fn planned(
     tool: &mut ExifTool,
     folder: &Folder,
     change: impl FnOnce(&mut Metadata),
@@ -237,7 +239,7 @@ fn edited(
     own_write(tool, folder, &before, &plan, &metadata)
 }
 
-fn put(folder: &Folder, start: Option<&[u8]>) {
+pub(super) fn put(folder: &Folder, start: Option<&[u8]>) {
     let _ = std::fs::remove_file(&folder.sidecar);
     if let Some(bytes) = start {
         std::fs::write(&folder.sidecar, bytes).unwrap();
@@ -245,7 +247,7 @@ fn put(folder: &Folder, start: Option<&[u8]>) {
 }
 
 /// The sidecar's bytes; `None` when there is no sidecar.
-fn bytes_of(folder: &Folder) -> Option<Vec<u8>> {
+pub(super) fn bytes_of(folder: &Folder) -> Option<Vec<u8>> {
     std::fs::read(&folder.sidecar).ok()
 }
 

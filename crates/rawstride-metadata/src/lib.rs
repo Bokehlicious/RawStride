@@ -77,6 +77,7 @@ pub use filter_values::FilterValues;
 pub use focus_point::{FocusPoint, reads_focus_point};
 pub use recycle::{DeleteError, DeleteRefusal, DriveTotal, first_over_capacity};
 pub use relocate::{MoveError, Moved};
+pub use sidecar_write::{RefusalReason, SidecarWriter, WriteNote};
 pub use time_and_position::{ImagePosition, ImageTime, ImageZone, TimeAndPosition};
 pub use value::{Position, PositionOrigin, PositionSource, position_origin, same_position};
 pub use worker::{

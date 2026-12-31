@@ -7900,6 +7900,7 @@ mod tests {
             &mut self,
             _: &Path,
             _: u16,
+            _: &EditOptions,
             _: &dyn ImageCheck,
             _: &Journal,
         ) -> Result<WriteReport, EditError> {

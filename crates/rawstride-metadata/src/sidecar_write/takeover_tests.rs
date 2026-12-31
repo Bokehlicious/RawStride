@@ -1,0 +1,1623 @@
+//! Tests of who writes a sidecar, and of ExifTool's writing after RawStride has refused (T728).
+//!
+//! They go through the five writes themselves and need ExifTool on PATH (or `PW_EXIFTOOL_PL`); they
+//! fail with an explanation without it (docs/TESTING.md §4.5). Where the Windows file operations are
+//! missing the replace is a plain move ([`crate::safe_write::meanwhile_tests::run_by_hand`]).
+//! [`whole`] runs on Windows only.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use super::tests::*;
+use super::*;
+use crate::capture_time::{CaptureTimeChange, CaptureTimeReport};
+use crate::edit::{Edit, EditReport, PositionEdit};
+use crate::reconcile::FileKind;
+use crate::safe_write::meanwhile_tests::{
+    Folder, Step, no_hooks, no_room, on_copy, on_each, stop_exiftool,
+};
+use crate::safe_write::{Meanwhile, NoImageCheck};
+use crate::sidecar_build::tests::exiftool;
+use crate::sidecar_entries::EntriesRead;
+use crate::template_file::TemplateFile;
+use crate::value::{StructValue, Value};
+use crate::write_plan::WriteNotice;
+use crate::{ImageTime, ImageZone, MetadataBackend, RatingChange};
+
+const PERSONS: &str = "Iptc4xmpExt:PersonInImageWDetails";
+const TRAITS: &str = "Iptc4xmpExt:PersonCharacteristic";
+const CONTACT: &str = "Iptc4xmpCore:CreatorContactInfo";
+const CONTACT_CITY: &str = "Iptc4xmpCore:CiAdrCity";
+
+/// A JPEG as short as ExifTool takes: its start, a comment, one empty scan and its end.
+const SMALL: &[u8] = b"\xff\xd8\xff\xfe\x00\x04ab\xff\xda\x00\x02\x00\xff\xd9";
+
+fn options(writer: SidecarWriter) -> EditOptions {
+    EditOptions {
+        writer,
+        ..EditOptions::default()
+    }
+}
+
+fn own() -> EditOptions {
+    options(SidecarWriter::RawStride)
+}
+
+/// The note, taken as the worker takes it.
+fn taken(tool: &mut dyn MetadataBackend) -> Option<WriteNote> {
+    tool.take_write_note()
+}
+
+/// Runs `act` in [`ImageCheck::release`], once in each attempt of either writer, with its number.
+struct Other<F> {
+    attempts: Cell<usize>,
+    act: F,
+}
+
+impl<F: Fn(usize)> Other<F> {
+    fn new(act: F) -> Self {
+        Self {
+            attempts: Cell::new(0),
+            act,
+        }
+    }
+}
+
+impl<F: Fn(usize)> ImageCheck for Other<F> {
+    fn release(&self, _: &Path) {
+        self.attempts.set(self.attempts.get() + 1);
+        (self.act)(self.attempts.get());
+    }
+
+    fn release_for_move(&self, _: &Path) {}
+
+    fn check_copy(&self, _: &Path, _: &Path, _: FileKind) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Who made the copies of this thread's writes from now on, in their order.
+fn copies() -> Rc<RefCell<Vec<SidecarWriter>>> {
+    let copies = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&copies);
+    on_each(move |step, _| match step {
+        Step::Begun => seen.borrow_mut().push(SidecarWriter::ExifTool),
+        Step::Written => *seen.borrow_mut().last_mut().unwrap() = SidecarWriter::RawStride,
+        _ => {}
+    });
+    copies
+}
+
+/// Every way in which RawStride refuses a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    /// The sidecar is too large.
+    TooLarge,
+    /// The engine does not know how it is built.
+    Unknown,
+    /// The engine does not change one of the properties ([`uneditable`]).
+    ByExifTool,
+    Panicked,
+    /// The panic came later, when the changes were settled.
+    PanickedLater,
+    Copy,
+}
+
+const REFUSED: [Refused; 6] = [
+    Refused::TooLarge,
+    Refused::Unknown,
+    Refused::ByExifTool,
+    Refused::Panicked,
+    Refused::PanickedLater,
+    Refused::Copy,
+];
+
+impl Refused {
+    /// The sidecar, so that a write to it is refused; the engine too from now on, until
+    /// [`all_right`].
+    fn start(self, body: &str) -> String {
+        let text = sidecar(body);
+        match self {
+            Refused::TooLarge => return format!("{text}<!--{}-->", "x".repeat(MAX_WRITTEN_BYTES)),
+            Refused::Unknown => return text.replacen("rdf:about=''", "about=''", 1),
+            Refused::ByExifTool => {}
+            Refused::Panicked => panic_at(Some(Engine::Read)),
+            Refused::PanickedLater => panic_at(Some(Engine::Settle)),
+            Refused::Copy => wrong_engine(with_more),
+        }
+        text
+    }
+
+    #[track_caller]
+    fn assert_is(self, reason: Option<&RefusalReason>, what: &str) {
+        let is_same = match reason {
+            Some(RefusalReason::TooLarge(_)) => self == Refused::TooLarge,
+            Some(RefusalReason::Unknown(_)) => self == Refused::Unknown,
+            Some(RefusalReason::ByExifTool(_)) => self == Refused::ByExifTool,
+            Some(RefusalReason::Panicked(_)) => {
+                matches!(self, Refused::Panicked | Refused::PanickedLater)
+            }
+            Some(RefusalReason::Copy(_)) => self == Refused::Copy,
+            Some(RefusalReason::NotInSidecar) | None => false,
+        };
+        assert!(is_same, "{what}: {reason:?}");
+    }
+
+    /// The writers whose copies are made: ExifTool's alone when no copy of RawStride's was.
+    fn copies(self) -> Vec<SidecarWriter> {
+        match self {
+            Refused::Copy => vec![SidecarWriter::RawStride, SidecarWriter::ExifTool],
+            _ => vec![SidecarWriter::ExifTool],
+        }
+    }
+}
+
+fn all_right() {
+    panic_at(None);
+    right_engine();
+}
+
+/// The engine's bytes with a value that nobody asked for.
+fn with_more(bytes: Vec<u8>) -> Vec<u8> {
+    let text = String::from_utf8(bytes).unwrap();
+    let (before, after) = text.rsplit_once("</rdf:Description>").unwrap();
+    let more = "<photoshop:Source xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/'>x\
+                </photoshop:Source>";
+    format!("{before}{more}</rdf:Description>{after}").into_bytes()
+}
+
+/// A property with a text and a comment, which the engine does not change and ExifTool does.
+fn uneditable(id: &str, text: &str) -> String {
+    format!("<{id}>{text}<!--x--></{id}>")
+}
+
+/// One of the app's writes; its whole answer as text.
+type Write =
+    fn(&mut ExifTool, &Path, &EditOptions, &dyn ImageCheck, &Journal) -> Result<String, EditError>;
+
+/// The writes by name.
+const WRITES: [(&str, Write); 6] = [
+    ("rating", rating),
+    ("edits", edits),
+    ("position", matched),
+    ("template", template),
+    ("orientation", orientation),
+    ("capture time", capture_time),
+];
+
+fn rating(
+    tool: &mut ExifTool,
+    image: &Path,
+    options: &EditOptions,
+    checks: &dyn ImageCheck,
+    journal: &Journal,
+) -> Result<String, EditError> {
+    let change = RatingChange {
+        stars: Some(Some(4)),
+        label: Some(Some("Green".to_owned())),
+    };
+    let report = tool.write_rating_safely(image, &change, options, checks, journal)?;
+    Ok(format!("{report:?}"))
+}
+
+fn edits(
+    tool: &mut ExifTool,
+    image: &Path,
+    options: &EditOptions,
+    checks: &dyn ImageCheck,
+    journal: &Journal,
+) -> Result<String, EditError> {
+    let report =
+        tool.write_edits_safely(image, &[top_city("Our City")], options, checks, journal)?;
+    Ok(format!("{report:?}"))
+}
+
+fn matched(
+    tool: &mut ExifTool,
+    image: &Path,
+    options: &EditOptions,
+    checks: &dyn ImageCheck,
+    journal: &Journal,
+) -> Result<String, EditError> {
+    let edits = [Edit::MatchedPosition {
+        position: PositionEdit {
+            latitude: "59.5".to_owned(),
+            longitude: "-18.25".to_owned(),
+            altitude: None,
+        },
+        capture_time: ImageTime {
+            year: 2026,
+            month: 5,
+            day: 1,
+            hour: 10,
+            minute: 0,
+            second: 0,
+            nanosecond: 0,
+            zone: ImageZone::Missing,
+        },
+        keep_existing: false,
+    }];
+    let report = tool.write_edits_safely(image, &edits, options, checks, journal)?;
+    Ok(format!("{report:?}"))
+}
+
+fn template_of(fields: &[(&str, Value)]) -> TemplateFile {
+    let owned = |(id, value): &(&str, Value)| ((*id).to_owned(), value.clone());
+    TemplateFile::new(fields.iter().map(owned).collect(), Vec::new())
+}
+
+fn template(
+    tool: &mut ExifTool,
+    image: &Path,
+    options: &EditOptions,
+    checks: &dyn ImageCheck,
+    journal: &Journal,
+) -> Result<String, EditError> {
+    let template = template_of(&[("photoshop:Credit", text("Our Credit"))]);
+    let report = tool.apply_template_file_safely(image, &template, options, checks, journal)?;
+    Ok(format!("{report:?}"))
+}
+
+fn orientation(
+    tool: &mut ExifTool,
+    image: &Path,
+    options: &EditOptions,
+    checks: &dyn ImageCheck,
+    journal: &Journal,
+) -> Result<String, EditError> {
+    let report = tool.write_orientation_safely(image, 6, options, checks, journal)?;
+    Ok(format!("{report:?}"))
+}
+
+fn capture_time(
+    tool: &mut ExifTool,
+    image: &Path,
+    options: &EditOptions,
+    checks: &dyn ImageCheck,
+    journal: &Journal,
+) -> Result<String, EditError> {
+    let change = CaptureTimeChange {
+        expected: "2026:05:01 10:00:00".to_owned(),
+        shift_seconds: 3600,
+        zone_minutes: Some(120),
+    };
+    let report = tool.write_capture_time_safely(image, &change, options, checks, journal)?;
+    let is_written = matches!(
+        report,
+        CaptureTimeReport::Written { .. } | CaptureTimeReport::WrittenAndKept { .. }
+    );
+    assert!(is_written, "{report:?}");
+    Ok(format!("{report:?}"))
+}
+
+/// A folder whose RAW has a capture time.
+fn folder(tool: &mut ExifTool, name: &str) -> Folder {
+    let folder = Folder::new(name);
+    // A JPEG's bytes under the RAW's name.
+    let jpeg = folder.dir.join("made.jpg");
+    std::fs::write(&jpeg, SMALL).unwrap();
+    let answer = tool
+        .execute(&[
+            "-ExifIFD:DateTimeOriginal=2026:05:01 10:00:00".to_owned(),
+            "-overwrite_original".to_owned(),
+            jpeg.to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+    assert!(answer.contains("1 image files updated"), "{answer}");
+    std::fs::remove_file(&folder.raw).unwrap();
+    std::fs::rename(&jpeg, &folder.raw).unwrap();
+    folder
+}
+
+fn text_of(folder: &Folder) -> String {
+    String::from_utf8(bytes_of(folder).unwrap()).unwrap()
+}
+
+/// Nothing of a write is left in the folder, and the RAW is as it was.
+#[track_caller]
+fn assert_tidy(folder: &Folder, raw: &[u8], what: &str) {
+    folder.assert_clean(what);
+    assert!(
+        std::fs::read(&folder.raw).unwrap() == raw,
+        "{what}: the RAW"
+    );
+}
+
+const NO_REPORT: Report = Report {
+    kept: Vec::new(),
+    lost_positions: Vec::new(),
+    left: Vec::new(),
+    is_position_left: false,
+};
+
+/// Every property that [`WRITES`] change, in a form that the engine leaves to ExifTool.
+fn all_uneditable() -> String {
+    [
+        ("xmp:Rating", "1"),
+        ("photoshop:City", "Old"),
+        ("exif:GPSLatitude", "1,30.0N"),
+        ("exif:GPSLongitude", "2,30.0E"),
+        ("photoshop:Credit", "Old"),
+        ("tiff:Orientation", "1"),
+        ("exif:DateTimeOriginal", "2026-05-01T10:00:00"),
+    ]
+    .map(|(id, text)| match id {
+        "tiff:Orientation" => uneditable(id, text).replacen(
+            "<tiff:Orientation>",
+            "<tiff:Orientation xmlns:tiff='http://ns.adobe.com/tiff/1.0/'>",
+            1,
+        ),
+        _ => uneditable(id, text),
+    })
+    .concat()
+}
+
+/// RawStride writes when it is chosen and can. What it does not change is there byte for byte; ExifTool
+/// would have written the whole file in its own form.
+#[test]
+fn every_write_can_be_rawstrides() {
+    let mut tool = exiftool();
+    let folder = folder(&mut tool, "takeover-own");
+    let raw = std::fs::read(&folder.raw).unwrap();
+    let theirs = "<z:Own   z:a = '1' >\n<!-- theirs --></z:Own>";
+    let start = sidecar(theirs);
+    for (name, write) in WRITES {
+        for start in [None, Some(&start)] {
+            let what = format!("{name}, {}", start.is_some());
+            put(&folder, start.map(String::as_bytes));
+            let copies = copies();
+            let answer = write(
+                &mut tool,
+                &folder.raw,
+                &own(),
+                &NoImageCheck,
+                &folder.journal,
+            );
+            assert!(answer.unwrap().contains("Written"), "{what}");
+            assert_eq!(*copies.borrow(), [SidecarWriter::RawStride], "{what}");
+            let note = WriteNote {
+                writer: Some(SidecarWriter::RawStride),
+                refusal: None,
+                report: NO_REPORT,
+            };
+            assert_eq!(taken(&mut tool), Some(note), "{what}");
+            assert_eq!(taken(&mut tool), None, "{what}");
+            assert_eq!(text_of(&folder).contains(theirs), start.is_some(), "{what}");
+            assert_tidy(&folder, &raw, &what);
+
+            // Once more: there is nothing to write, except that the time moves again.
+            if name != "capture time" {
+                let written = bytes_of(&folder);
+                let answer = write(
+                    &mut tool,
+                    &folder.raw,
+                    &own(),
+                    &NoImageCheck,
+                    &folder.journal,
+                );
+                assert!(answer.unwrap().contains("Unchanged"), "{what}");
+                let note = taken(&mut tool).unwrap();
+                assert_eq!((note.writer, note.refusal), (None, None), "{what}");
+                assert!(bytes_of(&folder) == written, "{what}");
+            }
+        }
+    }
+}
+
+/// After every refusal ExifTool makes the write, and the sidecar is byte for byte the one that it
+/// makes when it is chosen; so is the answer.
+#[test]
+fn every_refused_write_is_made_by_exiftool() {
+    let mut tool = exiftool();
+    let folder = folder(&mut tool, "takeover-refused");
+    let raw = std::fs::read(&folder.raw).unwrap();
+    for (name, write) in WRITES {
+        for refused in REFUSED {
+            let bodies = match refused {
+                Refused::ByExifTool => vec![Some(all_uneditable())],
+                Refused::TooLarge | Refused::Unknown => vec![Some(String::new())],
+                _ => vec![None, Some(all_uneditable().replace("<!--x-->", ""))],
+            };
+            for body in bodies {
+                let what = format!("{name}, {refused:?}, {}", body.is_some());
+                let start = refused.start(body.as_deref().unwrap_or_default());
+                let start = body.map(|_| start.as_bytes().to_vec());
+                let mut results = Vec::new();
+                for writer in [SidecarWriter::ExifTool, SidecarWriter::RawStride] {
+                    put(&folder, start.as_deref());
+                    let copies = copies();
+                    let answer = write(
+                        &mut tool,
+                        &folder.raw,
+                        &options(writer),
+                        &NoImageCheck,
+                        &folder.journal,
+                    );
+                    let answer = answer.unwrap_or_else(|error| panic!("{what}: {error}"));
+                    assert!(answer.contains("Written"), "{what}: {answer}");
+                    let note = taken(&mut tool).unwrap();
+                    assert_eq!(note.writer, Some(SidecarWriter::ExifTool), "{what}");
+                    assert_eq!(note.report, NO_REPORT, "{what}");
+                    if writer == SidecarWriter::RawStride {
+                        refused.assert_is(note.refusal.as_ref(), &what);
+                        assert_eq!(*copies.borrow(), refused.copies(), "{what}");
+                    } else {
+                        assert_eq!(note.refusal, None, "{what}");
+                        assert_eq!(*copies.borrow(), [SidecarWriter::ExifTool], "{what}");
+                    }
+                    assert_tidy(&folder, &raw, &what);
+                    results.push((answer, bytes_of(&folder)));
+                }
+                assert_eq!(results[0].0, results[1].0, "{what}");
+                assert!(results[0].1 == results[1].1, "{what}: the sidecar");
+                assert!(results[0].1 != start, "{what}");
+                all_right();
+            }
+        }
+    }
+}
+
+/// A failure is the write's answer: ExifTool makes no attempt, and nothing is noted.
+#[test]
+fn no_failure_is_followed_by_exiftool() {
+    let mut tool = exiftool();
+    let folder = folder(&mut tool, "takeover-failed");
+    let raw = std::fs::read(&folder.raw).unwrap();
+    let start = sidecar("");
+    let start = start.as_bytes();
+    for (name, write) in WRITES {
+        for failure in [
+            "disk",
+            "stopped",
+            "stopped later",
+            "copy",
+            "copy gone",
+            "sidecar",
+        ] {
+            let what = format!("{name}, {failure}");
+            put(&folder, Some(start));
+            // A note that must not stay.
+            tool.note_write(WriteNote {
+                writer: Some(SidecarWriter::ExifTool),
+                refusal: None,
+                report: NO_REPORT,
+            });
+            no_hooks();
+            let sidecar = folder.sidecar.clone();
+            match failure {
+                "disk" => no_room(),
+                "stopped" => stop_exiftool(Step::ReadBack),
+                "stopped later" => stop_exiftool(Step::Begun),
+                "copy" => on_copy(Step::ReadBack, |copy| std::fs::write(copy, "x").unwrap()),
+                "copy gone" => on_copy(Step::ReadBack, |copy| std::fs::remove_file(copy).unwrap()),
+                _ => on_copy(Step::ReadBack, move |_| {
+                    std::fs::remove_file(&sidecar).unwrap()
+                }),
+            }
+            let other = Other::new(|_| {});
+            let result = write(&mut tool, &folder.raw, &own(), &other, &folder.journal);
+            no_hooks();
+            let Err(EditError::Write(error)) = result else {
+                panic!("{what}: {result:?}")
+            };
+            assert_eq!(other.attempts.get(), 1, "{what}: {error}");
+            assert_eq!(taken(&mut tool), None, "{what}");
+            assert_tidy(&folder, &raw, &what);
+            let left = (failure != "sidecar").then_some(start);
+            assert!(bytes_of(&folder).as_deref() == left, "{what}");
+            if tool.is_broken() {
+                tool = exiftool();
+            }
+        }
+    }
+}
+
+/// ExifTool's own attempt after a refusal fails: that is the answer, and nothing is noted.
+#[test]
+fn both_writers_may_say_no() {
+    let mut tool = exiftool();
+    let folder = folder(&mut tool, "takeover-both");
+    let raw = std::fs::read(&folder.raw).unwrap();
+    // ExifTool warns of this list's type when the property is set, and its copy is not accepted.
+    let licensor = "plus:Licensor";
+    let start = Refused::Copy.start(&list(
+        licensor,
+        &["<plus:LicensorName>N</plus:LicensorName>"],
+    ));
+    put(&folder, Some(start.as_bytes()));
+    let name = StructValue {
+        fields: vec![("plus:LicensorName".to_owned(), text("New"))],
+    };
+    let copies = copies();
+    let result = tool.write_edits_safely(
+        &folder.raw,
+        &[whole_property(licensor, Value::StructList(vec![name]))],
+        &own(),
+        &NoImageCheck,
+        &folder.journal,
+    );
+    all_right();
+    let Err(EditError::Write(error)) = result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(*copies.borrow(), Refused::Copy.copies(), "{error}");
+    assert_eq!(taken(&mut tool), None);
+    assert!(bytes_of(&folder).as_deref() == Some(start.as_bytes()));
+    assert_tidy(&folder, &raw, "a warning");
+
+    // ExifTool stops at its own copy.
+    let start = Refused::Unknown.start("");
+    put(&folder, Some(start.as_bytes()));
+    stop_exiftool(Step::Begun);
+    let other = Other::new(|_| {});
+    let result = rating(&mut tool, &folder.raw, &own(), &other, &folder.journal);
+    no_hooks();
+    assert!(matches!(result, Err(EditError::Write(_))), "{result:?}");
+    assert_eq!(other.attempts.get(), 1);
+    assert_eq!(taken(&mut tool), None);
+    assert!(bytes_of(&folder).as_deref() == Some(start.as_bytes()));
+    assert_tidy(&folder, &raw, "stopped");
+}
+
+/// The values of the sidecar as a write reads them.
+fn now(tool: &mut ExifTool, folder: &Folder) -> Metadata {
+    planned(tool, folder, |_| {}).1
+}
+
+fn entries(metadata: &Metadata, id: &str) -> EntriesRead {
+    EntriesRead::clone(metadata.entries_read(id).unwrap())
+}
+
+#[track_caller]
+fn edit(
+    tool: &mut ExifTool,
+    folder: &Folder,
+    edits: &[Edit],
+    what: &str,
+) -> (EditReport, WriteNote) {
+    let result =
+        tool.write_edits_safely(&folder.raw, edits, &own(), &NoImageCheck, &folder.journal);
+    let report = result.unwrap_or_else(|error| panic!("{what}: {error}"));
+    folder.assert_clean(what);
+    (report, taken(tool).expect(what))
+}
+
+#[track_caller]
+fn assert_left(note: &WriteNote, expected: &[(&str, LeftReason)], what: &str) {
+    let mut left = Vec::new();
+    for list in &note.report.left {
+        assert_eq!((&list.texts, list.field), (&Vec::new(), None), "{what}");
+        left.push((list.property, list.reason));
+    }
+    assert_eq!(left, expected, "{what}");
+    assert_eq!(note.report.kept, [], "{what}");
+}
+
+/// A field with a text.
+fn field(id: &str, value: &str) -> StructValue {
+    StructValue {
+        fields: vec![(id.to_owned(), text(value))],
+    }
+}
+
+/// Each property with a detail that ExifTool would lose, at every depth, and its change.
+fn with_details() -> Vec<(&'static str, &'static str, String, Value)> {
+    let seat = "<z:Seat>7</z:Seat>";
+    let person = |inner: &str| {
+        format!(
+            "<Iptc4xmpExt:PersonName><rdf:Alt><rdf:li xml:lang='x-default'>P</rdf:li></rdf:Alt>\
+             </Iptc4xmpExt:PersonName>{inner}"
+        )
+    };
+    let name = StructValue {
+        fields: vec![(
+            "Iptc4xmpExt:PersonName".to_owned(),
+            languages(&[("x-default", "New")]),
+        )],
+    };
+    let cv = format!("<Iptc4xmpExt:CvTermId>https://example.com/a</Iptc4xmpExt:CvTermId>{seat}");
+    let title = StructValue {
+        fields: vec![(
+            "Iptc4xmpExt:AOTitle".to_owned(),
+            languages(&[("x-default", "New")]),
+        )],
+    };
+    let places = Value::StructList(vec![city("New"), city("B")]);
+    let contact = |more: &str| {
+        format!(
+            "<{CONTACT} rdf:parseType='Resource'><{CONTACT_CITY}>A</{CONTACT_CITY}>{more}</{CONTACT}>"
+        )
+    };
+    let unreadable = "<Iptc4xmpExt:AODateCreated>1880-1890</Iptc4xmpExt:AODateCreated>\
+                      <Iptc4xmpExt:AOSource>S</Iptc4xmpExt:AOSource>";
+    vec![
+        (
+            "the first place",
+            CREATED,
+            list(
+                CREATED,
+                &[&place("A", "7"), "<Iptc4xmpExt:City>B</Iptc4xmpExt:City>"],
+            ),
+            places.clone(),
+        ),
+        (
+            "a later place",
+            SHOWN,
+            list(
+                SHOWN,
+                &["<Iptc4xmpExt:City>A</Iptc4xmpExt:City>", &place("B", "7")],
+            ),
+            places,
+        ),
+        (
+            "a person",
+            PERSONS,
+            list(PERSONS, &[&person(seat)]),
+            Value::StructList(vec![name.clone()]),
+        ),
+        (
+            "a list inside a person",
+            PERSONS,
+            list(PERSONS, &[&person(&list(TRAITS, &[&cv]))]),
+            Value::StructList(vec![name]),
+        ),
+        (
+            "an artwork",
+            ARTWORKS,
+            list(
+                ARTWORKS,
+                &[&format!(
+                    "<Iptc4xmpExt:AOSource>S</Iptc4xmpExt:AOSource>{seat}"
+                )],
+            ),
+            Value::StructList(vec![title.clone()]),
+        ),
+        (
+            "an unreadable date in an artwork",
+            ARTWORKS,
+            list(ARTWORKS, &[unreadable]),
+            Value::StructList(vec![title]),
+        ),
+        (
+            "the contact info",
+            CONTACT,
+            contact("<z:Seat>7</z:Seat>"),
+            Value::Struct(field(CONTACT_CITY, "New")),
+        ),
+        (
+            "a structure in the contact info",
+            CONTACT,
+            contact("<z:Row rdf:parseType='Resource'><z:Seat>7</z:Seat></z:Row>"),
+            Value::Struct(field(CONTACT_CITY, "New")),
+        ),
+    ]
+}
+
+/// A detail that RawStride does not know stays after every refusal, at every depth, and the rest is
+/// written; when the property is cleared as a whole it goes (Q-E40).
+#[test]
+fn a_detail_that_exiftool_would_lose_stays_after_every_refusal() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-details");
+    for (name, id, body, value) in with_details() {
+        for refused in REFUSED {
+            let what = format!("{name}, {refused:?}");
+            let start = refused.start(&format!("{body}{}", uneditable(TOP_CITY, "Old")));
+            put(&folder, Some(start.as_bytes()));
+            if refused == Refused::Copy {
+                // The engine changes the city there.
+                put(&folder, Some(start.replace("<!--x-->", "").as_bytes()));
+            }
+            let window = now(&mut tool, &folder);
+            let old = entries(&window, id);
+            // Said to come from the old entries, so that RawStride itself would keep the detail.
+            let change = match value.clone() {
+                Value::StructList(entries) => {
+                    let entries = entries.into_iter().enumerate();
+                    numbered(
+                        &window,
+                        id,
+                        entries.map(|(n, entry)| (entry, Some(n))).collect(),
+                    )
+                }
+                value => whole_property(id, value),
+            };
+            let (report, note) = edit(&mut tool, &folder, &[change, top_city("X")], &what);
+            assert!(report.report.kept().is_none(), "{what}");
+            refused.assert_is(note.refusal.as_ref(), &what);
+            assert_eq!(note.writer, Some(SidecarWriter::ExifTool), "{what}");
+            // RawStride had looked at the changes, and the inner list was not said to be removed.
+            let is_told = matches!(refused, Refused::ByExifTool | Refused::Copy);
+            let reason = if is_told && name == "a list inside a person" {
+                LeftReason::NoPair
+            } else {
+                LeftReason::WouldBeLost
+            };
+            assert_left(&note, &[(id, reason)], &what);
+            assert!(!note.report.is_position_left, "{what}");
+            let after = now(&mut tool, &folder);
+            assert_eq!(entries(&after, id), old, "{what}");
+            assert_eq!(after.get(TOP_CITY).unwrap().value, text("X"), "{what}");
+
+            // Cleared as a whole; the contact info also by its last field that is shown.
+            let start = bytes_of(&folder);
+            let mut clears = vec![clear(id)];
+            if id == CONTACT {
+                clears.push(Edit::Clear {
+                    property: id.to_owned(),
+                    field: Some(CONTACT_CITY.to_owned()),
+                });
+            }
+            for clear in clears {
+                put(&folder, start.as_deref());
+                let (_, note) = edit(&mut tool, &folder, &[clear, top_city("Y")], &what);
+                assert_left(&note, &[], &what);
+                let after = now(&mut tool, &folder);
+                assert_eq!(after.entries_read(id), None, "{what}");
+                assert_eq!(after.get(TOP_CITY).unwrap().value, text("Y"), "{what}");
+            }
+            all_right();
+        }
+    }
+}
+
+/// A known text that is only empty is nothing to lose: ExifTool writes the property.
+#[test]
+fn an_empty_known_text_is_no_reason_to_leave_a_list() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-empty");
+    let a = "<Iptc4xmpExt:City>A</Iptc4xmpExt:City>\
+             <Iptc4xmpExt:Sublocation></Iptc4xmpExt:Sublocation>";
+    let art = "<Iptc4xmpExt:AOSource>S</Iptc4xmpExt:AOSource>\
+               <Iptc4xmpExt:AODateCreated></Iptc4xmpExt:AODateCreated>";
+    let source = field("Iptc4xmpExt:AOSource", "New");
+    for (id, body, value) in [
+        (SHOWN, list(SHOWN, &[a]), city("New")),
+        (ARTWORKS, list(ARTWORKS, &[art]), source),
+    ] {
+        for refused in [Refused::Unknown, Refused::Copy] {
+            let what = format!("{id}, {refused:?}");
+            put(&folder, Some(refused.start(&body).as_bytes()));
+            let window = now(&mut tool, &folder);
+            assert!(!entries(&window, id).entries[0].empty.is_empty(), "{what}");
+            let change = numbered(&window, id, vec![(value.clone(), Some(0))]);
+            let (_, note) = edit(&mut tool, &folder, &[change], &what);
+            all_right();
+            refused.assert_is(note.refusal.as_ref(), &what);
+            assert_left(&note, &[], &what);
+            assert_eq!(
+                entries(&now(&mut tool, &folder), id).entries[0].value,
+                value
+            );
+        }
+    }
+}
+
+/// The image's position and the first place's, as ExifTool gives them.
+fn positions(tool: &mut ExifTool, folder: &Folder) -> [Option<String>; 2] {
+    let file = tool.read_sidecar(&folder.sidecar).unwrap();
+    let place = file
+        .get("XMP-iptcExt:LocationCreated")
+        .and_then(|places| places.get(0))
+        .and_then(|first| first.get("GPSLatitude"));
+    [file.get("XMP-exif:GPSLatitude"), place].map(|json| json.and_then(scalar_text))
+}
+
+/// When the places are left the image's position is left too, whatever refused the write: set,
+/// removed, or only in the place.
+#[test]
+fn the_position_is_left_with_the_places() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-position");
+    let seat = place("A", "7");
+    let both = format!("{AT}{}", list(CREATED, &[&format!("{seat}{AT}")]));
+    let in_place = list(CREATED, &[&format!("{seat}{AT}")]);
+    let none = list(CREATED, &[&seat]);
+    let remove = Edit::Position {
+        position: None,
+        keep_other: false,
+    };
+    let set = position("3", "4", Some("5"));
+    for (name, body, change, is_asked) in [
+        ("set", &both, &set, true),
+        ("set in a place", &in_place, &set, true),
+        ("set without one", &none, &set, true),
+        ("removed", &both, &remove, true),
+        ("removed from a place", &in_place, &remove, true),
+    ] {
+        for refused in REFUSED {
+            let what = format!("{name}, {refused:?}");
+            let mut start = refused.start(&format!("{body}{}", uneditable(TOP_CITY, "Old")));
+            if refused == Refused::Copy {
+                start = start.replace("<!--x-->", "");
+            }
+            put(&folder, Some(start.as_bytes()));
+            let old = positions(&mut tool, &folder);
+            let old_place = entries(&now(&mut tool, &folder), CREATED);
+            let (_, note) = edit(&mut tool, &folder, &[change.clone(), top_city("X")], &what);
+            refused.assert_is(note.refusal.as_ref(), &what);
+            assert_left(&note, &[(CREATED, LeftReason::WouldBeLost)], &what);
+            assert_eq!(note.report.is_position_left, is_asked, "{what}");
+            assert_eq!(note.report.lost_positions, [], "{what}");
+            assert_eq!(positions(&mut tool, &folder), old, "{what}");
+            let after = now(&mut tool, &folder);
+            assert_eq!(entries(&after, CREATED), old_place, "{what}");
+            assert_eq!(after.get(TOP_CITY).unwrap().value, text("X"), "{what}");
+
+            // The position alone: nothing is left to write, and that is still told.
+            let mut start = refused.start(body);
+            if refused == Refused::ByExifTool {
+                let nested = "<z:Seat>7</z:Seat>";
+                start = start.replace(nested, "<z:Seat>7<!--x--></z:Seat>");
+                start = start.replace("1,30.0N<", "1,30.0N<!--x--><");
+            }
+            put(&folder, Some(start.as_bytes()));
+            let (report, note) = edit(&mut tool, &folder, std::slice::from_ref(change), &what);
+            all_right();
+            if note.refusal.is_none() {
+                // Nothing there was in a form that the engine does not change.
+                assert_eq!(refused, Refused::ByExifTool, "{what}");
+                continue;
+            }
+            assert_eq!(report.report, WriteReport::Unchanged, "{what}");
+            assert_eq!(report.notices, [], "{what}");
+            assert_eq!(note.writer, None, "{what}");
+            assert!(note.report.is_position_left, "{what}");
+            assert_left(&note, &[(CREATED, LeftReason::WouldBeLost)], &what);
+            assert!(
+                bytes_of(&folder).as_deref() == Some(start.as_bytes()),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// A list that another program changed after the edit was begun is left by ExifTool too, and the
+/// position with it, whether or not RawStride came to look at it before it refused.
+#[test]
+fn a_changed_list_is_left_after_every_refusal() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-changed");
+    let of = |city: &str| {
+        let places = list(CREATED, &[&format!("<{CITY}>{city}</{CITY}>{AT}")]);
+        format!("{AT}{places}{}", uneditable(TOP_CITY, "Old"))
+    };
+    put(&folder, Some(sidecar(&of("A")).as_bytes()));
+    let window = now(&mut tool, &folder);
+    let change = numbered(&window, CREATED, vec![(city("X"), Some(0))]);
+    for refused in REFUSED {
+        let what = format!("{refused:?}");
+        let mut start = refused.start(&of("Theirs"));
+        if refused == Refused::Copy {
+            start = start.replace("<!--x-->", "");
+        }
+        put(&folder, Some(start.as_bytes()));
+        let old = entries(&now(&mut tool, &folder), CREATED);
+        let at = positions(&mut tool, &folder);
+        assert!(at[0].is_some() && at[0] == at[1], "{what}");
+        let edits = [change.clone(), position("3", "4", None), top_city("X")];
+        let (_, note) = edit(&mut tool, &folder, &edits, &what);
+        all_right();
+        refused.assert_is(note.refusal.as_ref(), &what);
+        assert_left(&note, &[(CREATED, LeftReason::Changed)], &what);
+        assert!(note.report.is_position_left, "{what}");
+        let after = now(&mut tool, &folder);
+        assert_eq!(entries(&after, CREATED), old, "{what}");
+        assert_eq!(positions(&mut tool, &folder), at, "{what}");
+        assert_eq!(after.get(TOP_CITY).unwrap().value, text("X"), "{what}");
+    }
+}
+
+/// The new plan is made from the image's values without the lists that are left: the list with
+/// qualifiers stays as it is and is told of, and the other changes are written.
+#[test]
+fn the_new_plan_has_every_other_change_and_its_notices() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-plan");
+    let qualified = "<dc:subject><rdf:Bag><rdf:li rdf:parseType='Resource'>\
+                     <rdf:value>one</rdf:value><z:Id>1</z:Id></rdf:li></rdf:Bag></dc:subject>";
+    let body = format!(
+        "{qualified}{}{}",
+        list(CREATED, &[&place("A", "7")]),
+        list(SHOWN, &["<Iptc4xmpExt:City>S</Iptc4xmpExt:City>"])
+    );
+    for refused in [Refused::Unknown, Refused::Panicked, Refused::Copy] {
+        let what = format!("{refused:?}");
+        put(&folder, Some(refused.start(&body).as_bytes()));
+        let edits = [
+            whole_property("dc:subject", texts(&["two"])),
+            whole_property(CREATED, Value::StructList(vec![city("X")])),
+            whole_property(SHOWN, Value::StructList(vec![city("Y")])),
+            whole_property("dc:title", languages(&[("x-default", "T")])),
+            top_city("X"),
+        ];
+        let (report, note) = edit(&mut tool, &folder, &edits, &what);
+        all_right();
+        refused.assert_is(note.refusal.as_ref(), &what);
+        let [left] = &note.report.left[..] else {
+            panic!("{what}: {note:?}")
+        };
+        assert_eq!(left.property, CREATED, "{what}");
+        let kept = WriteNotice::QualifiersKept {
+            property: "dc:subject".to_owned(),
+        };
+        assert_eq!(report.notices, [kept], "{what}");
+        let now_there = now(&mut tool, &folder);
+        assert!(text_of(&folder).contains("<z:Id>1</z:Id>"), "{what}");
+        assert!(text_of(&folder).contains("<z:Seat>7</z:Seat>"), "{what}");
+        assert_eq!(entries(&now_there, SHOWN).entries[0].value, city("Y"));
+        assert_eq!(now_there.get(TOP_CITY).unwrap().value, text("X"), "{what}");
+        assert!(now_there.get("dc:title").is_some(), "{what}");
+    }
+}
+
+/// Every list with a detail to lose is left, not only one, and the image's position is written when
+/// the places are not among them.
+#[test]
+fn several_lists_are_left_and_the_position_is_written() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-several");
+    let of = |wanted: &str| {
+        let mut all = with_details().into_iter();
+        let (_, id, body, value) = all.find(|(name, ..)| *name == wanted).unwrap();
+        (id, body, value)
+    };
+    let (person, artwork) = (of("a person"), of("an artwork"));
+    let place = list(CREATED, &[&format!("<{CITY}>A</{CITY}>{AT}")]);
+    let body = format!("{}{}{AT}{place}", person.1, artwork.1);
+    for refused in [Refused::Unknown, Refused::Panicked, Refused::Copy] {
+        let what = format!("{refused:?}");
+        put(&folder, Some(refused.start(&body).as_bytes()));
+        let old = now(&mut tool, &folder);
+        let at = positions(&mut tool, &folder);
+        let edits = [
+            whole_property(person.0, person.2.clone()),
+            whole_property(artwork.0, artwork.2.clone()),
+            position("3", "4", None),
+        ];
+        let (_, note) = edit(&mut tool, &folder, &edits, &what);
+        all_right();
+        refused.assert_is(note.refusal.as_ref(), &what);
+        let mut left: Vec<_> = note.report.left.iter().map(|list| list.property).collect();
+        left.sort_unstable();
+        let mut expected = [person.0, artwork.0];
+        expected.sort_unstable();
+        assert_eq!(left, expected, "{what}");
+        assert!(!note.report.is_position_left, "{what}");
+        let after = now(&mut tool, &folder);
+        for id in expected {
+            assert_eq!(entries(&after, id), entries(&old, id), "{what}");
+        }
+        let new = positions(&mut tool, &folder);
+        assert!(new[0] != at[0] && new[0] == new[1], "{what}: {new:?}");
+    }
+}
+
+/// A change after RawStride's reading, before its refusal, is one between the attempts too: ExifTool
+/// compares the sidecar with the one that the values were read from.
+#[test]
+fn a_change_before_the_refusal_is_seen_by_exiftool() {
+    let mut tool = exiftool();
+    let folder = folder(&mut tool, "takeover-before");
+    let theirs = sidecar("<photoshop:Headline>Theirs</photoshop:Headline>");
+    for (name, write) in WRITES {
+        for start in [None, Some(sidecar(""))] {
+            let what = format!("{name}, {}", start.is_some());
+            put(&folder, start.as_deref().map(str::as_bytes));
+            let (path, text, is_first) = (folder.sidecar.clone(), theirs.clone(), Cell::new(true));
+            wrong_engine(move |bytes| {
+                if !is_first.replace(false) {
+                    return bytes;
+                }
+                std::fs::write(&path, &text).unwrap();
+                vec![b' '; MAX_WRITTEN_BYTES + 1]
+            });
+            let result = write(
+                &mut tool,
+                &folder.raw,
+                &own(),
+                &NoImageCheck,
+                &folder.journal,
+            );
+            all_right();
+            assert!(result.unwrap().contains("Written"), "{what}");
+            assert!(tool.take_started_over(), "{what}");
+            let note = taken(&mut tool).unwrap();
+            assert_eq!(note.writer, Some(SidecarWriter::RawStride), "{what}");
+            assert!(text_of(&folder).contains(">Theirs<"), "{what}");
+        }
+    }
+}
+
+/// ExifTool takes the positions of the later places away when it writes the places. That is told also
+/// when the refusal came before RawStride looked at them, and not of an entry that was removed.
+#[test]
+fn a_later_places_lost_position_is_told_after_every_refusal() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-lost");
+    let of = |city: &str| format!("<{CITY}>{city}</{CITY}>{AT}");
+    let body = format!(
+        "{}{}",
+        list(CREATED, &[&of("A"), &of("B")]),
+        uneditable(TOP_CITY, "Old")
+    );
+    for refused in REFUSED {
+        // The last time the places are cleared first: what is written then is new.
+        for (keeps_b, is_cleared) in [(true, false), (false, false), (true, true)] {
+            let what = format!("{refused:?}, {keeps_b}, {is_cleared}");
+            let mut start = refused.start(&body);
+            if refused == Refused::Copy {
+                start = start.replace("<!--x-->", "");
+            }
+            put(&folder, Some(start.as_bytes()));
+            let mut places = vec![city("X")];
+            if keeps_b {
+                places.push(city("B"));
+            }
+            let edits = [
+                clear(CREATED),
+                whole_property(CREATED, Value::StructList(places)),
+                top_city("X"),
+            ];
+            let edits = &edits[usize::from(!is_cleared)..];
+            let (_, note) = edit(&mut tool, &folder, edits, &what);
+            all_right();
+            refused.assert_is(note.refusal.as_ref(), &what);
+            assert_left(&note, &[], &what);
+            let lost = &note.report.lost_positions;
+            if keeps_b && !is_cleared {
+                assert_eq!(lost.len(), 1, "{what}: {lost:?}");
+                assert_eq!(lost[0].texts, ["B"], "{what}");
+                assert_eq!(lost[0].details.len(), 2, "{what}");
+            } else {
+                assert_eq!(lost.len(), 0, "{what}: {lost:?}");
+            }
+            let places = entries(&now(&mut tool, &folder), CREATED);
+            assert_eq!(places.entries.len(), if keeps_b { 2 } else { 1 }, "{what}");
+            if keeps_b {
+                assert_eq!(places.entries[1].value, city("B"), "{what}");
+            }
+        }
+    }
+}
+
+/// A template sets the City of the first place, and a later place has only a detail that RawStride
+/// does not know: RawStride keeps that place; after a refusal the places are left; ExifTool alone
+/// writes as it always has.
+#[test]
+fn a_template_keeps_a_place_that_shows_no_text() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-template");
+    let detail = "<z:Seat>7</z:Seat>";
+    let body = list(CREATED, &["<Iptc4xmpExt:City>A</Iptc4xmpExt:City>", detail]);
+    let template = template_of(&[
+        ("photoshop:Credit", text("Us")),
+        (CREATED, Value::StructList(vec![city("X")])),
+    ]);
+    {
+        let mut apply = |options: &EditOptions| {
+            let checks = &NoImageCheck;
+            tool.apply_template_file_safely(
+                &folder.raw,
+                &template,
+                options,
+                checks,
+                &folder.journal,
+            )
+            .unwrap();
+            taken(&mut tool).unwrap()
+        };
+        let start = sidecar(&body);
+        put(&folder, Some(start.as_bytes()));
+        let note = apply(&own());
+        assert_eq!(note.writer, Some(SidecarWriter::RawStride));
+        assert!(text_of(&folder).contains(detail));
+        assert_eq!(note.report.left, []);
+        assert!(text_of(&folder).contains(">X<"));
+
+        for refused in [Refused::Unknown, Refused::Panicked, Refused::Copy] {
+            put(&folder, Some(refused.start(&body).as_bytes()));
+            let note = apply(&own());
+            all_right();
+            refused.assert_is(note.refusal.as_ref(), "a template");
+            assert_eq!(note.report.left.len(), 1);
+            let now = text_of(&folder);
+            assert!(now.contains(detail) && now.contains(">A<") && now.contains(">Us<"));
+        }
+
+        put(&folder, Some(start.as_bytes()));
+        let note = apply(&EditOptions::default());
+        assert_eq!(note.writer, Some(SidecarWriter::ExifTool));
+        assert_eq!((note.refusal, note.report), (None, NO_REPORT));
+        let now = text_of(&folder);
+        assert!(!now.contains(detail) && now.contains(">X<"));
+    }
+}
+
+/// Another program saves the sidecar between RawStride's attempt and ExifTool's: the write starts
+/// over once, with RawStride again. Its change stays.
+#[test]
+fn a_change_between_the_attempts_starts_the_write_over_once() {
+    let mut tool = exiftool();
+    let folder = folder(&mut tool, "takeover-between");
+    let raw = std::fs::read(&folder.raw).unwrap();
+    let theirs = sidecar("<photoshop:Headline>Theirs</photoshop:Headline>");
+    for (name, write) in WRITES {
+        for start in [None, Some(sidecar(""))] {
+            for is_right_then in [true, false] {
+                let what = format!("{name}, {}, {is_right_then}", start.is_some());
+                put(&folder, start.as_deref().map(str::as_bytes));
+                wrong_engine(with_more);
+                let copies = copies();
+                let other = Other::new(|attempt| {
+                    if attempt == 2 {
+                        std::fs::write(&folder.sidecar, &theirs).unwrap();
+                        if is_right_then {
+                            right_engine();
+                        }
+                    }
+                });
+                let result = write(&mut tool, &folder.raw, &own(), &other, &folder.journal);
+                all_right();
+                assert!(result.unwrap().contains("Written"), "{what}");
+                assert!(tool.take_started_over(), "{what}");
+                let (r, e) = (SidecarWriter::RawStride, SidecarWriter::ExifTool);
+                let expected = if is_right_then {
+                    vec![r, e, r]
+                } else {
+                    vec![r, e, r, e]
+                };
+                assert_eq!(*copies.borrow(), expected, "{what}");
+                let note = taken(&mut tool).unwrap();
+                assert_eq!(note.writer.as_ref(), expected.last(), "{what}");
+                assert_eq!(note.refusal.is_none(), is_right_then, "{what}");
+                assert!(text_of(&folder).contains(">Theirs<"), "{what}");
+                assert_tidy(&folder, &raw, &what);
+            }
+
+            // Between the attempts of the new start too: the sidecar is the other program's.
+            let what = format!("{name}, {}, twice", start.is_some());
+            put(&folder, start.as_deref().map(str::as_bytes));
+            wrong_engine(with_more);
+            let other = Other::new(|attempt| {
+                if attempt % 2 == 0 {
+                    let text = theirs.replace("Theirs", &format!("Theirs {attempt}"));
+                    std::fs::write(&folder.sidecar, text).unwrap();
+                }
+            });
+            let result = write(&mut tool, &folder.raw, &own(), &other, &folder.journal);
+            all_right();
+            let Err(EditError::Write(error)) = result else {
+                panic!("{what}: {result:?}")
+            };
+            assert_eq!(error.meanwhile, Some(Meanwhile::Changed), "{what}");
+            assert_eq!(other.attempts.get(), 4, "{what}");
+            assert_eq!(taken(&mut tool), None, "{what}");
+            assert!(text_of(&folder).contains(">Theirs 4<"), "{what}");
+            assert_tidy(&folder, &raw, &what);
+        }
+
+        // Removed between the attempts: none is made.
+        put(&folder, Some(sidecar("").as_bytes()));
+        wrong_engine(with_more);
+        let other = Other::new(|attempt| {
+            if attempt == 2 {
+                std::fs::remove_file(&folder.sidecar).unwrap();
+            }
+        });
+        let result = write(&mut tool, &folder.raw, &own(), &other, &folder.journal);
+        all_right();
+        assert!(result.is_err(), "{name}");
+        assert_eq!(other.attempts.get(), 2, "{name}");
+        assert_eq!(taken(&mut tool), None, "{name}");
+        assert_eq!(bytes_of(&folder), None, "{name}");
+        assert_tidy(&folder, &raw, name);
+    }
+}
+
+/// The new start's own reading decides what is left: the detail that another program added between
+/// the attempts stays.
+#[test]
+fn a_detail_added_between_the_attempts_stays() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-added");
+    let plain = "<Iptc4xmpExt:City>A</Iptc4xmpExt:City>";
+    put(&folder, Some(sidecar(&list(SHOWN, &[plain])).as_bytes()));
+    wrong_engine(with_more);
+    let other = Other::new(|attempt| {
+        if attempt == 2 {
+            let theirs = sidecar(&list(SHOWN, &[&place("A", "7")]));
+            std::fs::write(&folder.sidecar, theirs).unwrap();
+        }
+    });
+    let edits = [
+        whole_property(SHOWN, Value::StructList(vec![city("X")])),
+        top_city("X"),
+    ];
+    tool.write_edits_safely(&folder.raw, &edits, &own(), &other, &folder.journal)
+        .unwrap();
+    all_right();
+    assert_eq!(other.attempts.get(), 4);
+    assert_left(
+        &taken(&mut tool).unwrap(),
+        &[(SHOWN, LeftReason::NoPair)],
+        "added",
+    );
+    let now = text_of(&folder);
+    assert!(now.contains("<z:Seat>7</z:Seat>") && now.contains(">X<"));
+}
+
+/// The sidecar keeps the name it has in the folder.
+#[test]
+fn a_sidecar_in_capitals_keeps_its_name_after_a_refusal() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-capitals");
+    let capitals = folder.dir.join("TN0001.XMP");
+    for refused in [Refused::Unknown, Refused::Copy] {
+        std::fs::write(&capitals, refused.start("")).unwrap();
+        let (_, note) = edit(&mut tool, &folder, &[top_city("X")], "capitals");
+        all_right();
+        refused.assert_is(note.refusal.as_ref(), "capitals");
+        let names: Vec<_> = std::fs::read_dir(&folder.dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.to_lowercase().ends_with(".xmp"))
+            .collect();
+        assert_eq!(names, ["TN0001.XMP"]);
+        assert!(std::fs::read_to_string(&capitals).unwrap().contains(">X<"));
+    }
+}
+
+/// With RawStride chosen, ExifTool still writes a JPEG, a TIFF and a DNG, exactly as when it is
+/// chosen: also over a detail that RawStride does not know.
+#[test]
+fn other_files_are_exiftools() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-files");
+    let start = sidecar(&format!(
+        "{AT}{}",
+        list(CREATED, &[&format!("{}{AT}", place("A", "7"))])
+    ));
+    let packet = folder.dir.join("packet.xmp");
+    std::fs::write(&packet, start).unwrap();
+    for (name, bytes) in [
+        (
+            "TN0002.jpg",
+            &include_bytes!("../../tests/golden/full.jpg")[..],
+        ),
+        ("TN0002.tif", include_bytes!("../../tests/golden/full.tif")),
+        ("TN0002.dng", include_bytes!("../../tests/golden/full.dng")),
+    ] {
+        let image = folder.dir.join(name);
+        std::fs::write(&image, bytes).unwrap();
+        let answer = tool
+            .execute(&[
+                "-tagsFromFile".to_owned(),
+                packet.to_string_lossy().into_owned(),
+                "-xmp".to_owned(),
+                "-IFD0:Orientation#=1".to_owned(),
+                "-overwrite_original".to_owned(),
+                image.to_string_lossy().into_owned(),
+            ])
+            .unwrap();
+        assert!(answer.contains("1 image files updated"), "{answer}");
+        let bytes = std::fs::read(&image).unwrap();
+        for (write, call) in WRITES.iter().filter(|(name, _)| *name != "position") {
+            let what = format!("{name}, {write}");
+            let mut results = Vec::new();
+            for writer in [SidecarWriter::ExifTool, SidecarWriter::RawStride] {
+                std::fs::write(&image, &bytes).unwrap();
+                if *write == "capture time" {
+                    let answer = tool
+                        .execute(&[
+                            "-AllDates=2026:05:01 10:00:00".to_owned(),
+                            "-XMP-exif:DateTimeOriginal=2026:05:01 10:00:00".to_owned(),
+                            "-overwrite_original".to_owned(),
+                            image.to_string_lossy().into_owned(),
+                        ])
+                        .unwrap();
+                    assert!(answer.contains("1 image files updated"), "{answer}");
+                }
+                let options = options(writer);
+                let answer = call(&mut tool, &image, &options, &NoImageCheck, &folder.journal);
+                let answer = answer.unwrap_or_else(|error| panic!("{what}: {error}"));
+                let note = taken(&mut tool).unwrap();
+                assert_eq!(note.writer, Some(SidecarWriter::ExifTool), "{what}");
+                assert_eq!((note.refusal, note.report), (None, NO_REPORT), "{what}");
+                results.push((answer, std::fs::read(&image).unwrap()));
+            }
+            assert!(results[0] == results[1], "{what}");
+        }
+
+        // The place is written, as today, and its detail lost.
+        std::fs::write(&image, &bytes).unwrap();
+        let edits = [position("3", "4", None)];
+        tool.write_edits_safely(&image, &edits, &own(), &NoImageCheck, &folder.journal)
+            .unwrap();
+        assert_eq!(taken(&mut tool).unwrap().report, NO_REPORT);
+        let written = tool.read_sidecar(&image).unwrap();
+        assert_eq!(scalar_text(&written["XMP-exif:GPSLatitude"]).unwrap(), "3");
+        std::fs::remove_file(&image).unwrap();
+        folder.assert_clean(name);
+        assert_eq!(bytes_of(&folder), None);
+    }
+}
+
+/// With ExifTool chosen nothing is left: a detail is lost and the position is written, as today.
+#[test]
+fn exiftool_chosen_writes_as_before() {
+    assert_eq!(EditOptions::default().writer, SidecarWriter::ExifTool);
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-chosen");
+    let body = format!(
+        "{AT}{}",
+        list(CREATED, &[&format!("{}{AT}", place("A", "7"))])
+    );
+    put(&folder, Some(sidecar(&body).as_bytes()));
+    let edits = [position("3", "4", None)];
+    let copies = copies();
+    let options = EditOptions::default();
+    tool.write_edits_safely(
+        &folder.raw,
+        &edits,
+        &options,
+        &NoImageCheck,
+        &folder.journal,
+    )
+    .unwrap();
+    assert_eq!(*copies.borrow(), [SidecarWriter::ExifTool]);
+    let note = taken(&mut tool).unwrap();
+    assert_eq!(note.writer, Some(SidecarWriter::ExifTool));
+    assert_eq!((note.refusal, note.report), (None, NO_REPORT));
+    assert_eq!(
+        positions(&mut tool, &folder),
+        [Some("3".into()), Some("3".into())]
+    );
+    assert!(!text_of(&folder).contains("Seat"));
+}
+
+/// A write has no note but its own: one that is refused before it begins has none, nor has one that
+/// stops at the capture time, or whose sidecar went before the new start.
+#[test]
+fn a_write_never_has_the_note_of_another() {
+    let mut tool = exiftool();
+    let folder = folder(&mut tool, "takeover-notes");
+    let old = || WriteNote {
+        writer: Some(SidecarWriter::RawStride),
+        refusal: Some(RefusalReason::Copy("another image's".to_owned())),
+        report: NO_REPORT,
+    };
+    let other_file = folder.dir.join("a.txt");
+    std::fs::write(&other_file, "x").unwrap();
+    for (name, write) in WRITES {
+        tool.note_write(old());
+        let result = write(
+            &mut tool,
+            &other_file,
+            &own(),
+            &NoImageCheck,
+            &folder.journal,
+        );
+        assert!(matches!(result, Err(EditError::Unsupported(_))), "{name}");
+        assert_eq!(taken(&mut tool), None, "{name}");
+    }
+    let (raw, journal, checks) = (&folder.raw, &folder.journal, &NoImageCheck);
+    tool.note_write(old());
+    let stars = RatingChange::of_stars(Some(9));
+    let result = tool.write_rating_safely(raw, &stars, &own(), checks, journal);
+    assert!(matches!(result, Err(EditError::Unsupported(_))));
+    assert_eq!(taken(&mut tool), None);
+    tool.note_write(old());
+    let result = tool.write_orientation_safely(raw, 9, &own(), checks, journal);
+    assert!(matches!(result, Err(EditError::Unsupported(_))));
+    assert_eq!(taken(&mut tool), None);
+    for (zone_minutes, expected) in [
+        (Some(5000), "2026:05:01 10:00:00"),
+        (None, "2020:01:01 01:01:01"),
+    ] {
+        tool.note_write(old());
+        let change = CaptureTimeChange {
+            expected: expected.to_owned(),
+            shift_seconds: 60,
+            zone_minutes,
+        };
+        let result = tool.write_capture_time_safely(raw, &change, &own(), checks, journal);
+        match result {
+            Err(EditError::Unsupported(_)) => assert!(zone_minutes.is_some()),
+            result => assert!(matches!(result, Ok(CaptureTimeReport::Changed { .. }))),
+        }
+        assert_eq!(taken(&mut tool), None);
+    }
+
+    // The first attempt's note is not the second one's.
+    put(&folder, Some(sidecar("").as_bytes()));
+    let mut attempts = 0;
+    let result = tool.start_over_once(raw, |tool, _| -> Result<(), _> {
+        attempts += 1;
+        assert_eq!(tool.take_write_note(), None);
+        tool.note_write(old());
+        Err(EditError::Write(SafeWriteError {
+            meanwhile: Some(Meanwhile::Changed),
+            ..SafeWriteError::removed(raw)
+        }))
+    });
+    assert!(result.is_err());
+    assert_eq!(attempts, 2);
+}
+
+/// Several writes at once, each with its own ExifTool and a sidecar that RawStride really refuses.
+/// All of them are in ExifTool's attempt at the same time.
+#[test]
+fn four_refused_writes_at_once_are_each_their_own() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    let there = Arc::new(AtomicUsize::new(0));
+    let threads: Vec<_> = (0..4)
+        .map(|number| {
+            let there = Arc::clone(&there);
+            std::thread::spawn(move || {
+                let mut tool = exiftool();
+                let folder = Folder::new(&format!("takeover-four-{number}"));
+                let seat = number.to_string();
+                let body = list(CREATED, &[&place("A", &seat)]);
+                let start = Refused::Unknown.start(&body);
+                put(&folder, Some(start.as_bytes()));
+                let met = Rc::new(Cell::new(false));
+                let seen = Rc::clone(&met);
+                on_copy(Step::Begun, move |_| {
+                    there.fetch_add(1, Ordering::SeqCst);
+                    let end = Instant::now() + Duration::from_secs(60);
+                    while there.load(Ordering::SeqCst) < 4 && Instant::now() < end {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    seen.set(there.load(Ordering::SeqCst) == 4);
+                });
+                let new = format!("X{number}");
+                let edits = [position("3", "4", None), top_city(&new)];
+                let (_, note) = edit(&mut tool, &folder, &edits, &new);
+                assert!(met.get(), "the others did not come");
+                Refused::Unknown.assert_is(note.refusal.as_ref(), &new);
+                assert_left(&note, &[(CREATED, LeftReason::WouldBeLost)], &new);
+                let now = text_of(&folder);
+                assert!(now.contains(&format!("<z:Seat>{seat}</z:Seat>")), "{now}");
+                assert!(now.contains(&format!(">{new}<")), "{now}");
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+/// The writes in the worker's own thread and in a pool's, and the failures that need Windows.
+#[cfg(windows)]
+mod whole {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::write_pool::{JobAnswer, WritePool, write_key};
+    use crate::{BackendFactory, ExifToolFactory, MetadataWorker, WorkerEvent, WriteSetup};
+
+    fn factory() -> Arc<dyn BackendFactory> {
+        Arc::new(match std::env::var("PW_EXIFTOOL_PL") {
+            Ok(pl) => ExifToolFactory::new("perl", &[&pl]),
+            Err(_) => ExifToolFactory::shipped(),
+        })
+    }
+
+    /// A read-only sidecar is a failure: ExifTool makes no attempt.
+    #[test]
+    fn a_read_only_sidecar_is_not_given_to_exiftool() {
+        let mut tool = exiftool();
+        let folder = folder(&mut tool, "takeover-read-only");
+        let raw = std::fs::read(&folder.raw).unwrap();
+        let start = sidecar("");
+        put(&folder, Some(start.as_bytes()));
+        let read_only = |is_read_only| {
+            let mut permissions = std::fs::metadata(&folder.sidecar).unwrap().permissions();
+            permissions.set_readonly(is_read_only);
+            std::fs::set_permissions(&folder.sidecar, permissions).unwrap();
+        };
+        read_only(true);
+        for (name, write) in WRITES {
+            let other = Other::new(|_| {});
+            let result = write(&mut tool, &folder.raw, &own(), &other, &folder.journal);
+            assert!(matches!(result, Err(EditError::Write(_))), "{name}");
+            assert_eq!(other.attempts.get(), 1, "{name}");
+            assert_eq!(taken(&mut tool), None, "{name}");
+            assert_tidy(&folder, &raw, name);
+        }
+        read_only(false);
+        assert_eq!(text_of(&folder), start);
+    }
+
+    /// The worker writes while a pool of the import's kind applies a template, all to sidecars that
+    /// RawStride refuses.
+    #[test]
+    fn a_worker_and_a_pool_write_refused_sidecars_at_once() {
+        let folder = Folder::new("takeover-pool");
+        let body = |number: usize| list(CREATED, &[&place("A", &number.to_string())]);
+        let raws: Vec<PathBuf> = (0..12)
+            .map(|number| {
+                let raw = folder.dir.join(format!("TN1{number:03}.ARW"));
+                std::fs::write(&raw, b"not really a raw file").unwrap();
+                let start = Refused::Unknown.start(&body(number));
+                std::fs::write(raw.with_extension("xmp"), start).unwrap();
+                raw
+            })
+            .collect();
+        let (to_worker, to_pool) = raws.split_at(6);
+
+        let setup = WriteSetup {
+            journal: folder.journal.clone(),
+            checks: Arc::new(NoImageCheck),
+            options: own(),
+            write_processes: 1,
+        };
+        let mut worker = MetadataWorker::start_with_backend(factory(), Some(setup)).unwrap();
+        for raw in to_worker {
+            worker
+                .write_edits(raw.clone(), vec![top_city("Worker")])
+                .unwrap();
+        }
+        let mut pool = WritePool::start_with_backend(factory(), 4).unwrap();
+        for raw in to_pool {
+            let (image, journal) = (raw.clone(), folder.journal.clone());
+            pool.submit(
+                write_key(raw),
+                Box::new(move |tool: &mut dyn MetadataBackend| {
+                    let template = template_of(&[
+                        (TOP_CITY, text("Pool")),
+                        (CREATED, Value::StructList(vec![city("X")])),
+                    ]);
+                    let checks = &NoImageCheck;
+                    let result = tool.apply_template_file_safely(
+                        &image,
+                        &template,
+                        &own(),
+                        checks,
+                        &journal,
+                    );
+                    (result.map_err(|error| error.to_string()), taken(tool))
+                }),
+            );
+        }
+        for _ in to_pool {
+            let (_, answer) = pool.answer_timeout(Duration::from_secs(120)).unwrap();
+            let JobAnswer::Done((result, Some(note))) = answer else {
+                panic!("a pool's write")
+            };
+            result.unwrap();
+            Refused::Unknown.assert_is(note.refusal.as_ref(), "a pool's write");
+            assert_left(
+                &note,
+                &[(CREATED, LeftReason::WouldBeLost)],
+                "a pool's write",
+            );
+        }
+        let mut written = 0;
+        let end = Instant::now() + Duration::from_secs(120);
+        while written < to_worker.len() {
+            assert!(Instant::now() < end, "the worker's writes");
+            match worker.try_recv() {
+                Ok(WorkerEvent::EditsWritten { result, .. }) => {
+                    result.unwrap();
+                    written += 1;
+                }
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        for (number, raw) in raws.iter().enumerate() {
+            let now = std::fs::read_to_string(raw.with_extension("xmp")).unwrap();
+            assert!(now.contains(&format!("<z:Seat>{number}</z:Seat>")), "{now}");
+            assert!(
+                now.contains(if number < 6 { ">Worker<" } else { ">Pool<" }),
+                "{now}"
+            );
+        }
+        folder.assert_clean("the worker and the pool");
+    }
+}

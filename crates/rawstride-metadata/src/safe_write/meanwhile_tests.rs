@@ -39,6 +39,8 @@ type Hook = Box<dyn FnMut(Step, &Open)>;
 thread_local! {
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
     static NO_ROOM: Cell<bool> = const { Cell::new(false) };
+    #[cfg(not(windows))]
+    static BY_HAND: Cell<bool> = const { Cell::new(false) };
     static STOPS: Cell<Option<Step>> = const { Cell::new(None) };
 }
 
@@ -97,37 +99,30 @@ pub(crate) fn no_hooks() {
     STOPS.set(None);
 }
 
-/// The transaction of RawStride's own copy where the Windows file operations are missing: the steps
-/// from the journal's entry to the comparison before the replace are the real ones, the checks
-/// before them are left out and the replace is a plain move.
+/// Whether this thread's writes do [`run_by_hand`]: as long as it has a [`Folder`].
 #[cfg(not(windows))]
-pub(crate) fn write_finished_by_hand(
-    et: &mut ExifTool,
-    before: &Before,
-    image: &Path,
-    plan: &WritePlan,
-    finished: &Finished,
+pub(super) fn is_by_hand() -> bool {
+    BY_HAND.get()
+}
+
+/// The transaction where the Windows file operations are missing: the steps from the journal's entry
+/// to the comparison before the replace are the real ones, the checks before them are left out and
+/// the replace is a plain move.
+#[cfg(not(windows))]
+pub(super) fn run_by_hand(
+    transaction: &mut Transaction<'_>,
+    kind: FileKind,
     checks: &dyn ImageCheck,
-    journal: &Journal,
 ) -> Result<WriteReport, Stopped> {
-    let existing = before.sidecar().map(Path::to_path_buf);
-    let target = existing.unwrap_or_else(|| image.with_extension("xmp"));
-    let mut transaction = Transaction {
-        et,
-        image,
-        before,
-        target: target.clone(),
-        plan,
-        writer: Writer::RawStride(finished),
-        journal,
-    };
+    let (before, image, journal) = (transaction.before, transaction.image, transaction.journal);
+    let target = transaction.target.clone();
     let mut run = || {
         checks.release(image);
-        let original = if before.sidecar().is_some() {
+        let original = if *before == Before::NoSidecar {
+            None
+        } else {
             let snapshot = transaction.et.snapshot(&target);
             Some(snapshot.map_err(|e| transaction.precheck(e.to_string()))?)
-        } else {
-            None
         };
         let copy = fileops::temp_name(&target, "pwtmp");
         let backup = fileops::temp_name(&target, "pwbak");
@@ -141,7 +136,7 @@ pub(crate) fn write_finished_by_hand(
             .unwrap();
         let open = Open { copy, backup, id };
         at(Step::Begun, &open, transaction.et);
-        let written = transaction.write_and_verify(&open, original.as_ref(), FileKind::Raw, checks);
+        let written = transaction.write_and_verify(&open, original.as_ref(), kind, checks);
         if let Err(unused) = written {
             return Err(transaction.give_up(open, unused));
         }
@@ -158,7 +153,7 @@ pub(crate) fn write_finished_by_hand(
             target: target.clone(),
         })
     };
-    run().map_err(|stopped| with_meanwhile(stopped, before, image))
+    run()
 }
 
 /// A test's folder with a RAW, and the folder of its write journal; removed when dropped.
@@ -172,6 +167,8 @@ pub(crate) struct Folder {
 impl Folder {
     pub(crate) fn new(name: &str) -> Folder {
         no_hooks();
+        #[cfg(not(windows))]
+        BY_HAND.set(true);
         let dir = std::env::temp_dir().join(format!(
             "rawstride-metadata-meanwhile-{name}-{}",
             std::process::id()
@@ -234,6 +231,8 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         no_hooks();
+        #[cfg(not(windows))]
+        BY_HAND.set(false);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -785,7 +784,7 @@ mod writes {
         checks: &dyn ImageCheck,
         journal: &Journal,
     ) -> Result<Option<PathBuf>, EditError> {
-        tool.write_orientation_safely(raw, 6, checks, journal)
+        tool.write_orientation_safely(raw, 6, &EditOptions::default(), checks, journal)
             .map(|report| kept(&report))
     }
 

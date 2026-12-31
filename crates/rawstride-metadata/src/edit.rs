@@ -24,6 +24,9 @@
 //!    rating that is already in the file writes nothing, and a manufacturer RAW without a sidecar
 //!    gets none for an empty rating. The RAW file itself is never written (§4.2); its sidecar is.
 //!
+//! For a manufacturer RAW's sidecar, [`EditOptions::writer`] may let RawStride make each of the writes
+//! here, with ExifTool after a refusal (`sidecar_write.rs`, ADR 0032 H2).
+//!
 //! [`ExifTool::write_edits_safely`] writes the editor's [`Edit`]s of single properties (I10d,
 //! T97): a file kind that cannot hold metadata is [`EditError::Unsupported`] with the same text as
 //! [`ExifTool::apply_template_file_safely`]; then the file is read, [`apply_edits`] applies the edits
@@ -177,6 +180,7 @@ use crate::safe_write::{Before, ImageCheck, SafeWriteError, WriteReport};
 use crate::sidecar_entries::{
     EntryRead, FieldOrigin, ListOrigin, NumberedList, Numbers, field as field_of,
 };
+use crate::sidecar_write::{PlannedWrite, SidecarWriter, Unedited};
 use crate::template::{self, LOCATION_CREATED, TemplateError, has_content};
 use crate::template_file::TemplateFile;
 use crate::time_and_position::{ImagePosition, ImageTime, TimeAndPosition};
@@ -210,6 +214,8 @@ pub struct EditOptions {
     pub settings: WriteSettings,
     /// The encoding for IIM and Exif text that is neither ASCII nor UTF-8 when the file is read.
     pub fallback: Fallback,
+    /// Who writes a manufacturer RAW's sidecar first (ADR 0032 H2).
+    pub writer: SidecarWriter,
 }
 
 /// Why an edit was not written.
@@ -942,6 +948,7 @@ impl ExifTool {
         self.note_started_over(false);
         let mut again = false;
         loop {
+            self.clear_write_note();
             let before = Before::take(image)
                 .map_err(EditError::Read)?
                 .map_err(EditError::Write)?;
@@ -976,6 +983,7 @@ impl ExifTool {
         checks: &dyn ImageCheck,
         journal: &Journal,
     ) -> Result<WriteReport, EditError> {
+        self.clear_write_note();
         if !supports_rating(image) {
             return Err(EditError::Unsupported(format!(
                 "ratings are not supported for {}",
@@ -998,8 +1006,17 @@ impl ExifTool {
             change_rating(&mut metadata, change)?;
             let plan = write_plan::plan(&metadata, &read.state, options.settings)
                 .map_err(EditError::Plan)?;
-            tool.write_from(before, image, &plan, checks, journal)
-                .map_err(EditError::Write)
+            let (report, _) = tool.write_planned(PlannedWrite {
+                before,
+                image,
+                plan,
+                metadata: &metadata,
+                unedited: None,
+                options,
+                checks,
+                journal,
+            })?;
+            Ok(report)
         })
     }
 
@@ -1018,6 +1035,7 @@ impl ExifTool {
         checks: &dyn ImageCheck,
         journal: &Journal,
     ) -> Result<EditReport, EditError> {
+        self.clear_write_note();
         if !supports_rating(image) {
             return Err(EditError::Unsupported(format!(
                 "metadata is not supported for {}",
@@ -1062,9 +1080,19 @@ impl ExifTool {
         let qualifiers_kept = restore_qualified(&mut metadata, &original);
         let plan =
             write_plan::plan(&metadata, &read.state, options.settings).map_err(EditError::Plan)?;
-        let report = self
-            .write_from(before, image, &plan, checks, journal)
-            .map_err(EditError::Write)?;
+        let (report, plan) = self.write_planned(PlannedWrite {
+            before,
+            image,
+            plan,
+            metadata: &metadata,
+            unedited: Some(Unedited {
+                metadata: &original,
+                state: &read.state,
+            }),
+            options,
+            checks,
+            journal,
+        })?;
         let mut notices = match report {
             WriteReport::Unchanged => Vec::new(),
             WriteReport::Written { .. } | WriteReport::WrittenAndKept { .. } => plan.notices,
@@ -1103,6 +1131,7 @@ impl ExifTool {
         checks: &dyn ImageCheck,
         journal: &Journal,
     ) -> Result<EditReport, EditError> {
+        self.clear_write_note();
         if !supports_rating(image) {
             return Err(EditError::Unsupported(format!(
                 "metadata is not supported for {}",
@@ -1143,9 +1172,19 @@ impl ExifTool {
         let qualifiers_kept = restore_qualified(&mut metadata, &original);
         let plan =
             write_plan::plan(&metadata, &read.state, options.settings).map_err(EditError::Plan)?;
-        let report = self
-            .write_from(before, image, &plan, checks, journal)
-            .map_err(EditError::Write)?;
+        let (report, plan) = self.write_planned(PlannedWrite {
+            before,
+            image,
+            plan,
+            metadata: &metadata,
+            unedited: Some(Unedited {
+                metadata: &original,
+                state: &read.state,
+            }),
+            options,
+            checks,
+            journal,
+        })?;
         let mut notices = match report {
             WriteReport::Unchanged => Vec::new(),
             WriteReport::Written { .. } | WriteReport::WrittenAndKept { .. } => plan.notices,
@@ -1173,9 +1212,11 @@ impl ExifTool {
         &mut self,
         image: &Path,
         orientation: u16,
+        options: &EditOptions,
         checks: &dyn ImageCheck,
         journal: &Journal,
     ) -> Result<WriteReport, EditError> {
+        self.clear_write_note();
         if !supports_rating(image) {
             return Err(EditError::Unsupported(format!(
                 "orientation is not supported for {}",
@@ -1194,9 +1235,17 @@ impl ExifTool {
                 Some(file) => tool.read_orientations(file).map_err(EditError::Read)?,
                 None => CurrentOrientations::default(),
             };
-            let plan = orientation_plan(raw, &current, orientation);
-            tool.write_from(before, image, &plan, checks, journal)
-                .map_err(EditError::Write)
+            let (report, _) = tool.write_planned(PlannedWrite {
+                before,
+                image,
+                plan: orientation_plan(raw, &current, orientation),
+                metadata: &Metadata::new(),
+                unedited: None,
+                options,
+                checks,
+                journal,
+            })?;
+            Ok(report)
         })
     }
 

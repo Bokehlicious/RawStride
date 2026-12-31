@@ -17,6 +17,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use rawstride_map::TileSource;
+use rawstride_metadata::SidecarWriter;
 use rawstride_metadata::edit::EditOptions;
 use rawstride_metadata::iim::Fallback;
 use rawstride_metadata::write_plan::WriteSettings;
@@ -41,6 +42,8 @@ const CREATE_IIM: &str = "create_iim";
 const FALLBACK_ENCODING: &str = "fallback_encoding";
 /// The key of the startup update check (ADR 0031 UC-Q2, T432).
 const CHECK_UPDATES_AT_STARTUP: &str = "check_updates_at_startup";
+/// The key of the way back to ExifTool's writing (ADR 0032 Q-E26, T728).
+const SIDECAR_WRITER: &str = "sidecar_writer";
 const CATALOG: &str = "catalog";
 /// The keys of the settings page Map (ADR 0028 L9, L9-Q1, L9-Q7, T589).
 const MAP_SOURCE: &str = "map_source";
@@ -184,6 +187,8 @@ const SHOWN: &str = "shown";
 const HIDDEN: &str = "hidden";
 const ALL: &str = "all";
 const MARKED: &str = "marked";
+/// The only value of [`SIDECAR_WRITER`].
+const EXIFTOOL: &str = "exiftool";
 
 /// RawStride's settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -195,6 +200,9 @@ pub struct Settings {
     /// Check for updates at startup when due (ADR 0031 UC-Q2, T432).
     pub check_updates_at_startup: bool,
     pub catalog: bool,
+    /// The line `sidecar_writer = exiftool` was in the file: ExifTool writes every sidecar (ADR 0032
+    /// Q-E26). Not shown in the program.
+    pub exiftool_writes_sidecars: bool,
     /// The maps' background: the built-in map or the street map (ADR 0028 L9, L-Q2, T589).
     pub map_source: MapSource,
     /// The street map's tile address and attribution (L9-Q1); not shown in the Settings window,
@@ -221,6 +229,7 @@ impl Default for Settings {
             fallback: Fallback::Windows1252,
             check_updates_at_startup: false,
             catalog: false,
+            exiftool_writes_sidecars: false,
             map_source: MapSource::BuiltIn,
             map_tile_address: TileSource::openstreetmap().template().to_owned(),
             map_attribution: TileSource::openstreetmap().attribution().to_owned(),
@@ -570,6 +579,8 @@ impl Settings {
                 create_iim: self.create_iim,
             },
             fallback: self.fallback,
+            // Also without [`Settings::exiftool_writes_sidecars`] until ADR 0032 H2's part 4c.
+            writer: SidecarWriter::ExifTool,
         }
     }
 }
@@ -652,6 +663,8 @@ pub fn load_settings_and_library(path: &Path) -> (Settings, SavedLibrary, Vec<St
                     path.display()
                 )),
             },
+            SIDECAR_WRITER if value == EXIFTOOL => settings.exiftool_writes_sidecars = true,
+            SIDECAR_WRITER => problems.push(bad(EXIFTOOL)),
             CHECK_UPDATES_AT_STARTUP => match parse_bool(value) {
                 Some(on) => settings.check_updates_at_startup = on,
                 None => problems.push(bad("true or false")),
@@ -1080,6 +1093,9 @@ pub fn save_settings_with_library(
     }
     if settings.catalog {
         text.push_str(&format!("{CATALOG} = true\n"));
+    }
+    if settings.exiftool_writes_sidecars {
+        text.push_str(&format!("{SIDECAR_WRITER} = {EXIFTOOL}\n"));
     }
     text.push_str(&map_lines(settings));
     text.push_str(&shell_lines(&settings.shell));
@@ -1704,6 +1720,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use rawstride_metadata::SidecarWriter;
     use rawstride_metadata::edit::EditOptions;
     use rawstride_metadata::iim::Fallback;
     use rawstride_metadata::write_plan::WriteSettings;
@@ -1773,6 +1790,58 @@ mod tests {
             "{:?} does not name line {line}",
             problems[0]
         );
+    }
+
+    /// The way back to ExifTool's writing (T728): read, written back at every save only when it was
+    /// there, and no choice of the writer yet, whatever the file says.
+    #[test]
+    fn the_sidecar_writer_line_is_kept_only_when_it_was_there() {
+        let line = "sidecar_writer = exiftool";
+        let save = |path: &Path, settings: &Settings| {
+            save_settings_with_library(path, settings, &SavedLibrary::default()).unwrap();
+            std::fs::read_to_string(path).unwrap()
+        };
+        let (_dir, path) = TempDir::with_file(&format!("# RawStride\n{line}\n"));
+        for theme in [Theme::Light, Theme::Dark] {
+            let (mut settings, problems) = load_settings(&path);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert!(settings.exiftool_writes_sidecars);
+            assert_eq!(settings.edit_options(), EditOptions::default());
+            settings.shell.theme = theme;
+            let text = save(&path, &settings);
+            assert_eq!(
+                text.lines().filter(|saved| *saved == line).count(),
+                1,
+                "{text}"
+            );
+        }
+
+        let (_dir, path) = TempDir::with_file("# RawStride\n");
+        let (settings, problems) = load_settings(&path);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(!settings.exiftool_writes_sidecars);
+        assert_eq!(settings.edit_options().writer, SidecarWriter::ExifTool);
+        assert!(!save(&path, &settings).contains("sidecar_writer"));
+    }
+
+    #[test]
+    fn another_sidecar_writer_is_a_problem_and_gone_after_a_save() {
+        for value in ["rawstride", "ExifTool", ""] {
+            let (_dir, path) =
+                TempDir::with_file(&format!("create_iim = true\nsidecar_writer = {value}\n"));
+            let (settings, problems) = load_settings(&path);
+            assert_one_problem_on_line(&problems, 2);
+            assert!(problems[0].contains("expected exiftool"), "{problems:?}");
+            assert!(settings.create_iim && !settings.exiftool_writes_sidecars);
+            assert_eq!(settings.edit_options().writer, SidecarWriter::ExifTool);
+            save_settings_with_library(&path, &settings, &SavedLibrary::default()).unwrap();
+            assert!(
+                !std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("sidecar_writer")
+            );
+            assert!(load_settings(&path).1.is_empty());
+        }
     }
 
     #[test]
@@ -2193,6 +2262,7 @@ mod tests {
             EditOptions {
                 settings: WriteSettings { create_iim: true },
                 fallback: Fallback::Latin1,
+                writer: SidecarWriter::ExifTool,
             }
         );
     }

@@ -1,6 +1,6 @@
 //! Which old place, person or artwork a changed one comes from, settled against the sidecar as it is
 //! now, and what the user is to be told of it (ADR 0032 §4 H2, Q-E24, Q-E31, Q-E33). No file is
-//! opened. Only `sidecar_write` calls [`settle`], and nothing uses that yet.
+//! opened. `sidecar_write` uses it.
 //!
 //! Three lists are meant for each property that is a structure or a list of them:
 //!
@@ -120,6 +120,9 @@ pub enum LeftReason {
     /// An old entry with something RawStride does not know or could not read is not among the new
     /// ones, and nobody said that it was removed.
     NoPair,
+    /// ExifTool makes the write, and an old entry has something RawStride does not know or could
+    /// not read: ExifTool writes the entry anew, without it (Q-E40).
+    WouldBeLost,
 }
 
 /// Settles the changes of a plan against the sidecar. `metadata` is what the plan was made from,
@@ -178,6 +181,61 @@ pub(crate) fn settle_and_make(
         settling.list(def, name);
     }
     settling.finish()
+}
+
+/// The positions that go when ExifTool writes the places of `metadata`, from which `changes` were
+/// planned, and that nobody removed ([`Report::lost_positions`]). The old places are those that the
+/// write read; none of them has anything that RawStride does not know.
+pub(crate) fn lost_positions(changes: &SidecarChanges, metadata: &Metadata) -> Vec<EntryDetails> {
+    let Some(definition) = properties::struct_def("Location") else {
+        return Vec::new();
+    };
+    let given = match changes {
+        SidecarChanges::Given(given) | SidecarChanges::CannotBeGiven { given, .. } => &given[..],
+        SidecarChanges::NotForSidecar => &[],
+    };
+    let mut changed = metadata.changes();
+    let Some((_, value)) = changed.find(|(id, _)| *id == LOCATION_CREATED) else {
+        return Vec::new();
+    };
+    let origin = metadata.list_origin(LOCATION_CREATED);
+    if origin.is_cleared {
+        return Vec::new();
+    }
+    let mut settling = Settling {
+        file: File::new(None),
+        metadata,
+        changes: given.to_vec(),
+        reasons: Vec::new(),
+        left: Vec::new(),
+        report: Report::default(),
+    };
+    settling
+        .changes
+        .retain(|change| structure_of(change.property).is_none());
+    let read = metadata.entries_read(LOCATION_CREATED);
+    let olds = read.map_or(&[][..], |read| read.numbered());
+    let entries = entries_in(value);
+    let numbers = origin
+        .numbers
+        .filter(|numbers| numbers.fit(entries.len(), olds, true))
+        .or_else(|| settling.file.pair(definition, entries, olds, &[], true));
+    let Some(numbers) = numbers else {
+        return Vec::new();
+    };
+    let written = entries.iter().zip(&numbers.entries).map(|(entry, number)| {
+        let fields = entry.fields.iter().map(|(id, _)| NewField {
+            name: id.clone(),
+            value: FieldValue::Kept,
+        });
+        NewEntry {
+            from: number.from,
+            fields: fields.collect(),
+        }
+    });
+    let written = NewValue::Structures(written.collect());
+    settling.report_lost_positions(definition, Some(&written), &numbers, olds);
+    settling.report.lost_positions
 }
 
 /// The property, when it is a structure or a list of them, and the structure's name.
@@ -1173,7 +1231,7 @@ fn is_position(id: &str) -> bool {
 }
 
 /// Whether there is something of a position in the place, also what could not be read.
-fn has_position(old: &EntryRead) -> bool {
+pub(crate) fn has_position(old: &EntryRead) -> bool {
     let mut ids = LOCATION_POSITION.iter();
     ids.any(|id| old.field(id).is_some() || old.is_empty_field(id))
 }

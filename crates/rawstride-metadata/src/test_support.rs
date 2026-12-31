@@ -26,7 +26,7 @@ use crate::write_plan::FileState;
 use crate::{
     BackendFactory, CameraData, CaptureTimeChange, CaptureTimeReport, DateCreatedChange, Error,
     ExifTool, FocusPoint, FolderValues, ImagePosition, ImageTime, MetadataBackend, RatingChange,
-    Result, TimeAndPosition, ToolVersion,
+    Result, TimeAndPosition, ToolVersion, WriteNote,
 };
 
 const ENTRY: &str = "test_support::fake_exiftool_entry";
@@ -212,6 +212,7 @@ pub(crate) struct FakeFactory {
     before_orientation: Option<BeforeOrientation>,
     kept: Option<PathBuf>,
     writes: Arc<Mutex<VecDeque<FakeWrite>>>,
+    notes_taken: Arc<AtomicUsize>,
     again: Option<FakeAgain>,
     folder_values: Arc<FolderValues>,
     fallbacks: Arc<Mutex<Vec<Fallback>>>,
@@ -232,6 +233,7 @@ impl FakeFactory {
             before_orientation: None,
             kept: None,
             writes: Arc::default(),
+            notes_taken: Arc::default(),
             again: None,
             folder_values: Arc::default(),
             fallbacks: Arc::default(),
@@ -313,6 +315,11 @@ impl FakeFactory {
         Arc::clone(&self.starts)
     }
 
+    /// How often a note of a write was taken.
+    pub(crate) fn notes_taken(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.notes_taken)
+    }
+
     pub(crate) fn log(&self) -> Arc<Mutex<Vec<String>>> {
         Arc::clone(&self.log)
     }
@@ -342,6 +349,7 @@ impl BackendFactory for FakeFactory {
             kept: self.kept.clone(),
             writes: Arc::clone(&self.writes),
             started_over: false,
+            notes_taken: Arc::clone(&self.notes_taken),
             again: self.again.clone(),
             folder_values: Arc::clone(&self.folder_values),
             fallbacks: Arc::clone(&self.fallbacks),
@@ -362,6 +370,7 @@ pub(crate) struct FakeBackend {
     kept: Option<PathBuf>,
     writes: Arc<Mutex<VecDeque<FakeWrite>>>,
     started_over: bool,
+    notes_taken: Arc<AtomicUsize>,
     again: Option<FakeAgain>,
     folder_values: Arc<FolderValues>,
     fallbacks: Arc<Mutex<Vec<Fallback>>>,
@@ -489,6 +498,11 @@ impl MetadataBackend for FakeBackend {
         std::mem::take(&mut self.started_over)
     }
 
+    fn take_write_note(&mut self) -> Option<WriteNote> {
+        self.notes_taken.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+
     fn read_metadata(&mut self, image: &Path, fallback: Fallback) -> Result<MetadataRead> {
         self.record("read_metadata", Some(image));
         self.fallbacks.lock().unwrap().push(fallback);
@@ -587,6 +601,7 @@ impl MetadataBackend for FakeBackend {
         &mut self,
         image: &Path,
         _orientation: u16,
+        _options: &EditOptions,
         _checks: &dyn ImageCheck,
         _journal: &Journal,
     ) -> std::result::Result<WriteReport, EditError> {
@@ -710,8 +725,13 @@ fn fake_factory_counts_starts_and_tracks_calls_per_instance() {
         crate::fileops::unique_number()
     ));
     let journal = Journal::open(&folder).unwrap();
-    let write =
-        first.write_orientation_safely(image, 6, &crate::safe_write::NoImageCheck, &journal);
+    let write = first.write_orientation_safely(
+        image,
+        6,
+        &EditOptions::default(),
+        &crate::safe_write::NoImageCheck,
+        &journal,
+    );
     std::fs::remove_dir(&folder).unwrap();
     assert!(matches!(write, Err(EditError::Read(Error::ExifTool(text)))
         if text == "fake backend: write_orientation_safely"));

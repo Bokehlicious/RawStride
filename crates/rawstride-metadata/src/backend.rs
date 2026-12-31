@@ -15,7 +15,7 @@ use crate::safe_write::{ImageCheck, WriteReport};
 use crate::template_file::TemplateFile;
 use crate::{
     CameraData, CaptureTimeChange, CaptureTimeReport, CatalogValues, Error, ExifTool, FocusPoint,
-    FolderValues, RatingChange, Result, TimeAndPosition, ToolVersion, exiftool_program,
+    FolderValues, RatingChange, Result, TimeAndPosition, ToolVersion, WriteNote, exiftool_program,
 };
 
 /// The metadata operations used by the worker, the write pool and the import.
@@ -71,6 +71,7 @@ pub trait MetadataBackend: Send {
         &mut self,
         image: &Path,
         orientation: u16,
+        options: &EditOptions,
         checks: &dyn ImageCheck,
         journal: &Journal,
     ) -> std::result::Result<WriteReport, EditError>;
@@ -106,6 +107,13 @@ pub trait MetadataBackend: Send {
     /// write's answer does not carry it.
     fn take_started_over(&mut self) -> bool {
         false
+    }
+    /// How the last write was made, and what became of the details that RawStride does not know in
+    /// the sidecar (ADR 0032 Q-E24, Q-E33, Q-E40); `None` when nothing was written because it
+    /// failed. Asked once after each write, also one that failed: the next write's answer does not
+    /// carry it.
+    fn take_write_note(&mut self) -> Option<WriteNote> {
+        None
     }
 }
 
@@ -247,10 +255,11 @@ impl MetadataBackend for ExifTool {
         &mut self,
         image: &Path,
         orientation: u16,
+        options: &EditOptions,
         checks: &dyn ImageCheck,
         journal: &Journal,
     ) -> std::result::Result<WriteReport, EditError> {
-        ExifTool::write_orientation_safely(self, image, orientation, checks, journal)
+        ExifTool::write_orientation_safely(self, image, orientation, options, checks, journal)
     }
 
     fn write_capture_time_safely(
@@ -288,6 +297,10 @@ impl MetadataBackend for ExifTool {
 
     fn take_started_over(&mut self) -> bool {
         ExifTool::take_started_over(self)
+    }
+
+    fn take_write_note(&mut self) -> Option<WriteNote> {
+        ExifTool::take_write_note(self)
     }
 }
 

@@ -332,7 +332,7 @@ fn write_orientation() {
     for name in IMAGES {
         let image = scratch.copy(name);
         let mut report = backend
-            .write_orientation_safely(&image, 8, &NoImageCheck, &journal)
+            .write_orientation_safely(&image, 8, &EditOptions::default(), &NoImageCheck, &journal)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert!(
             matches!(report, WriteReport::Written { .. }),

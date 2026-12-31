@@ -1098,7 +1098,13 @@ fn orientation_on_a_copy(test: &str, name: &str, orientation: u16) -> (ExifTool,
     let image = s.copy(&[name]);
     let image_before = image_data_hash(&mut et, &image);
 
-    let report = et.write_orientation_safely(&image, orientation, &NoImageCheck, &s.journal);
+    let report = et.write_orientation_safely(
+        &image,
+        orientation,
+        &EditOptions::default(),
+        &NoImageCheck,
+        &s.journal,
+    );
     match report {
         Ok(WriteReport::Written { target }) => assert_eq!(target, image),
         other => panic!("{name}: expected Written, got {other:?}"),
@@ -1109,7 +1115,13 @@ fn orientation_on_a_copy(test: &str, name: &str, orientation: u16) -> (ExifTool,
     );
     assert_eq!(image_data_hash(&mut et, &image), image_before);
     s.assert_clean();
-    match et.write_orientation_safely(&image, orientation, &NoImageCheck, &s.journal) {
+    match et.write_orientation_safely(
+        &image,
+        orientation,
+        &EditOptions::default(),
+        &NoImageCheck,
+        &s.journal,
+    ) {
         Ok(WriteReport::Unchanged) => {}
         other => panic!("{name}: expected Unchanged the second time, got {other:?}"),
     }

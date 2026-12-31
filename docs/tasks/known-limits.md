@@ -35,6 +35,19 @@ dropped is removed; git history and `done/` keep it.
   `build_struct` (`read.rs`) leaves out fields that are not in the property table, and the whole structure is
   written back. Read in the code, not tried or seen in use. ADR 0032 H2 keeps them in sidecars; images with
   embedded metadata follow with H6 and H7 (Q-E31, owner, 2026-12-23; the chain review of H2).
+- **Two unknown details with the same name in a place or a person.** *You notice* (from when ADR 0032 H2 is turned on,
+  its part 4c; nothing before that): now and then a change of that place, person or artwork is not saved, and
+  RawStride says that it was left as it is; the same change may be saved the next time. *Details:* two programs have
+  each saved a detail with the same name but another namespace. ExifTool gives either one, not always the same, so the
+  safe write now and then refuses a right copy (`verify_copy`), and ExifTool, which would lose the details, then
+  leaves the property (Q-E40). For the same reason another program's change of one of them, made while the metadata
+  window is open, may not be noticed; what the file has is kept. Seen with ExifTool on made-up files (T725, T727),
+  not in a real one.
+- **An empty list inside a place, a person or an artwork.** *You notice* (from when ADR 0032 H2 is turned on, its part
+  4c; nothing before that): a change of that place, person or artwork is not saved, and RawStride says that it was
+  left as it is; the other changes are saved. *Details:* ExifTool says nothing of a field that is a list without
+  items, so its answer and the file do not have the same fields (`OtherFields` in `sidecar_settle.rs`), and nothing
+  is guessed. Seen with ExifTool on a made-up file (T725), not in a real one.
 - **The metadata window can take long to fill the first time.** *You notice:* after a folder is opened, M gives the
   form only after many seconds; the next image goes faster. A user saw about 15 seconds for a CR3 on an internal
   hard disk and almost a minute for an ORF on an external one (reported to the owner, 2026-12-29; not reproduced).

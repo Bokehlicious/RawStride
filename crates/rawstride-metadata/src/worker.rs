@@ -1537,6 +1537,20 @@ impl Write {
         journal: &Journal,
         options: &EditOptions,
     ) -> Event {
+        let event = self.write(tool, checks, journal, options);
+        // Taken also after a failure, so that the next write's is never this one's. Nothing is told
+        // of it yet (ADR 0032 H2, part 4c).
+        let _ = tool.take_write_note();
+        event
+    }
+
+    fn write(
+        self,
+        tool: &mut dyn MetadataBackend,
+        checks: &dyn ImageCheck,
+        journal: &Journal,
+        options: &EditOptions,
+    ) -> Event {
         match self.header {
             WriteHeader::Rating { id, path, change } => {
                 let result = tool.write_rating_safely(&path, &change, options, checks, journal);
@@ -1555,7 +1569,8 @@ impl Write {
                 path,
                 orientation,
             } => {
-                let result = tool.write_orientation_safely(&path, orientation, checks, journal);
+                let result =
+                    tool.write_orientation_safely(&path, orientation, options, checks, journal);
                 let (result, kept) = without_report(result);
                 Event::OrientationWritten {
                     id,
@@ -3946,6 +3961,7 @@ mod tests {
                 ];
                 let writes = writes.into_iter().flat_map(|write| vec![write; 5]);
                 let factory = FakeFactory::new(Ok(crate::MIN_EXIFTOOL_VERSION)).with_writes(writes);
+                let notes_taken = factory.notes_taken();
                 let mut setup = test_setup(journal.path());
                 setup.write_processes = processes;
                 let mut worker = MetadataWorker::start_with_backend(Arc::new(factory), Some(setup))
@@ -3959,6 +3975,9 @@ mod tests {
                         );
                     }
                 }
+                // How each write was made is taken too, also when it failed (T728).
+                let taken = notes_taken.load(Ordering::Relaxed);
+                assert_eq!(taken, 10, "{name}, {processes} processes");
             }
         }
     }
@@ -6587,6 +6606,7 @@ mod tests {
                     .set_options(EditOptions {
                         settings: WriteSettings::default(),
                         fallback: Fallback::Latin1,
+                        ..EditOptions::default()
                     })
                     .unwrap();
                 let after = held.metadata("after.jpg");
@@ -7682,6 +7702,7 @@ mod tests {
                 .set_options(EditOptions {
                     settings: WriteSettings { create_iim: true },
                     fallback: Fallback::default(),
+                    ..EditOptions::default()
                 })
                 .expect("the options should be accepted");
             edits_result(
@@ -7857,6 +7878,7 @@ mod tests {
                 .set_options(EditOptions {
                     settings: WriteSettings { create_iim: true },
                     fallback: Fallback::default(),
+                    ..EditOptions::default()
                 })
                 .expect("the options should be accepted");
             let second = worker
@@ -8093,6 +8115,7 @@ mod tests {
                 .set_options(EditOptions {
                     settings: WriteSettings { create_iim: true },
                     fallback: Fallback::default(),
+                    ..EditOptions::default()
                 })
                 .expect("the options should be accepted");
             let second = worker
@@ -8160,6 +8183,7 @@ mod tests {
                 .set_options(EditOptions {
                     settings: WriteSettings::default(),
                     fallback: Fallback::Latin1,
+                    ..EditOptions::default()
                 })
                 .expect("the options should be accepted");
             let after = metadata_result(&mut worker, &image).expect("the metadata should be read");

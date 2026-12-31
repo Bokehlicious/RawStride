@@ -52,12 +52,13 @@
 //!   keeps the backup and ends the entry, so the next recovery does not delete the backup
 //!   (owner's decision during T86). A sidecar's backup that is still there after a failed replace is
 //!   deleted only when the sidecar has the same bytes.
-//! - **RawStride's own copy** of a sidecar (ADR 0032 Q-E11, Q-E24; `Writer::RawStride`, which
-//!   nothing uses yet) differs in 9.2 and 9.3 only. The copy is made from finished bytes, in a file
-//!   that was not there, and flushed; one that has its name already is never deleted. It is read back
-//!   before ExifTool reads it and once more afterwards, and must be those bytes. A new sidecar must
-//!   have no validation error or warning, and the changed values are compared with what was asked. A
-//!   copy that is not accepted is a refusal, everything else a failure (`Stopped`).
+//! - **RawStride's own copy** of a sidecar (ADR 0032 Q-E11, Q-E24; `Writer::RawStride`)
+//!   differs in 9.2 and 9.3 only. The copy is made from finished bytes, in a file that was
+//!   not there, and flushed; one that has its name already is never deleted. It is read back
+//!   before ExifTool reads it and once more afterwards, and must be those bytes. A new
+//!   sidecar must have no validation error or warning, and the changed values are compared
+//!   with what was asked. A copy that is not accepted is a refusal, everything else a failure
+//!   (`Stopped`).
 
 use std::fmt;
 use std::fs::File;
@@ -517,7 +518,7 @@ impl ExifTool {
             Before::NoSidecar => sidecar_path(image),
             Before::Sidecar { stored, .. } => stored.clone(),
         };
-        Transaction {
+        let mut transaction = Transaction {
             et: self,
             image,
             before,
@@ -525,9 +526,15 @@ impl ExifTool {
             plan,
             writer,
             journal,
+        };
+        #[cfg(all(test, not(windows)))]
+        if meanwhile_tests::is_by_hand() {
+            return meanwhile_tests::run_by_hand(&mut transaction, kind, checks)
+                .map_err(|stopped| with_meanwhile(stopped, before, image));
         }
-        .run(kind, checks)
-        .map_err(|stopped| with_meanwhile(stopped, before, image))
+        transaction
+            .run(kind, checks)
+            .map_err(|stopped| with_meanwhile(stopped, before, image))
     }
 }
 

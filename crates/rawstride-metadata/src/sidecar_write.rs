@@ -1,5 +1,10 @@
 //! RawStride writes a sidecar itself, and ExifTool checks it (ADR 0032 §4 H2, Q-E11, Q-E24, Q-E27).
-//! Nothing uses it yet.
+//! What RawStride refuses is written by ExifTool.
+//!
+//! Every write of `edit.rs` and `capture_time.rs` gives its plan to [`ExifTool::write_planned`]. When
+//! [`EditOptions::writer`] is RawStride and the file is a manufacturer RAW, that one tries
+//! [`ExifTool::write_own_from`] first; else ExifTool writes the plan. The app chooses ExifTool until
+//! H2's part 4c.
 //!
 //! [`ExifTool::write_own_from`] takes a write plan and the metadata that it was made from:
 //!
@@ -15,8 +20,15 @@
 //! accepted: ExifTool may make the write instead. **A failure** ([`SafeWriteError`]) says that no
 //! write could be made at all, or that another program was at the sidecar. After a refusal the
 //! sidecar is untouched and nothing is left of the copy.
-#![cfg_attr(not(test), allow(dead_code))]
+//!
+//! **After a refusal** ExifTool writes the same plan, from the same reading of the sidecar, with its
+//! own copy and checks. ExifTool writes a place or a person anew, so a changed property with a detail
+//! that would be lost, or that was to be left anyway, is put back first and the plan is made again
+//! ([`lists_left`], Q-E40); with the places the image's position is left. After a failure nothing
+//! more is tried. [`WriteNote`] says what was done.
 
+#[cfg(test)]
+mod takeover_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -29,8 +41,9 @@ use std::path::Path;
 use serde_json::{Map, Value as Json};
 
 use crate::date::IptcDate;
+use crate::edit::{EditError, EditOptions};
 use crate::journal::Journal;
-use crate::properties::{self, FieldDef, StructDef, ValueKind};
+use crate::properties::{self, FieldDef, Occurrence, StructDef, ValueKind};
 use crate::read::{is_key_of, scalar_text};
 use crate::safe_write::{Before, ImageCheck, SafeWriteError, Stopped, WriteReport};
 use crate::sidecar_build::{
@@ -38,12 +51,17 @@ use crate::sidecar_build::{
     is_default,
 };
 use crate::sidecar_changes::{NotGivenReason, SidecarChange};
-use crate::sidecar_settle::{CannotBeWritten, File, Report, Settled, settle_and_make};
+use crate::sidecar_entries::{EntriesRead, EntryRead};
+use crate::sidecar_settle::{
+    CannotBeWritten, EntryDetails, File, LeftList, LeftReason, Report, Settled, has_position,
+    lost_positions, settle_and_make,
+};
+use crate::template::LOCATION_CREATED;
 use crate::value::{GPS_ALTITUDE, GPS_ALTITUDE_REF, GPS_LATITUDE, GPS_LONGITUDE, Metadata};
 use crate::vocabulary::{
     LICENSOR_TELEPHONE_TYPE_1, LICENSOR_TELEPHONE_TYPE_2, PLUS_PREFIX, PLUS_PROPERTIES,
 };
-use crate::write_plan::{WritePlan, X_DEFAULT};
+use crate::write_plan::{self, FileState, WritePlan, X_DEFAULT};
 use crate::{ExifTool, supports_sidecar};
 
 /// The largest sidecar that is written, in bytes, before and after the change. Several writes run at
@@ -94,6 +112,50 @@ const OTHER_TAGS: [(&str, &str, ValueKind); 10] = [
     ("xmp:CreateDate", "XMP-xmp:CreateDate", ValueKind::Date),
 ];
 
+/// Who writes the sidecar of a manufacturer RAW. ExifTool writes every other file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidecarWriter {
+    #[default]
+    ExifTool,
+    /// RawStride, and ExifTool when RawStride refuses.
+    RawStride,
+}
+
+/// How a write that did not fail was made, and what the user is to be told of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteNote {
+    /// Who made the new file; `None` when nothing was written.
+    pub writer: Option<SidecarWriter>,
+    /// Why RawStride did not make the write that it was to make.
+    pub refusal: Option<RefusalReason>,
+    /// What the write that was made kept, took away and left. There can be something in it although
+    /// nothing was written.
+    pub report: Report,
+}
+
+/// A write of the app, planned from the values of its image.
+pub(crate) struct PlannedWrite<'a> {
+    /// The sidecar before the values were read.
+    pub before: &'a Before,
+    pub image: &'a Path,
+    pub plan: WritePlan,
+    /// What the plan was made from.
+    pub metadata: &'a Metadata,
+    /// What a new plan can be made from; `None` when the plan has more than the metadata says, or
+    /// changes no structure.
+    pub unedited: Option<Unedited<'a>>,
+    pub options: &'a EditOptions,
+    pub checks: &'a dyn ImageCheck,
+    pub journal: &'a Journal,
+}
+
+/// The image's values as they were read.
+#[derive(Clone, Copy)]
+pub(crate) struct Unedited<'a> {
+    pub metadata: &'a Metadata,
+    pub state: &'a FileState,
+}
+
 /// What a write by RawStride did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OwnReport {
@@ -123,11 +185,12 @@ pub(crate) struct Refusal {
     pub report: Report,
 }
 
+/// Why RawStride did not write a sidecar. Its text says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RefusalReason {
+pub enum RefusalReason {
     /// The file is not a manufacturer RAW, so its metadata is not in a sidecar.
     NotInSidecar,
-    /// The sidecar has more than [`MAX_WRITTEN_BYTES`], before the change or after it.
+    /// The sidecar has more than RawStride writes, before the change or after it; its bytes.
     TooLarge(usize),
     /// The engine does not know how the sidecar is built.
     Unknown(sidecar_build::Refusal),
@@ -242,6 +305,53 @@ pub(crate) struct Finished {
 }
 
 impl ExifTool {
+    /// Writes the plan, and gives it back as it was written: the one given, or the one that was made
+    /// after a refusal (see the module comment). Notes how it was made ([`ExifTool::note_write`]);
+    /// not when it fails.
+    pub(crate) fn write_planned(
+        &mut self,
+        write: PlannedWrite<'_>,
+    ) -> Result<(WriteReport, WritePlan), EditError> {
+        let PlannedWrite {
+            before,
+            image,
+            mut plan,
+            metadata,
+            unedited,
+            options,
+            checks,
+            journal,
+        } = write;
+        let mut refusal = None;
+        let mut report = Report::default();
+        if options.writer == SidecarWriter::RawStride && supports_sidecar(image) {
+            match self.write_own_from(before, image, &plan, metadata, checks, journal) {
+                Ok(OwnReport { write, entries }) => {
+                    self.note_write(WriteNote {
+                        writer: is_written(&write).then_some(SidecarWriter::RawStride),
+                        refusal: None,
+                        report: entries,
+                    });
+                    return Ok((write, plan));
+                }
+                Err(OwnWriteError::Failed(error)) => return Err(EditError::Write(*error)),
+                Err(OwnWriteError::Refused(refused)) => {
+                    (plan, report) = plan_after(&refused, plan, metadata, unedited, options)?;
+                    refusal = Some(refused.reason);
+                }
+            }
+        }
+        let write = self
+            .write_from(before, image, &plan, checks, journal)
+            .map_err(EditError::Write)?;
+        self.note_write(WriteNote {
+            writer: is_written(&write).then_some(SidecarWriter::ExifTool),
+            refusal,
+            report,
+        });
+        Ok((write, plan))
+    }
+
     /// As [`ExifTool::write_from`], but RawStride makes the copy. `metadata` is what `plan` was made
     /// from, with the write's own reading of the sidecar, after `before` was taken.
     #[allow(clippy::too_many_arguments)] // Those of `write_from`, and the metadata.
@@ -258,6 +368,127 @@ impl ExifTool {
             self.write_finished(before, image, plan, finished, checks, journal)
         })
     }
+}
+
+fn is_written(report: &WriteReport) -> bool {
+    match report {
+        WriteReport::Written { .. } | WriteReport::WrittenAndKept { .. } => true,
+        WriteReport::Unchanged => false,
+    }
+}
+
+/// What ExifTool writes after the refusal of `plan`, and the report of that write.
+fn plan_after(
+    refusal: &Refusal,
+    plan: WritePlan,
+    metadata: &Metadata,
+    unedited: Option<Unedited<'_>>,
+    options: &EditOptions,
+) -> Result<(WritePlan, Report), EditError> {
+    let left = lists_left(refusal, metadata);
+    let Some(unedited) = unedited.filter(|_| !left.is_empty()) else {
+        let report = Report {
+            lost_positions: positions_lost(&plan, metadata),
+            ..Report::default()
+        };
+        return Ok((plan, report));
+    };
+    let mut rest = metadata.clone();
+    for list in &left {
+        rest.restore(unedited.metadata, list.property);
+    }
+    // The first place has the image's position. ExifTool would write the one without the other.
+    let are_places_left = left.iter().any(|list| list.property == LOCATION_CREATED);
+    if are_places_left {
+        rest.restore_position(unedited.metadata);
+    }
+    let plan =
+        write_plan::plan(&rest, unedited.state, options.settings).map_err(EditError::Plan)?;
+    let report = Report {
+        kept: Vec::new(),
+        lost_positions: positions_lost(&plan, &rest),
+        left,
+        is_position_left: are_places_left && is_position_changed(metadata),
+    };
+    Ok((plan, report))
+}
+
+/// The changed structures and lists of them that ExifTool must not write: those that were to be left
+/// when RawStride refused, and those that would lose something unseen, whether or not the refusal
+/// came before they were looked at. One that is cleared as a whole is not among them.
+fn lists_left(refusal: &Refusal, metadata: &Metadata) -> Vec<LeftList> {
+    let mut left = Vec::new();
+    for (id, value) in metadata.changes() {
+        let Some(def) = properties::property(id) else {
+            continue;
+        };
+        let origin = metadata.list_origin(id);
+        let is_single = def.occurrence == Occurrence::Single;
+        if !matches!(def.kind, ValueKind::Struct(_))
+            || origin.is_cleared
+            || (value.is_none() && is_single)
+        {
+            continue;
+        }
+        let read = metadata.entries_read(id).map(|read| &**read);
+        let reason = if refusal.left.contains(&def.xmp_id) {
+            let mut told = refusal.report.left.iter();
+            let told = told.find(|list| list.property == def.xmp_id);
+            Some(told.map_or(LeftReason::WouldBeLost, |list| list.reason))
+        } else if read.is_some_and(would_lose) {
+            Some(LeftReason::WouldBeLost)
+        } else if !is_single && origin.read.as_deref() != read {
+            // The refusal may have come before this was looked at (Q-E33, point 3).
+            Some(LeftReason::Changed)
+        } else {
+            None
+        };
+        left.extend(reason.map(|reason| LeftList {
+            property: def.xmp_id,
+            texts: Vec::new(),
+            field: None,
+            reason,
+        }));
+    }
+    left
+}
+
+/// Whether something in the entries would be lost when ExifTool writes them anew.
+fn would_lose(read: &EntriesRead) -> bool {
+    fn is_in(entry: &EntryRead) -> bool {
+        !entry.unknown.is_empty()
+            || entry.empty.iter().any(|(_, json)| !is_blank(json))
+            || entry.lists.iter().any(|(_, inner)| inner.iter().any(is_in))
+    }
+    // Nothing of a refused value was read as it is.
+    read.is_refused || read.entries.iter().any(is_in)
+}
+
+/// Whether nothing is in what ExifTool gave of a field. It was then only empty, not unreadable.
+fn is_blank(json: &Json) -> bool {
+    match json {
+        Json::Null => true,
+        Json::String(text) => crate::iim::is_blank(text),
+        Json::Array(items) => items.iter().all(is_blank),
+        Json::Object(_) | Json::Bool(_) | Json::Number(_) => false,
+    }
+}
+
+/// Whether the write was to set or remove the image's position. One that was only in the first place
+/// is not in [`Metadata::position_change`].
+fn is_position_changed(metadata: &Metadata) -> bool {
+    let is_in_place = || {
+        let read = metadata.entries_read(LOCATION_CREATED);
+        read.and_then(|read| read.entries.first())
+            .is_some_and(has_position)
+    };
+    metadata.position_change().is_some() || (metadata.is_position_removed() && is_in_place())
+}
+
+/// [`lost_positions`] of what ExifTool is to write.
+fn positions_lost(plan: &WritePlan, metadata: &Metadata) -> Vec<EntryDetails> {
+    // The refusal may have been a panic there. The write is not to stop for what is told of it.
+    catch_unwind(AssertUnwindSafe(|| lost_positions(&plan.sidecar, metadata))).unwrap_or_default()
 }
 
 /// Makes the new bytes and gives them to `write`, if there is something to write.

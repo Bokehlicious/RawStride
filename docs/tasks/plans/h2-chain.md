@@ -224,6 +224,13 @@ What 3b2 must hold, from the cold read. Where it says more than point 2 above, t
 Changed by T725's cold read: point 1 compares the window's reading with the write's own, both ExifTool's, exactly; points 3 and 4 as T725 has them. For **4b**: the function gets the write's own reading; when ExifTool is to make the write, the
 properties that were to be left are put back as they were read (`Metadata::restore`), the position too, and the write is planned anew.
 
+From T728's build (`write_planned`, `WriteNote`):
+
+- **4c, turning it on:** `Settings::edit_options()` always gives ExifTool; it is to give RawStride unless `exiftool_writes_sidecars` is set. Three tests in `settings.rs` pin today's answer and change with it.
+- **4c, the note:** the worker and both of the import's writes take it and drop it; the worker's events have no field for it. It can have something to tell although nothing was written (`writer` is then `None`). After ExifTool took over, `kept` is empty and what was left has no texts, only the property. `LeftReason::WouldBeLost` needs a text.
+- **Licensor's list type:** `exiftool_reads_the_same_from_the_values_and_the_arguments` failed once of more than twenty runs, because ExifTool's warning that it fixed Licensor's list type was missing. Not explained; to be looked at with that task.
+- **The chain's 5:** a refused write is made twice, so it takes longer; how much is measured there.
+
 From T727's build (`sidecar_write.rs`, `write_own_from`):
 
 - **4b2:** only `OwnWriteError::Refused` may lead to a write by ExifTool, never `Failed`. That write leaves out what `Refusal.left` names. It can use the same `Before` and the same values: the comparison before its replace sees a change by another program. Something left over (`left_over`) stops a second attempt.

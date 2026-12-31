@@ -1560,7 +1560,13 @@ impl Scratch {
         image: &Path,
         orientation: u16,
     ) -> Result<WriteReport, EditError> {
-        et.write_orientation_safely(image, orientation, &NoImageCheck, &self.journal)
+        et.write_orientation_safely(
+            image,
+            orientation,
+            &EditOptions::default(),
+            &NoImageCheck,
+            &self.journal,
+        )
     }
 
     /// Writes `stars` with the default options and `NoImageCheck`.

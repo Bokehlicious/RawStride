@@ -1103,8 +1103,11 @@ impl<'a> ShotWriter<'a> {
         let ticket = pool.submit(
             write_key(target),
             Box::new(move |tool: &mut dyn MetadataBackend| {
-                tool.apply_template_file_safely(&image, &template, &options, &*checks, &journal)
-                    .map_err(|error| template_failure_reason(&error))
+                let written = tool
+                    .apply_template_file_safely(&image, &template, &options, &*checks, &journal);
+                // As in [`ShotWriter::write_template`].
+                let _ = tool.take_write_note();
+                written.map_err(|error| template_failure_reason(&error))
             }),
         );
         self.tickets.insert(ticket, (number, target.to_path_buf()));
@@ -1199,6 +1202,9 @@ impl<'a> ShotWriter<'a> {
             &*self.runtime.write.checks,
             journal,
         );
+        // Taken also after a failure, so that the next write's is never this one's. Nothing is told
+        // of it yet (ADR 0032 H2, part 4c).
+        let _ = tool.take_write_note();
         // The next write starts a fresh instance if this one broke.
         if tool.is_broken() {
             *self.runtime.backend_instance = None;
@@ -3299,6 +3305,8 @@ pub(crate) mod tests {
     struct FakeBackendFactory {
         starts: AtomicUsize,
         writes: Arc<Mutex<Vec<String>>>,
+        /// How often a note of a write was taken.
+        notes_taken: Arc<AtomicUsize>,
         break_first: bool,
         /// A write of `A001.jpg` keeps another program's version, and the two after it are stopped
         /// by one.
@@ -3310,6 +3318,7 @@ pub(crate) mod tests {
             let start = self.starts.fetch_add(1, Ordering::Relaxed);
             Ok(Box::new(FakeImportBackend {
                 writes: Arc::clone(&self.writes),
+                notes_taken: Arc::clone(&self.notes_taken),
                 break_after_write: self.break_first && start == 0,
                 broken: false,
                 meanwhile: self.meanwhile,
@@ -3319,6 +3328,7 @@ pub(crate) mod tests {
 
     struct FakeImportBackend {
         writes: Arc<Mutex<Vec<String>>>,
+        notes_taken: Arc<AtomicUsize>,
         break_after_write: bool,
         broken: bool,
         meanwhile: bool,
@@ -3392,6 +3402,7 @@ pub(crate) mod tests {
             &mut self,
             _image: &Path,
             _orientation: u16,
+            _options: &EditOptions,
             _checks: &dyn ImageCheck,
             _journal: &Journal,
         ) -> Result<WriteReport, EditError> {
@@ -3446,6 +3457,11 @@ pub(crate) mod tests {
                 report,
                 notices: Vec::new(),
             })
+        }
+
+        fn take_write_note(&mut self) -> Option<rawstride_metadata::WriteNote> {
+            self.notes_taken.fetch_add(1, Ordering::Relaxed);
+            None
         }
     }
 
@@ -3515,6 +3531,8 @@ pub(crate) mod tests {
                 ]
             );
             assert_eq!(factory.writes.lock().unwrap().len(), 4);
+            // How each was made is taken too, also of the two that failed (T728).
+            assert_eq!(factory.notes_taken.load(Ordering::Relaxed), 4);
         }
     }
 

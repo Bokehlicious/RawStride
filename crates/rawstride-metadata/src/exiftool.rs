@@ -17,6 +17,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use crate::sidecar_write::WriteNote;
 use crate::{Error, Result};
 
 /// The ExifTool program started when no copy is found in the program folder; Windows looks for it
@@ -128,6 +129,8 @@ pub struct ExifTool {
     broken: bool,
     /// The last write started over because another program changed the sidecar, until taken.
     started_over: bool,
+    /// How the last write was made, until taken.
+    write_note: Option<WriteNote>,
     /// The program and leading arguments it was started with, for [`ExifTool::restart`].
     program: String,
     pre_args: Vec<String>,
@@ -239,6 +242,7 @@ impl ExifTool {
             seq: 0,
             broken: false,
             started_over: false,
+            write_note: None,
             program: program.to_string(),
             pre_args: pre_args.iter().map(|arg| arg.to_string()).collect(),
             low_priority,
@@ -306,6 +310,22 @@ impl ExifTool {
     /// Takes the note of [`ExifTool::note_started_over`]: whether the last write started over.
     pub(crate) fn take_started_over(&mut self) -> bool {
         std::mem::take(&mut self.started_over)
+    }
+
+    /// Notes how the write under way was made (ADR 0032 Q-E24, Q-E40).
+    pub(crate) fn note_write(&mut self, note: WriteNote) {
+        self.write_note = Some(note);
+    }
+
+    /// Nothing is noted of the write under way: none has the note of another one.
+    pub(crate) fn clear_write_note(&mut self) {
+        self.write_note = None;
+    }
+
+    /// Takes the note of [`ExifTool::note_write`]: how the last write was made. `None` when it
+    /// failed, or was refused before it began.
+    pub(crate) fn take_write_note(&mut self) -> Option<WriteNote> {
+        self.write_note.take()
     }
 
     /// Runs one ExifTool command (one argument per element) and returns its standard output.
