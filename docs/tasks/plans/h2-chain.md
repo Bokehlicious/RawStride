@@ -252,6 +252,12 @@ From T724's build:
 
 Today's fault, seen by the cold read with ExifTool: when a template sets City and a later place has only unknown details, an empty entry is left in its place, and RawStride then cannot read the list. It goes with 4b.
 
+### 4b and 4c in three tasks (owner, 2026-12-31)
+
+- **4b1** (T727): RawStride writes the copy and it is checked; nothing uses it.
+- **4b2**: what follows a refusal (ExifTool writes, with the lists that were to be left put back), the line in `settings.txt` (Q-E26), and all five writes and the import. Still off.
+- **4c**: the notices, and then it is turned on. It is not turned on before them: else a list that was left would not be told.
+
 ## Edge cases gone through (`reviewing.md` §6)
 
 | Case | Where |
