@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T730](T730-what-a-save-kept-or-left.md) | H2: the user is told what a save kept or left; still off | Blocked |
+| [T730](T730-what-a-save-kept-or-left.md) | H2: the user is told what a save kept or left; still off | Open |
 
 ## Writing a task (owner and reviewer)
 
