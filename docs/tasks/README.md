@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T727](T727-rawstride-writes-the-copy-of-a-sidecar.md) | H2: RawStride writes the copy of a sidecar and it is checked, not used yet | Ready for review |
+| [T728](T728-exiftool-writes-what-rawstride-refuses.md) | H2: the five writes can use RawStride's copy, and ExifTool takes over after a refusal; still off | Blocked |
 
 ## Writing a task (owner and reviewer)
 

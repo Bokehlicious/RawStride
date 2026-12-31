@@ -226,7 +226,7 @@ properties that were to be left are put back as they were read (`Metadata::resto
 
 From T727's build (`sidecar_write.rs`, `write_own_from`):
 
-- **4b2:** only `OwnWriteError::Refused` may lead to a write by ExifTool, never `Failed`. That write leaves out what `Refusal.left` names, takes a new `Before` and reads the values again. Something left over (`left_over`) stops a second attempt.
+- **4b2:** only `OwnWriteError::Refused` may lead to a write by ExifTool, never `Failed`. That write leaves out what `Refusal.left` names. It can use the same `Before` and the same values: the comparison before its replace sees a change by another program. Something left over (`left_over`) stops a second attempt.
 - **4b2 and 4c:** after `RefusalReason::Copy` the report's `kept` is of a write that was not made. After `Unchanged` there can still be something to tell: all that was asked for may have been left.
 - **4b2, known limits then:** of two unknown details with the same name ExifTool gives either one, so `verify_copy` now and then refuses a right copy; the sidecar is untouched and ExifTool makes the write. ExifTool does not see a list's type, and `verify_copy` lets some keys change (`MetadataDate`
   among them), so for those only the engine's own check stands.
@@ -261,8 +261,8 @@ Today's fault, seen by the cold read with ExifTool: when a template sets City an
 
 ### 4b and 4c in three tasks (owner, 2026-12-31)
 
-- **4b1** (T727): RawStride writes the copy and it is checked; nothing uses it.
-- **4b2**: what follows a refusal (ExifTool writes, with the lists that were to be left put back), the line in `settings.txt` (Q-E26), and all five writes and the import. Still off.
+- **4b1** (T727, done 2026-12-31): RawStride writes the copy and it is checked; nothing uses it.
+- **4b2** (T728): what follows a refusal (ExifTool writes, with the lists that were to be left put back), the line in `settings.txt` (Q-E26), and all five writes and the import. Still off.
 - **Licensor's list type**, a small task before 4c: the property table says `Bag`, PLUS specifies `Seq`. Only the engine uses it (`values.rs`, `check_values.rs`). ExifTool warns, and the safe write refuses, when Licensor itself is set or cleared in a file with a `Bag`; other changes give no
   warning (T727's cold read). It departs from the note at `list_kind` and from ADR 0007 §3 (types follow IPTC), so both get a line. The PLUS page is opened first: so far its type is known from a web search only.
 - **4c**: the notices, and then it is turned on. It is not turned on before them: else a list that was left would not be told.
