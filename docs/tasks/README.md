@@ -91,7 +91,6 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T729](T729-licensor-is-an-ordered-list.md) | H2: Licensor is an ordered list, as ExifTool writes it | Ready for review |
 | [T730](T730-what-a-save-kept-or-left.md) | H2: the user is told what a save kept or left; still off | Blocked |
 
 ## Writing a task (owner and reviewer)

@@ -270,7 +270,7 @@ Today's fault, seen by the cold read with ExifTool: when a template sets City an
 
 - **4b1** (T727, done 2026-12-31): RawStride writes the copy and it is checked; nothing uses it.
 - **4b2** (T728, done 2026-12-31): what follows a refusal (ExifTool writes, with the lists that were to be left put back), the line in `settings.txt` (Q-E26), and all five writes and the import. Still off.
-- **Licensor's list type** (T729), a small task before 4c: the property table says `Bag`, PLUS specifies `Seq`. Only the engine uses it (`values.rs`, `check_values.rs`). ExifTool warns, and the safe write refuses, when Licensor itself is set or cleared in a file with a `Bag`; other changes give no
+- **Licensor's list type** (T729, done 2026-12-31), a small task before 4c: the property table said `Bag`, PLUS specifies `Seq`. Only the engine uses it (`values.rs`, `check_values.rs`). ExifTool warns, and the safe write refuses, when Licensor itself is set or cleared in a file with a `Bag`; other changes give no
   warning (T727's cold read). It departs from the note at `list_kind` and from ADR 0007 §3 (types follow IPTC), so both get a line. The PLUS page is opened first: so far its type is known from a web search only.
 - **4c** (T730): the notices, and then it is turned on. It is not turned on before them: else a list that was left would not be told.
 

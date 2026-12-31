@@ -725,3 +725,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T726](T726-the-window-knows-its-entries.md) | H2: the metadata window says which place, person or artwork is which |
 | [T727](T727-rawstride-writes-the-copy-of-a-sidecar.md) | H2: RawStride writes the copy of a sidecar and it is checked, not used yet |
 | [T728](T728-exiftool-writes-what-rawstride-refuses.md) | H2: the five writes can use RawStride's copy, and ExifTool takes over after a refusal; still off |
+| [T729](T729-licensor-is-an-ordered-list.md) | H2: Licensor is an ordered list, as ExifTool writes it |
