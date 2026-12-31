@@ -227,7 +227,7 @@ properties that were to be left are put back as they were read (`Metadata::resto
 From T728's build (`write_planned`, `WriteNote`):
 
 - **4c, turning it on:** `Settings::edit_options()` always gives ExifTool; it is to give RawStride unless `exiftool_writes_sidecars` is set. Three tests in `settings.rs` pin today's answer and change with it.
-- **4c, the note:** the worker and both of the import's writes take it and drop it; the worker's events have no field for it. It can have something to tell although nothing was written (`writer` is then `None`). After ExifTool took over, `kept` is empty and what was left has no texts, only the property. `LeftReason::WouldBeLost` needs a text.
+- **4c, the note** (done in T730: every answer carries it, and `WriteNote::to_tell` decides what is told): the worker and both of the import's writes take it and drop it; the worker's events have no field for it. It can have something to tell although nothing was written (`writer` is then `None`). After ExifTool took over, `kept` is empty and what was left has no texts, only the property. `LeftReason::WouldBeLost` needs a text.
 - **Licensor's list type:** `exiftool_reads_the_same_from_the_values_and_the_arguments` failed once of more than twenty runs, because ExifTool's warning that it fixed Licensor's list type was missing. Not explained; to be looked at with that task.
 - **The chain's 5:** a refused write is made twice, so it takes longer; how much is measured there.
 
@@ -272,7 +272,7 @@ Today's fault, seen by the cold read with ExifTool: when a template sets City an
 - **4b2** (T728, done 2026-12-31): what follows a refusal (ExifTool writes, with the lists that were to be left put back), the line in `settings.txt` (Q-E26), and all five writes and the import. Still off.
 - **Licensor's list type** (T729, done 2026-12-31), a small task before 4c: the property table said `Bag`, PLUS specifies `Seq`. Only the engine uses it (`values.rs`, `check_values.rs`). ExifTool warns, and the safe write refuses, when Licensor itself is set or cleared in a file with a `Bag`; other changes give no
   warning (T727's cold read). It departs from the note at `list_kind` and from ADR 0007 §3 (types follow IPTC), so both get a line. The PLUS page is opened first: so far its type is known from a web search only.
-- **4c**, two tasks (owner, 2026-12-31): the notices (T730), and then it is turned on (T731, written when T730 is done; what it holds stands in T730's "Not in this task"). It is not turned on before them: else a list that was left would not be told.
+- **4c**, two tasks (owner, 2026-12-31): the notices (T730, done 2026-12-31), and then it is turned on (T731, not written: the owner said on 2026-12-31 to start no new task after T730; what it holds stands in T730's "Not in this task"). It is not turned on before them: else a list that was left would not be told.
 
 ## Edge cases gone through (`reviewing.md` §6)
 
