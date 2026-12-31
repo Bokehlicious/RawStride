@@ -71,6 +71,10 @@ dropped is removed; git history and `done/` keep it.
   warns that it is not a list, and the safe write refuses warnings it does not know. Seen with ExifTool on a
   made-up file (T724), not tried in RawStride. It goes for a RAW file with ADR 0032 H2's task 4b, for a JPEG, TIFF
   or DNG with H6 and H7.
+- **More than 1,000 keywords on one image.** *You notice:* only the first 1,000 are shown, and a change of the keywords
+  takes away the rest. *Details:* ExifTool gives at most 1,000 entries of a list unless it is told to ignore minor
+  errors. Tried with ExifTool on a made-up file with 1,200 (T727's cold read), not in RawStride. RawStride's own
+  reading (ADR 0032 H3) is to have no such limit.
 - **A keyword shortened to exactly its first 64 bytes is not saved.** *You notice:* when that is the only change of
   the keywords, the long one is still there, without a message. *Details:* `set_if_changed` counts the text and its
   cut form in IIM as equal. Read in the code, not tried (T711's cold read).
