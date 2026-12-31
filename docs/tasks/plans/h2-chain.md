@@ -224,6 +224,13 @@ What 3b2 must hold, from the cold read. Where it says more than point 2 above, t
 Changed by T725's cold read: point 1 compares the window's reading with the write's own, both ExifTool's, exactly; points 3 and 4 as T725 has them. For **4b**: the function gets the write's own reading; when ExifTool is to make the write, the
 properties that were to be left are put back as they were read (`Metadata::restore`), the position too, and the write is planned anew.
 
+From T727's build (`sidecar_write.rs`, `write_own_from`):
+
+- **4b2:** only `OwnWriteError::Refused` may lead to a write by ExifTool, never `Failed`. That write leaves out what `Refusal.left` names, takes a new `Before` and reads the values again. Something left over (`left_over`) stops a second attempt.
+- **4b2 and 4c:** after `RefusalReason::Copy` the report's `kept` is of a write that was not made. After `Unchanged` there can still be something to tell: all that was asked for may have been left.
+- **4b2, known limits then:** of two unknown details with the same name ExifTool gives either one, so `verify_copy` now and then refuses a right copy; the sidecar is untouched and ExifTool makes the write. ExifTool does not see a list's type, and `verify_copy` lets some keys change (`MetadataDate`
+  among them), so for those only the engine's own check stands.
+
 From T726's build (the metadata window's numbers):
 
 - **4b:** after a paste, a loaded template or a chosen conflict value over old rows nothing is said of where the entries come from. If an old entry holds an unknown detail, the list is then left as it is (`NoPair`), so the paste is not saved in that list. The same when the user

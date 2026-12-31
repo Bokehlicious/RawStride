@@ -6,15 +6,26 @@
 //! hook of [`at`], which only tests have. The writes need ExifTool on PATH (or `PW_EXIFTOOL_PL`)
 //! and fail with an explanation without it (docs/TESTING.md §4.5); they use Windows file
 //! operations, so they run on Windows only.
+//!
+//! The steps and the folder are also those of the tests of RawStride's own copy
+//! (`sidecar_write/tests.rs`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use super::*;
 use crate::test_support::start_fake;
 
 /// A step of the transaction at which a test may act.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Step {
+pub(crate) enum Step {
+    /// The journal has its entry; there is no copy yet.
+    Begun,
+    /// RawStride's copy is written and flushed, not yet read back.
+    Written,
+    /// RawStride's copy was read back; ExifTool is next.
+    ReadBack,
+    /// ExifTool has said what it has to say of RawStride's copy; its bytes are compared once more.
+    Checked,
     /// The copy is checked and flushed, the sidecar not yet compared.
     Verified,
     /// The sidecar was the same; the replace is next.
@@ -27,10 +38,34 @@ type Hook = Box<dyn FnMut(Step, &Open)>;
 
 thread_local! {
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    static NO_ROOM: Cell<bool> = const { Cell::new(false) };
+    static STOPS: Cell<Option<Step>> = const { Cell::new(None) };
+}
+
+/// The disk is full from now on when RawStride's copy is written.
+pub(crate) fn no_room() {
+    NO_ROOM.set(true);
+}
+
+/// What the disk says when RawStride's copy was written.
+pub(super) fn disk() -> std::io::Result<()> {
+    if NO_ROOM.get() {
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    Ok(())
+}
+
+/// ExifTool has stopped from `step` on: its next command fails, as when the process is gone.
+pub(crate) fn stop_exiftool(step: Step) {
+    STOPS.set(Some(step));
 }
 
 /// Called by the transaction: runs this thread's hook, which may itself write (it is not run then).
-pub(super) fn at(step: Step, open: &Open) {
+pub(super) fn at(step: Step, open: &Open, tool: &mut ExifTool) {
+    if STOPS.get() == Some(step) {
+        *tool = start_fake("exit-after-first");
+        tool.execute(&["-ver".to_string()]).unwrap();
+    }
     let Some(mut hook) = HOOK.take() else { return };
     hook(step, open);
     HOOK.set(Some(hook));
@@ -45,17 +80,98 @@ fn on(step: Step, mut act: impl FnMut(&Open) + 'static) {
     })));
 }
 
+/// [`on`], with the path of the copy.
+pub(crate) fn on_copy(step: Step, act: impl Fn(&Path) + 'static) {
+    on(step, move |open| act(&open.copy));
+}
+
+/// Runs `act` at every step, with the path of the copy, instead of an earlier hook.
+pub(crate) fn on_each(act: impl Fn(Step, &Path) + 'static) {
+    HOOK.set(Some(Box::new(move |step, open| act(step, &open.copy))));
+}
+
+/// Nothing is done at any step from now on.
+pub(crate) fn no_hooks() {
+    HOOK.set(None);
+    NO_ROOM.set(false);
+    STOPS.set(None);
+}
+
+/// The transaction of RawStride's own copy where the Windows file operations are missing: the steps
+/// from the journal's entry to the comparison before the replace are the real ones, the checks
+/// before them are left out and the replace is a plain move.
+#[cfg(not(windows))]
+pub(crate) fn write_finished_by_hand(
+    et: &mut ExifTool,
+    before: &Before,
+    image: &Path,
+    plan: &WritePlan,
+    finished: &Finished,
+    checks: &dyn ImageCheck,
+    journal: &Journal,
+) -> Result<WriteReport, Stopped> {
+    let existing = before.sidecar().map(Path::to_path_buf);
+    let target = existing.unwrap_or_else(|| image.with_extension("xmp"));
+    let mut transaction = Transaction {
+        et,
+        image,
+        before,
+        target: target.clone(),
+        plan,
+        writer: Writer::RawStride(finished),
+        journal,
+    };
+    let mut run = || {
+        checks.release(image);
+        let original = if before.sidecar().is_some() {
+            let snapshot = transaction.et.snapshot(&target);
+            Some(snapshot.map_err(|e| transaction.precheck(e.to_string()))?)
+        } else {
+            None
+        };
+        let copy = fileops::temp_name(&target, "pwtmp");
+        let backup = fileops::temp_name(&target, "pwbak");
+        let id = journal
+            .begin(&Entry {
+                original: target.clone(),
+                copy: copy.clone(),
+                backup: backup.clone(),
+                original_existed: original.is_some(),
+            })
+            .unwrap();
+        let open = Open { copy, backup, id };
+        at(Step::Begun, &open, transaction.et);
+        let written = transaction.write_and_verify(&open, original.as_ref(), FileKind::Raw, checks);
+        if let Err(unused) = written {
+            return Err(transaction.give_up(open, unused));
+        }
+        at(Step::Verified, &open, transaction.et);
+        if let Now::Differs(meanwhile) = before.compare(image, read_when_unlocked) {
+            return Err(Stopped::Failed(SafeWriteError {
+                meanwhile: Some(meanwhile),
+                ..transaction.abandon(open, Stage::Replace, "it differs".to_string())
+            }));
+        }
+        std::fs::rename(&open.copy, &target).unwrap();
+        journal.end(open.id).unwrap();
+        Ok(WriteReport::Written {
+            target: target.clone(),
+        })
+    };
+    run().map_err(|stopped| with_meanwhile(stopped, before, image))
+}
+
 /// A test's folder with a RAW, and the folder of its write journal; removed when dropped.
-struct Folder {
-    dir: PathBuf,
-    journal: Journal,
-    raw: PathBuf,
-    sidecar: PathBuf,
+pub(crate) struct Folder {
+    pub(crate) dir: PathBuf,
+    pub(crate) journal: Journal,
+    pub(crate) raw: PathBuf,
+    pub(crate) sidecar: PathBuf,
 }
 
 impl Folder {
-    fn new(name: &str) -> Folder {
-        HOOK.set(None);
+    pub(crate) fn new(name: &str) -> Folder {
+        no_hooks();
         let dir = std::env::temp_dir().join(format!(
             "rawstride-metadata-meanwhile-{name}-{}",
             std::process::id()
@@ -73,7 +189,7 @@ impl Folder {
     }
 
     /// The entries of the write journal's folder.
-    fn journal_entries(&self) -> Vec<PathBuf> {
+    pub(crate) fn journal_entries(&self) -> Vec<PathBuf> {
         std::fs::read_dir(self.journal.folder())
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -81,7 +197,7 @@ impl Folder {
     }
 
     /// The copies and backups in the folder.
-    fn left_over(&self) -> Vec<PathBuf> {
+    pub(crate) fn left_over(&self) -> Vec<PathBuf> {
         std::fs::read_dir(&self.dir)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -92,7 +208,7 @@ impl Folder {
             .collect()
     }
 
-    fn assert_clean(&self, what: &str) {
+    pub(crate) fn assert_clean(&self, what: &str) {
         assert_eq!(self.left_over(), Vec::<PathBuf>::new(), "{what}");
         assert_eq!(self.journal_entries(), Vec::<PathBuf>::new(), "{what}");
     }
@@ -117,7 +233,7 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        HOOK.set(None);
+        no_hooks();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -137,6 +253,7 @@ fn abandon(folder: &Folder, open: Open, was: &str) -> SafeWriteError {
         before: &before(&folder.sidecar, was),
         target: folder.sidecar.clone(),
         plan: &WritePlan::new(true),
+        writer: Writer::ExifTool,
         journal: &folder.journal,
     }
     .abandon(open, Stage::Replace, "the reason".to_string())
@@ -168,6 +285,62 @@ fn the_two_kinds_say_what_happened_in_the_owners_words() {
         let told = crate::WriteError::from(crate::edit::EditError::Write(failure));
         assert_eq!(told, kind);
         assert_eq!(told.to_string(), text);
+    }
+}
+
+/// How much room the write needs: ExifTool's arguments, or the whole of RawStride's copy.
+#[test]
+fn the_room_is_counted_from_what_is_written() {
+    let folder = Folder::new("counted");
+    let mut plan = WritePlan::new(true);
+    plan.options = vec!["12".to_string()];
+    plan.args = vec!["345".to_string(), "6".to_string()];
+    let finished = crate::sidecar_write::tests::finished(vec![b'x'; 1000]);
+    for (writer, bytes) in [(Writer::ExifTool, 6), (Writer::RawStride(&finished), 1000)] {
+        let transaction = Transaction {
+            et: &mut start_fake("normal"),
+            image: &folder.raw,
+            before: &Before::NoSidecar,
+            target: folder.sidecar.clone(),
+            plan: &plan,
+            writer,
+            journal: &folder.journal,
+        };
+        assert_eq!(transaction.bytes_to_write(), bytes);
+    }
+}
+
+/// A copy that ExifTool does not read is refused only when ExifTool is there to say so and the disk
+/// gave no error; a copy that ExifTool made is never refused.
+#[test]
+fn an_unread_copy_is_refused_only_by_a_running_exiftool() {
+    let folder = Folder::new("unread-copy");
+    let plan = WritePlan::new(true);
+    let finished = crate::sidecar_write::tests::finished(Vec::new());
+    let said = || crate::Error::ExifTool("no".to_string());
+    let disk = || crate::Error::Io(std::io::ErrorKind::PermissionDenied.into());
+    for (writer, stops, error, is_refused) in [
+        (Writer::RawStride(&finished), false, said(), true),
+        (Writer::RawStride(&finished), false, disk(), false),
+        (Writer::RawStride(&finished), true, said(), false),
+        (Writer::ExifTool, false, said(), false),
+    ] {
+        let mut tool = start_fake("exit-after-first");
+        tool.execute(&["-ver".to_string()]).unwrap();
+        if stops {
+            tool.execute(&["-ver".to_string()]).unwrap_err();
+        }
+        let transaction = Transaction {
+            et: &mut tool,
+            image: &folder.raw,
+            before: &Before::NoSidecar,
+            target: folder.sidecar.clone(),
+            plan: &plan,
+            writer,
+            journal: &folder.journal,
+        };
+        let unused = transaction.unread(error);
+        assert_eq!(matches!(unused.kind, UnusedKind::Refused), is_refused);
     }
 }
 
@@ -285,7 +458,7 @@ fn a_failed_replace_deletes_a_backup_only_when_the_sidecar_has_its_bytes() {
 
 /// Replaces the one entry of `folder`'s journal with a folder of its name, which cannot be removed
 /// as a file.
-fn block_entry(entries: &[PathBuf]) {
+pub(crate) fn block_entry(entries: &[PathBuf]) {
     let [entry] = entries else {
         panic!("one entry: {entries:?}")
     };
@@ -475,8 +648,6 @@ fn meanwhile_of<T>(result: &Result<T, crate::edit::EditError>) -> Option<Meanwhi
 /// The five writes themselves, with ExifTool.
 #[cfg(windows)]
 mod writes {
-    use std::cell::Cell;
-
     use super::*;
     use crate::capture_time::{CaptureTimeChange, CaptureTimeReport};
     use crate::edit::{Edit, EditError, EditOptions, PositionEdit};

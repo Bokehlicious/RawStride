@@ -1,6 +1,6 @@
 //! Which old place, person or artwork a changed one comes from, settled against the sidecar as it is
 //! now, and what the user is to be told of it (ADR 0032 §4 H2, Q-E24, Q-E31, Q-E33). No file is
-//! opened, and nothing calls [`settle`] yet.
+//! opened. Only `sidecar_write` calls [`settle`], and nothing uses that yet.
 //!
 //! Three lists are meant for each property that is a structure or a list of them:
 //!
@@ -130,19 +130,30 @@ pub fn settle(
     metadata: &Metadata,
     build: Option<&SidecarBuild>,
 ) -> Settled {
+    settle_and_make(changes, metadata, build).0
+}
+
+/// As [`settle`], with the bytes that the engine made of the changes when they are given; `None`
+/// also when there is no sidecar and nothing to put in a new one.
+pub(crate) fn settle_and_make(
+    changes: &SidecarChanges,
+    metadata: &Metadata,
+    build: Option<&SidecarBuild>,
+) -> (Settled, Option<Vec<u8>>) {
     let (given, not_given): (&[SidecarChange], &[NotGiven]) = match changes {
         SidecarChanges::Given(given) => (given, &[]),
         SidecarChanges::CannotBeGiven { reasons, given } => (given, reasons),
         SidecarChanges::NotForSidecar => {
-            return Settled::ByExifTool {
+            let settled = Settled::ByExifTool {
                 reasons: Vec::new(),
                 left: Vec::new(),
                 report: Report::default(),
             };
+            return (settled, None);
         }
     };
     let mut settling = Settling {
-        file: File { build },
+        file: File::new(build),
         metadata,
         changes: Vec::with_capacity(given.len()),
         reasons: Vec::new(),
@@ -554,22 +565,23 @@ impl<'a> Settling<'a> {
         });
     }
 
-    fn finish(mut self) -> Settled {
+    fn finish(mut self) -> (Settled, Option<Vec<u8>>) {
         let is_created_left = self.left.contains(&LOCATION_CREATED);
         let has_new_position = self.new_position().is_some();
         if is_created_left {
             self.position_in_left_places();
         }
-        if self.reasons.is_empty()
-            && let Err(error) = self.file.try_changes(&self.changes)
-        {
-            self.reasons.push(CannotBeWritten::Refused(error));
-        }
         if self.reasons.is_empty() {
-            return Settled::Given {
-                changes: self.changes,
-                report: self.report,
-            };
+            match self.file.make_changes(&self.changes) {
+                Ok(bytes) => {
+                    let settled = Settled::Given {
+                        changes: self.changes,
+                        report: self.report,
+                    };
+                    return (settled, bytes);
+                }
+                Err(error) => self.reasons.push(CannotBeWritten::Refused(error)),
+            }
         }
         // ExifTool writes a property as a whole, so one with a list to be left inside it is left.
         let mut left = self.report.left;
@@ -580,7 +592,7 @@ impl<'a> Settling<'a> {
         left.dedup();
         let is_left = |entry: &EntryDetails| self.left.contains(&entry.property);
         self.report.lost_positions.retain(|entry| !is_left(entry));
-        Settled::ByExifTool {
+        let settled = Settled::ByExifTool {
             reasons: self.reasons,
             report: Report {
                 kept: Vec::new(),
@@ -589,7 +601,8 @@ impl<'a> Settling<'a> {
                 is_position_left: is_created_left && has_new_position,
             },
             left: self.left,
-        }
+        };
+        (settled, None)
     }
 }
 
@@ -686,13 +699,17 @@ struct Outer {
 /// The sidecar as the engine has it. A list's entries are given in its order, `None` for one that is
 /// not a structure.
 #[derive(Clone, Copy)]
-struct File<'a> {
+pub(crate) struct File<'a> {
     build: Option<&'a SidecarBuild>,
 }
 
 impl<'a> File<'a> {
+    pub(crate) fn new(build: Option<&'a SidecarBuild>) -> Self {
+        Self { build }
+    }
+
     /// The entries of the property; `None` when it has another form than a structure or a list.
-    fn entries(self, property: &str) -> Option<Vec<Option<&'a Structure>>> {
+    pub(crate) fn entries(self, property: &str) -> Option<Vec<Option<&'a Structure>>> {
         let Some(build) = self.build else {
             return Some(Vec::new());
         };
@@ -718,7 +735,7 @@ impl<'a> File<'a> {
     }
 
     /// The entries of the field `id` of a structure.
-    fn inner(
+    pub(crate) fn inner(
         self,
         definition: &StructDef,
         structure: &'a Structure,
@@ -733,7 +750,7 @@ impl<'a> File<'a> {
     }
 
     /// The table's field that a field in the file is.
-    fn known(
+    pub(crate) fn known(
         self,
         definition: &StructDef,
         field: &crate::sidecar_build::Field,
@@ -748,7 +765,7 @@ impl<'a> File<'a> {
             .collect()
     }
 
-    fn name(self, field: &crate::sidecar_build::Field) -> &'a str {
+    pub(crate) fn name(self, field: &crate::sidecar_build::Field) -> &'a str {
         self.build.map_or("", |build| build.local_name(field.name))
     }
 
@@ -1141,12 +1158,12 @@ impl<'a> File<'a> {
         }
     }
 
-    /// Makes the changes, to know that the engine does not refuse them.
-    fn try_changes(self, changes: &[SidecarChange]) -> Result<(), ChangeError> {
+    /// Makes the changes, also to know that the engine does not refuse them.
+    fn make_changes(self, changes: &[SidecarChange]) -> Result<Option<Vec<u8>>, ChangeError> {
         let changes: Vec<Change<'_>> = changes.iter().map(SidecarChange::as_change).collect();
         match self.build {
-            Some(build) => build.change(&changes).map(drop),
-            None => new_sidecar(&changes).map(drop),
+            Some(build) => build.change(&changes).map(Some),
+            None => new_sidecar(&changes),
         }
     }
 }

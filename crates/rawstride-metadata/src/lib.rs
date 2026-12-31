@@ -48,6 +48,7 @@ pub mod sidecar_build;
 pub mod sidecar_changes;
 pub mod sidecar_entries;
 pub mod sidecar_settle;
+mod sidecar_write;
 pub mod template;
 pub mod template_file;
 #[cfg(test)]

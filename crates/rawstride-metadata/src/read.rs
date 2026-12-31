@@ -409,6 +409,12 @@ impl ExifTool {
         })
     }
 
+    /// The XMP of a sidecar as every read of one gives it.
+    #[cfg_attr(not(test), allow(dead_code))] // Only `sidecar_write` uses it, which nothing does yet.
+    pub(crate) fn read_sidecar(&mut self, sidecar: &Path) -> Result<Map<String, Json>> {
+        self.read_json(&sidecar_args(sidecar, &[]), sidecar)
+    }
+
     /// Runs one JSON read and returns the object of its one file. No output means ExifTool could
     /// not read the file; its message is the error.
     pub(crate) fn read_json(&mut self, args: &[String], file: &Path) -> Result<Map<String, Json>> {
@@ -1525,7 +1531,7 @@ fn entry_read(name: &str, object: &Map<String, Json>) -> EntryRead {
 }
 
 /// Whether the reader takes the key of a structure's JSON object for the field ([`member`]).
-fn is_key_of(field: &FieldDef, key: &str) -> bool {
+pub(crate) fn is_key_of(field: &FieldDef, key: &str) -> bool {
     let Some(rest) = field.et_tag.and_then(|et_tag| key.strip_prefix(et_tag)) else {
         return false;
     };
@@ -1538,7 +1544,7 @@ fn is_key_of(field: &FieldDef, key: &str) -> bool {
 }
 
 /// The text of a JSON string, number or boolean; `None` for anything else.
-fn scalar_text(json: &Json) -> Option<String> {
+pub(crate) fn scalar_text(json: &Json) -> Option<String> {
     match json {
         Json::String(text) => Some(text.clone()),
         Json::Number(number) => Some(number.to_string()),

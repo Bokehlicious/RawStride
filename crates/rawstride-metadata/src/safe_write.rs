@@ -52,14 +52,23 @@
 //!   keeps the backup and ends the entry, so the next recovery does not delete the backup
 //!   (owner's decision during T86). A sidecar's backup that is still there after a failed replace is
 //!   deleted only when the sidecar has the same bytes.
+//! - **RawStride's own copy** of a sidecar (ADR 0032 Q-E11, Q-E24; `Writer::RawStride`, which
+//!   nothing uses yet) differs in 9.2 and 9.3 only. The copy is made from finished bytes, in a file
+//!   that was not there, and flushed; one that has its name already is never deleted. It is read back
+//!   before ExifTool reads it and once more afterwards, and must be those bytes. A new sidecar must
+//!   have no validation error or warning, and the changed values are compared with what was asked. A
+//!   copy that is not accepted is a refusal, everything else a failure (`Stopped`).
 
 use std::fmt;
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::fileops::{self, ReplaceError};
 use crate::journal::{Entry, EntryId, Journal};
 use crate::reconcile::FileKind;
-use crate::verify::{FileSnapshot, VerifyError, check_file_type, verify_copy};
+use crate::sidecar_write::Finished;
+use crate::verify::{FileSnapshot, Validate, VerifyError, check_file_type, verify_copy};
 use crate::write_plan::WritePlan;
 use crate::{ExifTool, sidecar_path};
 
@@ -470,9 +479,36 @@ impl ExifTool {
         if plan.args.is_empty() {
             return Ok(WriteReport::Unchanged);
         }
+        self.transact(before, image, plan, Writer::ExifTool, checks, journal)
+            .map_err(|(Stopped::Refused(error) | Stopped::Failed(error))| error)
+    }
+
+    /// As [`ExifTool::write_from`], with the copy that RawStride has made of a sidecar.
+    pub(crate) fn write_finished(
+        &mut self,
+        before: &Before,
+        image: &Path,
+        plan: &WritePlan,
+        finished: &Finished,
+        checks: &dyn ImageCheck,
+        journal: &Journal,
+    ) -> Result<WriteReport, Stopped> {
+        let writer = Writer::RawStride(finished);
+        self.transact(before, image, plan, writer, checks, journal)
+    }
+
+    fn transact(
+        &mut self,
+        before: &Before,
+        image: &Path,
+        plan: &WritePlan,
+        writer: Writer<'_>,
+        checks: &dyn ImageCheck,
+        journal: &Journal,
+    ) -> Result<WriteReport, Stopped> {
         let Some(kind) = file_kind(image) else {
             let reason = "the file is not a JPEG, TIFF, DNG or manufacturer RAW".to_string();
-            return Err(SafeWriteError::precheck(image.to_path_buf(), reason));
+            return Err(SafeWriteError::precheck(image.to_path_buf(), reason).into());
         };
         // A manufacturer RAW's `<basename>.xmp` is written under its name as stored (for example
         // Photo Mechanic's `.XMP`, T132); only a new sidecar is named by `sidecar_path`.
@@ -487,20 +523,95 @@ impl ExifTool {
             before,
             target,
             plan,
+            writer,
             journal,
         }
         .run(kind, checks)
-        .map_err(|error| {
-            // Another program's change can show first as another failure: a lock, a copy that
-            // differs, a sidecar where the new one was to be moved.
-            if error.original != OriginalState::Intact || error.meanwhile.is_some() {
-                return error;
-            }
-            SafeWriteError {
+        .map_err(|stopped| with_meanwhile(stopped, before, image))
+    }
+}
+
+/// How the transaction ended, with what another program did to the sidecar meanwhile. That can show
+/// first as another failure: a lock, a copy that differs, a sidecar where the new one was to be
+/// moved. A refusal is one only when the sidecar is still the one that the copy was made from.
+fn with_meanwhile(stopped: Stopped, before: &Before, image: &Path) -> Stopped {
+    let error = match stopped {
+        Stopped::Refused(error) => error,
+        Stopped::Failed(error)
+            if error.original != OriginalState::Intact || error.meanwhile.is_some() =>
+        {
+            return error.into();
+        }
+        Stopped::Failed(error) => {
+            return Stopped::Failed(SafeWriteError {
                 meanwhile: before.meanwhile(image),
                 ..error
-            }
-        })
+            });
+        }
+    };
+    match before.compare(image, read_when_unlocked) {
+        Now::Same(_) => Stopped::Refused(error),
+        Now::Differs(meanwhile) => Stopped::Failed(SafeWriteError {
+            meanwhile: Some(meanwhile),
+            ..error
+        }),
+        Now::Unread(reason) => Stopped::Failed(SafeWriteError {
+            reason: format!(
+                "{}; the sidecar could not be read again: {reason}",
+                error.reason
+            ),
+            ..error
+        }),
+    }
+}
+
+/// Who makes the copy (§9.2).
+#[derive(Clone, Copy)]
+enum Writer<'a> {
+    /// ExifTool, with the plan's arguments.
+    ExifTool,
+    /// RawStride, only of a sidecar.
+    RawStride(&'a Finished),
+}
+
+/// How a transaction ended without a written file.
+#[derive(Debug)]
+pub(crate) enum Stopped {
+    /// RawStride's copy was not accepted. Nothing is left of it, and the sidecar is the one that it
+    /// was made from.
+    Refused(SafeWriteError),
+    /// Anything else; always so when ExifTool made the copy.
+    Failed(SafeWriteError),
+}
+
+impl From<SafeWriteError> for Stopped {
+    fn from(error: SafeWriteError) -> Self {
+        Stopped::Failed(error)
+    }
+}
+
+/// Why the copy is not used.
+struct Unused {
+    stage: Stage,
+    reason: String,
+    kind: UnusedKind,
+}
+
+enum UnusedKind {
+    /// RawStride's copy is as RawStride wrote it, and is not accepted.
+    Refused,
+    Failed,
+    /// No copy was made: the file that may have its name is another program's.
+    NotMade,
+}
+
+impl From<(Stage, String)> for Unused {
+    fn from((stage, reason): (Stage, String)) -> Self {
+        Unused {
+            stage,
+            reason,
+            kind: UnusedKind::Failed,
+        }
     }
 }
 
@@ -528,6 +639,7 @@ struct Transaction<'a> {
     before: &'a Before,
     target: PathBuf,
     plan: &'a WritePlan,
+    writer: Writer<'a>,
     journal: &'a Journal,
 }
 
@@ -551,11 +663,7 @@ impl Transaction<'_> {
         self.fail(Stage::Precheck, OriginalState::Intact, reason)
     }
 
-    fn run(
-        &mut self,
-        kind: FileKind,
-        checks: &dyn ImageCheck,
-    ) -> Result<WriteReport, SafeWriteError> {
+    fn run(&mut self, kind: FileKind, checks: &dyn ImageCheck) -> Result<WriteReport, Stopped> {
         // 9.1
         checks.release(self.image);
         // A sidecar is there or not as it was when the values were read; whether it still is so
@@ -568,35 +676,30 @@ impl Transaction<'_> {
             Before::NoSidecar => false,
             Before::Sidecar { .. } => true,
         };
-        let plan_bytes: u64 = self
-            .plan
-            .options
-            .iter()
-            .chain(&self.plan.args)
-            .map(|arg| arg.len() as u64)
-            .sum();
+        let plan_bytes = self.bytes_to_write();
         let original = if exists {
             if let Err(refusal) = fileops::can_write(&self.target, plan_bytes) {
                 return Err(SafeWriteError {
                     locked: refusal == fileops::Refusal::Locked,
                     ..self.precheck(refusal.to_string())
-                });
+                }
+                .into());
             }
             let snapshot = match self.et.snapshot(&self.target) {
                 Ok(snapshot) => snapshot,
-                Err(e) => return Err(self.precheck(e.to_string())),
+                Err(e) => return Err(self.precheck(e.to_string()).into()),
             };
             if let Err(e) = check_file_type(kind, &snapshot) {
-                return Err(self.precheck(e.to_string()));
+                return Err(self.precheck(e.to_string()).into());
             }
             Some(snapshot)
         } else if kind == FileKind::Raw {
             if let Err(reason) = self.check_new_sidecar(plan_bytes) {
-                return Err(self.precheck(reason));
+                return Err(self.precheck(reason).into());
             }
             None
         } else {
-            return Err(self.precheck("the file does not exist".to_string()));
+            return Err(self.precheck("the file does not exist".to_string()).into());
         };
 
         // The journal entry, before the copy is made (§9.5).
@@ -611,23 +714,24 @@ impl Transaction<'_> {
         let id = match begun {
             Ok(id) => id,
             Err(e) => {
-                return Err(self.fail(
-                    Stage::WriteCopy,
-                    OriginalState::Intact,
-                    format!("the write journal could not be written: {e}"),
-                ));
+                let reason = format!("the write journal could not be written: {e}");
+                return Err(self
+                    .fail(Stage::WriteCopy, OriginalState::Intact, reason)
+                    .into());
             }
         };
         let open = Open { copy, backup, id };
+        #[cfg(test)]
+        meanwhile_tests::at(meanwhile_tests::Step::Begun, &open, self.et);
 
         // 9.2 and 9.3
         let written = match self.write_and_verify(&open, original.as_ref(), kind, checks) {
             Ok(written) => written,
-            Err((stage, reason)) => return Err(self.abandon(open, stage, reason)),
+            Err(unused) => return Err(self.give_up(open, unused)),
         };
 
         #[cfg(test)]
-        meanwhile_tests::at(meanwhile_tests::Step::Verified, &open);
+        meanwhile_tests::at(meanwhile_tests::Step::Verified, &open, self.et);
         // Only now, as close to the replace as it can be.
         match self.before.compare(self.image, read_when_unlocked) {
             // The name as it is stored now, also when only its letter case has changed.
@@ -637,22 +741,38 @@ impl Transaction<'_> {
                 return Err(SafeWriteError {
                     meanwhile: Some(meanwhile),
                     ..self.abandon(open, Stage::Replace, reason)
-                });
+                }
+                .into());
             }
             Now::Unread(reason) => {
                 let reason = format!("the sidecar could not be read again: {reason}");
-                return Err(self.abandon(open, Stage::Replace, reason));
+                return Err(self.abandon(open, Stage::Replace, reason).into());
             }
         }
         #[cfg(test)]
-        meanwhile_tests::at(meanwhile_tests::Step::Compared, &open);
+        meanwhile_tests::at(meanwhile_tests::Step::Compared, &open, self.et);
 
         // 9.4
-        self.replace(open, original.is_some(), &written)
+        Ok(self.replace(open, original.is_some(), &written)?)
     }
 
-    /// For a new sidecar (§9.1 point 2): its volume is writable and has room for it (the plan's
-    /// arguments + 10 % + a reserve for the XMP packet).
+    /// How much the write may add on the volume, besides the file as it is: the plan's arguments,
+    /// or the whole of RawStride's copy.
+    fn bytes_to_write(&self) -> u64 {
+        match self.writer {
+            Writer::ExifTool => self
+                .plan
+                .options
+                .iter()
+                .chain(&self.plan.args)
+                .map(|arg| arg.len() as u64)
+                .sum(),
+            Writer::RawStride(finished) => finished.bytes().len() as u64,
+        }
+    }
+
+    /// For a new sidecar (§9.1 point 2): its volume is writable and has room for it
+    /// ([`Transaction::bytes_to_write`] + 10 % + a reserve for the XMP packet).
     fn check_new_sidecar(&self, plan_bytes: u64) -> Result<(), String> {
         let folder = match self.target.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
@@ -680,17 +800,56 @@ impl Transaction<'_> {
         original: Option<&FileSnapshot>,
         kind: FileKind,
         checks: &dyn ImageCheck,
-    ) -> Result<FileSnapshot, (Stage, String)> {
-        self.write_copy(open, original.is_some())?;
+    ) -> Result<FileSnapshot, Unused> {
+        match self.writer {
+            Writer::ExifTool => {
+                self.write_copy(open, original.is_some())?;
+                let written = self.verify(open, original, kind, checks)?;
+                fileops::flush(&open.copy).map_err(|e| {
+                    let reason = format!("the copy could not be flushed: {e}");
+                    (Stage::Verify, reason)
+                })?;
+                Ok(written)
+            }
+            Writer::RawStride(finished) => {
+                write_new(&open.copy, finished.bytes())?;
+                #[cfg(test)]
+                meanwhile_tests::at(meanwhile_tests::Step::Written, open, self.et);
+                check_bytes(&open.copy, finished.bytes())?;
+                #[cfg(test)]
+                meanwhile_tests::at(meanwhile_tests::Step::ReadBack, open, self.et);
+                let verified = self
+                    .verify(open, original, kind, checks)
+                    .and_then(|written| {
+                        self.compare_values(open, original.is_some(), finished)?;
+                        Ok(written)
+                    });
+                #[cfg(test)]
+                meanwhile_tests::at(meanwhile_tests::Step::Checked, open, self.et);
+                // What ExifTool said is about these bytes only if the copy still has them. A copy
+                // that is locked, changed or gone is no refusal.
+                check_bytes(&open.copy, finished.bytes())?;
+                verified
+            }
+        }
+    }
 
-        let verify = |reason: String| (Stage::Verify, reason);
-        let written = self
-            .et
-            .snapshot(&open.copy)
-            .map_err(|e| verify(e.to_string()))?;
+    /// The copy's snapshot, compared with the original's (§9.3 points 1–4).
+    fn verify(
+        &mut self,
+        open: &Open,
+        original: Option<&FileSnapshot>,
+        kind: FileKind,
+        checks: &dyn ImageCheck,
+    ) -> Result<FileSnapshot, Unused> {
+        let written = match self.et.snapshot(&open.copy) {
+            Ok(written) => written,
+            Err(e) => return Err(self.unread(e)),
+        };
+        let not_accepted = |e: VerifyError| self.not_accepted(e.to_string());
         match original {
             Some(original) => {
-                verify_copy(original, &written, self.plan).map_err(|e| verify(e.to_string()))?;
+                verify_copy(original, &written, self.plan).map_err(not_accepted)?;
                 // Never for a sidecar: the RAW's sidecar is not an image (reviewer's fix).
                 if kind != FileKind::Raw {
                     let hash = if original.image_data_hash.is_some() {
@@ -703,11 +862,89 @@ impl Transaction<'_> {
                         .map_err(|reason| (Stage::ImageCheck, reason))?;
                 }
             }
-            None => verify_new_sidecar(&written, self.plan).map_err(|e| verify(e.to_string()))?,
+            None => {
+                verify_new_sidecar(&written, self.plan).map_err(not_accepted)?;
+                if matches!(self.writer, Writer::RawStride(_))
+                    && written.validate != Some(Validate::default())
+                {
+                    let before = Some(Validate::default());
+                    let after = written.validate;
+                    return Err(not_accepted(VerifyError::NewWarnings { before, after }));
+                }
+            }
         }
-        fileops::flush(&open.copy)
-            .map_err(|e| verify(format!("the copy could not be flushed: {e}")))?;
         Ok(written)
+    }
+
+    /// Compares what ExifTool reads from RawStride's copy with what was asked.
+    fn compare_values(
+        &mut self,
+        open: &Open,
+        original_exists: bool,
+        finished: &Finished,
+    ) -> Result<(), Unused> {
+        // The old sidecar is not RawStride's work, so one that cannot be read is no refusal.
+        let old = if original_exists {
+            let old = self.et.read_sidecar(&self.target);
+            Some(old.map_err(|e| (Stage::Verify, e.to_string()))?)
+        } else {
+            None
+        };
+        let copy = match self.et.read_sidecar(&open.copy) {
+            Ok(copy) => copy,
+            Err(e) => return Err(self.unread(e)),
+        };
+        finished
+            .compare(old.as_ref(), &copy)
+            .map_err(|reason| self.not_accepted(reason))
+    }
+
+    /// The copy was read and is not what it should be.
+    fn not_accepted(&self, reason: String) -> Unused {
+        Unused {
+            stage: Stage::Verify,
+            reason,
+            kind: match self.writer {
+                Writer::ExifTool => UnusedKind::Failed,
+                Writer::RawStride(_) => UnusedKind::Refused,
+            },
+        }
+    }
+
+    /// ExifTool did not read the copy. It says something of the copy only if it is still running and
+    /// no error came from the disk.
+    fn unread(&self, error: crate::Error) -> Unused {
+        let reason = error.to_string();
+        if self.et.is_broken() || !matches!(error, crate::Error::ExifTool(_)) {
+            return (Stage::Verify, reason).into();
+        }
+        self.not_accepted(reason)
+    }
+
+    /// Ends a transaction whose copy is not used.
+    fn give_up(&self, open: Open, unused: Unused) -> Stopped {
+        let Unused {
+            stage,
+            reason,
+            kind,
+        } = unused;
+        match kind {
+            UnusedKind::Failed => self.abandon(open, stage, reason).into(),
+            UnusedKind::Refused => {
+                let error = self.abandon(open, stage, reason);
+                if error.left_over || error.original != OriginalState::Intact {
+                    return error.into();
+                }
+                Stopped::Refused(error)
+            }
+            UnusedKind::NotMade => {
+                let note = self.journal.end(open.id).err().map(journal_note);
+                Stopped::Failed(SafeWriteError {
+                    left_over: note.is_some(),
+                    ..self.fail(stage, OriginalState::Intact, with_note(reason, note))
+                })
+            }
+        }
     }
 
     /// Writes the copy with one ExifTool call (§9.2).
@@ -760,7 +997,7 @@ impl Transaction<'_> {
         }
 
         #[cfg(test)]
-        meanwhile_tests::at(meanwhile_tests::Step::Replaced, &open);
+        meanwhile_tests::at(meanwhile_tests::Step::Replaced, &open, self.et);
         if let Err(reason) = self.final_check(written) {
             let reason = if original_existed {
                 format!(
@@ -937,6 +1174,36 @@ fn verify_new_sidecar(written: &FileSnapshot, plan: &WritePlan) -> Result<(), Ve
     verify_copy(&empty, written, plan)
 }
 
+/// Makes the file `copy` with these bytes and flushes it. A file that is there already is left alone.
+fn write_new(copy: &Path, bytes: &[u8]) -> Result<(), Unused> {
+    let stage = Stage::WriteCopy;
+    let mut file = match File::options().write(true).create_new(true).open(copy) {
+        Ok(file) => file,
+        Err(e) => {
+            return Err(Unused {
+                stage,
+                reason: format!("the copy {} could not be made: {e}", copy.display()),
+                kind: UnusedKind::NotMade,
+            });
+        }
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    #[cfg(test)]
+    let written = written.and_then(|()| meanwhile_tests::disk());
+    written.map_err(|e| (stage, format!("the copy could not be written: {e}")))?;
+    Ok(())
+}
+
+/// Whether the copy on the disk has exactly these bytes.
+fn check_bytes(copy: &Path, bytes: &[u8]) -> Result<(), (Stage, String)> {
+    let reason = match std::fs::read(copy) {
+        Ok(read) if read == bytes => return Ok(()),
+        Ok(_) => "the copy does not have the bytes that were written".to_string(),
+        Err(e) => format!("the copy could not be read back: {e}"),
+    };
+    Err((Stage::Verify, reason))
+}
+
 /// Deletes `path` if it exists.
 fn remove_if_present(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
@@ -958,7 +1225,7 @@ fn with_note(reason: String, note: Option<String>) -> String {
 }
 
 #[cfg(test)]
-mod meanwhile_tests;
+pub(crate) mod meanwhile_tests;
 
 #[cfg(test)]
 mod tests {
