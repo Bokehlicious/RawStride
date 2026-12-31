@@ -166,6 +166,10 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    From the review of T692: also count files with one `rdf:about` that is empty and one that is not (`DifferentAbout`), and files
    with the address `http://purl.org/dc/1.1/`, which is not known as `dc`, so a second property would be added beside the old one.
 
+   From T731: RawStride writes the sidecars in every build from T731 on, so the owner's builds are run on copies, or with
+   `sidecar_writer = exiftool`, until this part is done. Times of writes to RAW files measured before T731 (such as those of
+   `timing_of_apply_to_marked_in_folder_and_catalog_tabs`) are of ExifTool's writing.
+
    Then an independent code review (the safe write is changed), with the owner's yes, and the owner's hand
    check on copies: a rating, a label, a rotation, a title and keywords, a corrected capture time and a
    template on RAW files whose sidecars come from DxO PhotoLab and from Photo Mechanic, then read again in those
@@ -272,7 +276,7 @@ Today's fault, seen by the cold read with ExifTool: when a template sets City an
 - **4b2** (T728, done 2026-12-31): what follows a refusal (ExifTool writes, with the lists that were to be left put back), the line in `settings.txt` (Q-E26), and all five writes and the import. Still off.
 - **Licensor's list type** (T729, done 2026-12-31), a small task before 4c: the property table said `Bag`, PLUS specifies `Seq`. Only the engine uses it (`values.rs`, `check_values.rs`). ExifTool warns, and the safe write refuses, when Licensor itself is set or cleared in a file with a `Bag`; other changes give no
   warning (T727's cold read). It departs from the note at `list_kind` and from ADR 0007 §3 (types follow IPTC), so both get a line. The PLUS page is opened first: so far its type is known from a web search only.
-- **4c**, two tasks (owner, 2026-12-31): the notices (T730, done 2026-12-31), and then it is turned on (T731, open 2026-12-31). It is not turned on before them: else a list that was left would not be told.
+- **4c**, two tasks (owner, 2026-12-31): the notices (T730, done 2026-12-31), and then it is turned on (T731, done 2026-12-31). It is not turned on before them: else a list that was left would not be told.
 
 ## Edge cases gone through (`reviewing.md` §6)
 
