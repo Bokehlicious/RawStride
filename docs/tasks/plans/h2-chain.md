@@ -206,7 +206,7 @@ The reviewer has opened the code behind 1, 2, 4 and 5. Points 2 and 6 were writt
 
 - **3b1** (T724, done 2026-12-30): the reading keeps the sidecar's own structures, an edit can carry where its entries come from, and the plan gives structures as values.
 - **3b2** (T725, done 2026-12-30): which old entry is used, settled against the sidecar's bytes by a function without files that 4b will call, and the report for 4c. In the metadata crate, in a module of its own.
-- **3b3** (T726): the metadata window gives the numbers, for the window's own image only. The other marked images follow the pairing in point 2 (c).
+- **3b3** (T726, done 2026-12-31): the metadata window gives the numbers, for the window's own image only. The other marked images follow the pairing in point 2 (c).
 
 What 3b2 must hold, from the cold read. Where it says more than point 2 above, this counts:
 
