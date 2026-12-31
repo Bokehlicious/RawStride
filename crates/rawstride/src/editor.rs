@@ -23,6 +23,9 @@
 //!   is changed when its text differs from its starting text: the text the read gave, or, after a
 //!   choice, the chosen value's text. Dates are checked here (§7: truncated dates are fine; no
 //!   zone is invented).
+//! - **Where the entries of a structure list come from** (ADR 0032 Q-E33, T726): each entry keeps
+//!   the number of the sidecar's entry it was read from, and the edit of the window's own image
+//!   says it ([`ListSource`]). The other marked images get the list without it.
 //! - **Warnings** (§11): the edits applied to a copy of the read metadata, then validated.
 //!
 //! Text rule (owner, 2026-11-12): every text the user sees from the editor is made here or in
@@ -37,6 +40,7 @@ use rawstride_metadata::edit::{
 use rawstride_metadata::properties::{self, Occurrence, ValueKind};
 use rawstride_metadata::read::MetadataRead;
 use rawstride_metadata::reconcile::FileKind;
+use rawstride_metadata::sidecar_entries::{ListOrigin, ListSource};
 use rawstride_metadata::template_file::TemplateFile;
 use rawstride_metadata::validate::{Warning, validate};
 use rawstride_metadata::value::{
@@ -1015,11 +1019,13 @@ struct ListEntry {
     /// fix): its shown text, list and Lang Alt sub-fields count as typed
     /// ([`ListEntry::typed`]). Kept until the form is made anew from a read.
     pasted: bool,
+    /// The number of the sidecar's entry it was read from, `None` for every other entry (T726).
+    number: Option<usize>,
 }
 
 impl ListEntry {
     /// The entry of the structure `base`: each shown sub-field's text as the form shows it; not
-    /// pasted.
+    /// pasted, and without a number.
     fn of(spec: &'static ListSpec, base: &StructValue) -> ListEntry {
         ListEntry {
             spec,
@@ -1030,6 +1036,7 @@ impl ListEntry {
                 .collect(),
             base: base.clone(),
             pasted: false,
+            number: None,
         }
     }
 
@@ -1207,12 +1214,44 @@ struct ListState {
     read_text: String,
     /// True when the read value is not a structure, so the form cannot edit it.
     unsupported: bool,
+    /// Where the entries come from (T726).
+    source: ListSource,
 }
 
 impl ListState {
+    /// The list with the value read, and what the read knows of where its entries come from.
+    fn from_read(spec: &'static ListSpec, value: Option<&Value>, origin: ListOrigin) -> ListState {
+        let mut entries = match value {
+            Some(value) => list_entries_of(spec, value),
+            None => Some(Vec::new()),
+        };
+        let (source, numbers) = ListSource::new(origin);
+        if let Some(entries) = &mut entries {
+            for (entry, number) in entries.iter_mut().zip(numbers) {
+                entry.number = number;
+            }
+            omit_position_only_entry(spec.property, entries);
+        }
+        ListState {
+            spec,
+            entries: entries.clone().unwrap_or_default(),
+            original: entries.clone().unwrap_or_default(),
+            read_text: value.map(value_text).unwrap_or_default(),
+            unsupported: entries.is_none(),
+            source,
+        }
+    }
+
     /// The XMP id of the list.
     fn property(&self) -> &'static str {
         self.spec.property
+    }
+
+    /// Puts `entries`, a whole list from elsewhere, in place of the list's own.
+    fn replace(&mut self, entries: Vec<ListEntry>) {
+        self.source
+            .replace(self.entries.iter().map(|entry| entry.number));
+        self.entries = entries;
     }
 }
 
@@ -1410,7 +1449,8 @@ pub struct ListChange {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BatchEdits {
     /// The edits of the window's image: [`EditorForm::edits`], the chosen conflict values
-    /// included (a changed list field as its whole list).
+    /// included (a changed list field as its whole list). Only these say where the entries of a
+    /// structure list come from (`Edit::Numbered`).
     pub this_image: Vec<Edit>,
     /// The edits of every other marked image: only the changed fields, never a chosen conflict
     /// value, and no `Clear` of a copyright-management field; a changed list field (Keywords,
@@ -1503,7 +1543,8 @@ impl BatchEdits {
 
     /// The structure lists of the batch (U11a-Q5, T136; U11b-Q5, T139): those given entries and
     /// those emptied, each from its edit in `others`, and the copyright-management lists emptied
-    /// on the window's image only: a `Clear` in `this_image` that `others` does not have.
+    /// on the window's image only: an `Edit::Numbered` without entries in `this_image` that
+    /// `others` has no `Clear` for.
     fn lists(&self) -> BatchLists {
         let mut lists = BatchLists {
             changed: Vec::new(),
@@ -1518,10 +1559,14 @@ impl BatchEdits {
                     list == LOCATION_CREATED
                         && locations_without_position(entries).is_empty() == clear
                 }
+                Edit::Numbered { edit, .. } => matches!(
+                    &**edit,
+                    Edit::Set { property, value: Value::StructList(entries), .. }
+                        if property == list && entries.is_empty() == clear
+                ),
                 // `Entries` and `ChangedList` are never sent for a structure list (`ALL_LISTS`);
-                // the list fields are counted through `list_changes`. `Numbered` is not sent yet.
-                Edit::Numbered { .. }
-                | Edit::Entries { .. }
+                // the list fields are counted through `list_changes`.
+                Edit::Entries { .. }
                 | Edit::ChangedList { .. }
                 | Edit::Position { .. }
                 | Edit::MatchedPosition { .. } => false,
@@ -1616,6 +1661,9 @@ pub struct EditorForm {
     /// The structure lists (U11a, T136; U11b-Q1, T139; U11c-Q1, T143) in the order of
     /// [`EditorForm::ALL_LISTS`].
     lists: Vec<ListState>,
+    /// The property of each conflict that is a list of structures the form does not show, and where
+    /// its entries come from when a value is chosen (T726).
+    other_lists: Vec<(String, ListSource)>,
     position: PositionState,
     /// The read's first Location Created entry, even when it is position-only.
     first_location_created: Option<StructValue>,
@@ -1705,20 +1753,20 @@ impl EditorForm {
             .iter()
             .map(|spec| {
                 let value = metadata.get(spec.property).map(|stored| &stored.value);
-                let mut entries = match value {
-                    Some(value) => list_entries_of(spec, value),
-                    None => Some(Vec::new()),
-                };
-                if let Some(entries) = &mut entries {
-                    omit_position_only_entry(spec.property, entries);
-                }
-                ListState {
-                    spec,
-                    entries: entries.clone().unwrap_or_default(),
-                    original: entries.clone().unwrap_or_default(),
-                    read_text: value.map(value_text).unwrap_or_default(),
-                    unsupported: entries.is_none(),
-                }
+                ListState::from_read(spec, value, metadata.list_origin(spec.property))
+            })
+            .collect();
+        let other_lists = conflicts
+            .iter()
+            .filter(|conflict| {
+                let is_list = |(_, value): &(_, Value)| matches!(value, Value::StructList(_));
+                list_spec(&conflict.property).is_none() && conflict.values.iter().any(is_list)
+            })
+            .map(|conflict| {
+                let origin = metadata.list_origin(&conflict.property);
+                let (mut source, numbers) = ListSource::new(origin);
+                source.replace(numbers);
+                (conflict.property.clone(), source)
             })
             .collect();
         EditorForm {
@@ -1726,6 +1774,7 @@ impl EditorForm {
             conflicts,
             chosen,
             lists,
+            other_lists,
             position: PositionState::from_read(metadata.position()),
             first_location_created: metadata
                 .get(LOCATION_CREATED)
@@ -2026,7 +2075,8 @@ impl EditorForm {
         if let Some(state) = self.list_editable(list)
             && entry < state.entries.len()
         {
-            state.entries.remove(entry);
+            let removed = state.entries.remove(entry);
+            state.source.remove(removed.number);
         }
     }
 
@@ -2233,10 +2283,11 @@ impl EditorForm {
 
     /// The edit of a structure list (U11a-Q3, point 6 of T136): `None` when it is read-only or
     /// writes the same structures as at the start, or (T143, T289) while a sub-field has an error
-    /// (a wrong date or a text with a variable that cannot be read); a `Clear` when no entry
-    /// writes anything; else a `Set` of the whole list, the texts the user did not change escaped
-    /// and those typed or pasted (a pasted entry's shown text, list and Lang Alt sub-fields) as
-    /// they are ([`ListEntry::written`], T289).
+    /// (a wrong date or a text with a variable that cannot be read); else an `Edit::Numbered` with a
+    /// `Set` of the whole list, without entries when no entry writes anything, the texts the user
+    /// did not change escaped and those typed or pasted (a pasted entry's shown text, list and
+    /// Lang Alt sub-fields) as they are ([`ListEntry::written`], T289), and where each entry comes
+    /// from ([`ListSource::edit`], T726).
     fn list_edit(&self, state: &ListState) -> Option<Edit> {
         if self.list_read_only(state.property()).is_some() {
             return None;
@@ -2248,26 +2299,36 @@ impl EditorForm {
         if values == self.list_start(state) {
             return None;
         }
-        let mut written: Vec<_> = state
+        let rows = state
             .entries
             .iter()
-            .filter_map(ListEntry::written)
-            .collect();
-        if state.property() == LOCATION_CREATED {
-            self.keep_location_position(&mut written);
-        }
-        let property = state.property().to_string();
-        Some(if written.is_empty() {
-            Edit::Clear {
-                property,
-                field: None,
+            .map(|entry| (entry.number, entry.written()));
+        Some(self.numbered_edit(state.property(), &state.source, rows))
+    }
+
+    /// The edit of the whole list `property` with what `rows` write, each with its number.
+    fn numbered_edit(
+        &self,
+        property: &str,
+        source: &ListSource,
+        rows: impl IntoIterator<Item = (Option<usize>, Option<StructValue>)>,
+    ) -> Edit {
+        source.edit(property, rows, |entries| {
+            if property == LOCATION_CREATED {
+                self.keep_location_position(entries);
             }
-        } else {
-            Edit::Set {
-                property,
-                field: None,
-                value: Value::StructList(written),
-            }
+        })
+    }
+
+    /// Where the entries of the list of structures `property` come from, also of one that the form
+    /// does not show.
+    fn source(&self, property: &str) -> Option<&ListSource> {
+        let shown = self.list(property).map(|state| &state.source);
+        shown.or_else(|| {
+            self.other_lists
+                .iter()
+                .find(|(id, _)| id == property)
+                .map(|(_, source)| source)
         })
     }
 
@@ -2569,10 +2630,12 @@ impl EditorForm {
                 values
             };
             if let Some(state) = self.list_editable(list) {
-                state.entries = values
-                    .iter()
-                    .map(|s| ListEntry::pasted(state.spec, s))
-                    .collect();
+                state.replace(
+                    values
+                        .iter()
+                        .map(|s| ListEntry::pasted(state.spec, s))
+                        .collect(),
+                );
             }
         }
     }
@@ -2626,7 +2689,7 @@ impl EditorForm {
                 && let Some(mut entries) = list_entries_of(state.spec, value)
             {
                 omit_position_only_entry(state.property(), &mut entries);
-                state.entries = entries;
+                state.replace(entries);
             }
         }
         if let Some(chosen) = self.chosen.get_mut(conflict_index) {
@@ -2677,23 +2740,17 @@ impl EditorForm {
             });
             if !changed_after_choice {
                 // Not typed by the user: escaped, so the write gives it back exactly (T289).
-                let mut value = escaped_value(value);
-                if conflict.property == LOCATION_CREATED
-                    && let Value::StructList(entries) = &mut value
-                {
-                    self.keep_location_position(entries);
-                    if entries.is_empty() {
-                        edits.push(Edit::Clear {
-                            property: conflict.property.clone(),
-                            field: None,
-                        });
-                        continue;
+                let property = &conflict.property;
+                edits.push(match (escaped_value(value), self.source(property)) {
+                    (Value::StructList(entries), Some(source)) => {
+                        let rows = entries.into_iter().map(|entry| (None, Some(entry)));
+                        self.numbered_edit(property, source, rows)
                     }
-                }
-                edits.push(Edit::Set {
-                    property: conflict.property.clone(),
-                    field: None,
-                    value,
+                    (value, _) => Edit::Set {
+                        property: property.clone(),
+                        field: None,
+                        value,
+                    },
                 });
             }
         }
@@ -2745,7 +2802,7 @@ impl EditorForm {
     /// The edits of the form: a `Set` or `Clear` for each changed field, or an
     /// `Edit::ChangedList` for a list field without an open conflict (in field order, after
     /// the chosen conflict values; a changed structure list in its place among the fields, as one
-    /// `Set` of the whole list, or a `Clear` when no entry is left, U11a-Q3), or every field error
+    /// `Edit::Numbered` of the whole list, U11a-Q3, T726), or every field error
     /// together (a wrong date, or a text with an unknown variable or a brace that is not closed,
     /// T289). A structure list's sub-field with an error (a wrong date, T143, or a variable that
     /// cannot be read, T289) also gives `Err`, so nothing is written; its error is not a field's,
@@ -2822,21 +2879,31 @@ impl EditorForm {
     /// changed list replaces the list on every image, and an emptied one is emptied on every
     /// image (U11a-Q5). Location Created keeps each other image's own position. A copyright
     /// management list (Image Creator, Copyright Owner, Licensor) is emptied on the window's
-    /// image only (U11b-Q5, U12c-Q3). `apply_confirmation` names the changes.
+    /// image only (U11b-Q5, U12c-Q3). `apply_confirmation` names the changes. Where the entries
+    /// come from is said for the window's image only (T726).
     fn batch_lists(&self, slot: usize, batch: &mut BatchEdits) {
         for edit in self.list_edits_at(slot) {
+            let edit = match edit {
+                Edit::Numbered { edit, .. } => *edit,
+                other => other,
+            };
             let other = match edit {
                 Edit::Set {
-                    ref property,
+                    property,
                     value: Value::StructList(entries),
                     ..
-                } if property == LOCATION_CREATED => Edit::Locations { entries },
-                Edit::Clear { ref property, .. } if property == LOCATION_CREATED => {
-                    Edit::Locations {
-                        entries: Vec::new(),
+                } if property == LOCATION_CREATED || entries.is_empty() => {
+                    if property == LOCATION_CREATED {
+                        Edit::Locations { entries }
+                    } else if list_copyright_management(&property) {
+                        continue;
+                    } else {
+                        Edit::Clear {
+                            property,
+                            field: None,
+                        }
                     }
                 }
-                Edit::Clear { ref property, .. } if list_copyright_management(property) => continue,
                 other => other,
             };
             batch.others.push(other);
@@ -2967,8 +3034,10 @@ impl EditorForm {
                     original: Vec::new(),
                     read_text: String::new(),
                     unsupported: false,
+                    source: ListSource::default(),
                 })
                 .collect(),
+            other_lists: Vec::new(),
             position: PositionState::default(),
             first_location_created: None,
         }
@@ -3279,10 +3348,12 @@ impl EditorForm {
             return;
         };
         if list != LOCATION_CREATED {
-            state.entries = entries
-                .iter()
-                .map(|entry| ListEntry::pasted(state.spec, entry))
-                .collect();
+            state.replace(
+                entries
+                    .iter()
+                    .map(|entry| ListEntry::pasted(state.spec, entry))
+                    .collect(),
+            );
             return;
         }
         let first = entries.into_iter().next().unwrap_or_default();
@@ -4304,11 +4375,18 @@ pub fn write_reason_text(reason: &WriteReason) -> String {
 mod tests {
     use super::*;
 
+    use std::sync::Arc;
+
+    use rawstride_metadata::ExifTool;
     use rawstride_metadata::date::{Time, Zone};
-    use rawstride_metadata::iim::CodedCharset;
+    use rawstride_metadata::iim::{CodedCharset, Fallback};
     use rawstride_metadata::reconcile::{IimDigest, Reconciled};
+    use rawstride_metadata::sidecar_build::SidecarBuild;
+    use rawstride_metadata::sidecar_changes::SidecarChange;
+    use rawstride_metadata::sidecar_entries::{EntriesRead, EntryNumber, EntryRead, Numbers};
+    use rawstride_metadata::sidecar_settle::{LeftReason, Settled, settle};
     use rawstride_metadata::value::{Metadata, Origin, StructValue};
-    use rawstride_metadata::write_plan::{ExifPresent, FileState, XmpPresent};
+    use rawstride_metadata::write_plan::{ExifPresent, FileState, WriteSettings, XmpPresent, plan};
 
     fn state(kind: FileKind, iim_present: bool) -> FileState {
         FileState {
@@ -4371,6 +4449,26 @@ mod tests {
             property: property.to_string(),
             field: None,
             value,
+        }
+    }
+
+    /// The edit of a structure list of the window's image, when there is no sidecar's list: every
+    /// entry is new.
+    fn put(property: &str, value: Value) -> Edit {
+        let count = match &value {
+            Value::StructList(entries) => entries.len(),
+            other => panic!("{other:?}"),
+        };
+        Edit::Numbered {
+            edit: Box::new(set(property, value)),
+            origin: ListOrigin {
+                read: None,
+                numbers: Some(Numbers {
+                    entries: vec![EntryNumber::default(); count],
+                    removed: Vec::new(),
+                }),
+                is_cleared: false,
+            },
         }
     }
 
@@ -7710,7 +7808,7 @@ mod tests {
         type_location(&mut form, CREATED, 1, REGION, "Europa");
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 CREATED,
                 places(vec![
                     umea(),
@@ -7734,12 +7832,12 @@ mod tests {
         if let Some(slot) = expected.fields.iter_mut().find(|(id, _)| id == ID) {
             slot.1 = list(&["https://a.example", "https://b.example"]);
         }
-        assert_eq!(form.edits(), Ok(vec![set(CREATED, places(vec![expected]))]));
+        assert_eq!(form.edits(), Ok(vec![put(CREATED, places(vec![expected]))]));
 
         type_location(&mut form, CREATED, 0, ID, " , ,");
         let mut expected = umea();
         expected.fields.retain(|(id, _)| id != ID);
-        assert_eq!(form.edits(), Ok(vec![set(CREATED, places(vec![expected]))]));
+        assert_eq!(form.edits(), Ok(vec![put(CREATED, places(vec![expected]))]));
     }
 
     #[test]
@@ -7761,7 +7859,7 @@ mod tests {
         type_location(&mut form, CREATED, 1, CITY, "Lund");
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 CREATED,
                 places(vec![oslo(), place(&[(CITY, "Lund")])])
             )])
@@ -7776,7 +7874,7 @@ mod tests {
         type_location(&mut form, SHOWN, 0, CODE, "SE");
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 SHOWN,
                 places(vec![place(&[(CITY, "Lund"), (CODE, "SE")])])
             )])
@@ -7791,7 +7889,7 @@ mod tests {
         assert_eq!(form.location_count(CREATED), 2);
         assert_eq!(
             form.edits(),
-            Ok(vec![set(CREATED, places(vec![umea(), stockholm]))])
+            Ok(vec![put(CREATED, places(vec![umea(), stockholm]))])
         );
         // No such entry: nothing changes.
         form.remove_location(CREATED, 5);
@@ -7799,13 +7897,13 @@ mod tests {
         form.remove_location(CREATED, 0);
         form.remove_location(CREATED, 0);
         assert_eq!(form.location_count(CREATED), 0);
-        assert_eq!(form.edits(), Ok(vec![clear(CREATED)]));
+        assert_eq!(form.edits(), Ok(vec![put(CREATED, places(vec![]))]));
 
         // Emptying every field of every entry clears too.
         let mut form = form_with(located(vec![oslo()], Vec::new()));
         type_location(&mut form, CREATED, 0, CITY, "");
         type_location(&mut form, CREATED, 0, COUNTRY, " ");
-        assert_eq!(form.edits(), Ok(vec![clear(CREATED)]));
+        assert_eq!(form.edits(), Ok(vec![put(CREATED, places(vec![]))]));
     }
 
     #[test]
@@ -7824,14 +7922,14 @@ mod tests {
         let mut expected = entry.clone();
         expected.fields[1].1 = text("Luleå");
         expected.fields.push((COUNTRY.to_string(), text("Sverige")));
-        assert_eq!(form.edits(), Ok(vec![set(CREATED, places(vec![expected]))]));
+        assert_eq!(form.edits(), Ok(vec![put(CREATED, places(vec![expected]))]));
 
         // An entry with such fields is never dropped, also with every shown field emptied.
         type_location(&mut form, CREATED, 0, CITY, "");
         type_location(&mut form, CREATED, 0, COUNTRY, "");
         let mut expected = entry;
         expected.fields.remove(1);
-        assert_eq!(form.edits(), Ok(vec![set(CREATED, places(vec![expected]))]));
+        assert_eq!(form.edits(), Ok(vec![put(CREATED, places(vec![expected]))]));
     }
 
     #[test]
@@ -7858,7 +7956,7 @@ mod tests {
         // The existing Location Shown entry and Location Created are unchanged.
         assert_eq!(
             form.edits(),
-            Ok(vec![set(SHOWN, places(vec![oslo(), umea()]))])
+            Ok(vec![put(SHOWN, places(vec![oslo(), umea()]))])
         );
 
         // An unsaved entry is copied as the form shows it; an empty first entry is skipped.
@@ -7901,7 +7999,7 @@ mod tests {
                 lang_alt(&[("x-default", "Turning Torso")]),
             ),
         );
-        assert_eq!(form.edits(), Ok(vec![set(SHOWN, places(vec![expected]))]));
+        assert_eq!(form.edits(), Ok(vec![put(SHOWN, places(vec![expected]))]));
     }
 
     #[test]
@@ -7924,7 +8022,7 @@ mod tests {
 
         assert_eq!(
             form.edits(),
-            Ok(vec![set(SHOWN, places(vec![place(&[(CITY, "Lund")])]))])
+            Ok(vec![put(SHOWN, places(vec![place(&[(CITY, "Lund")])]))])
         );
     }
 
@@ -7982,12 +8080,12 @@ mod tests {
         assert!(form.choose(0, 1));
         assert_eq!(form.location_read_only(CREATED), None);
         assert_eq!(form.location_text(CREATED, 0, CITY), "Oslo");
-        assert_eq!(form.edits(), Ok(vec![set(CREATED, places(vec![oslo()]))]));
+        assert_eq!(form.edits(), Ok(vec![put(CREATED, places(vec![oslo()]))]));
         // An edit after the choice gives the list's edit instead of the chosen value.
         type_location(&mut form, CREATED, 0, CITY, "Bergen");
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 CREATED,
                 places(vec![place(&[(CITY, "Bergen"), (COUNTRY, "Norge")])])
             )])
@@ -8019,8 +8117,8 @@ mod tests {
         assert_eq!(
             target.edits(),
             Ok(vec![
-                set(CREATED, places(vec![umea()])),
-                set(SHOWN, places(vec![place(&[(CITY, "Lund")])])),
+                put(CREATED, places(vec![umea()])),
+                put(SHOWN, places(vec![place(&[(CITY, "Lund")])])),
             ])
         );
 
@@ -8088,7 +8186,7 @@ mod tests {
             target.edits(),
             Ok(vec![
                 set("photoshop:Credit", text("Anna")),
-                set(CREATED, places(vec![umea()])),
+                put(CREATED, places(vec![umea()])),
             ])
         );
     }
@@ -8145,7 +8243,7 @@ mod tests {
             target.paste(&copied);
             assert_eq!(
                 target.edits(),
-                Ok(vec![set(CREATED, places(vec![expected]))])
+                Ok(vec![put(CREATED, places(vec![expected]))])
             );
         }
     }
@@ -8181,7 +8279,7 @@ mod tests {
         assert_eq!(form.edits(), edits);
         assert_eq!(
             edits,
-            Ok(vec![set(
+            Ok(vec![put(
                 CREATED,
                 places(vec![
                     umea(),
@@ -8202,7 +8300,7 @@ mod tests {
         target.paste(&copied);
         assert_eq!(
             target.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 CREATED,
                 places(vec![with_latitude(lund, "59.91")])
             )])
@@ -8216,14 +8314,15 @@ mod tests {
         type_location(&mut form, CREATED, 0, CITY, "Bergen");
         type_location(&mut form, SHOWN, 0, CITY, "Oslo");
         let created = with_latitude(place(&[(CITY, "Bergen")]), "55.60");
-        let shown = set(
-            SHOWN,
-            places(vec![with_latitude(place(&[(CITY, "Oslo")]), "55.60")]),
-        );
+        let oslo_there = vec![with_latitude(place(&[(CITY, "Oslo")]), "55.60")];
+        let shown = set(SHOWN, places(oslo_there.clone()));
         let batch = batch_of(&form);
         assert_eq!(
             batch.this_image,
-            [set(CREATED, places(vec![created.clone()])), shown.clone()]
+            [
+                put(CREATED, places(vec![created.clone()])),
+                put(SHOWN, places(oslo_there.clone())),
+            ]
         );
         assert_eq!(
             batch.others,
@@ -8259,7 +8358,7 @@ mod tests {
                 type_location(&mut form, CREATED, 0, CITY, "");
             }
             let batch = batch_of(&form);
-            assert_eq!(batch.this_image, [set(CREATED, places(entries.clone()))]);
+            assert_eq!(batch.this_image, [put(CREATED, places(entries.clone()))]);
             assert_eq!(
                 batch.others,
                 [Edit::Locations {
@@ -8348,7 +8447,7 @@ mod tests {
         type_location(&mut form, CREATED, 0, CITY, "Lund");
         let mut expected = vec![place(&[(CITY, "Lund")])];
         put_location_position(&mut expected, &position_fields());
-        assert_eq!(form.edits(), Ok(vec![set(CREATED, places(expected))]));
+        assert_eq!(form.edits(), Ok(vec![put(CREATED, places(expected))]));
     }
 
     #[test]
@@ -8450,7 +8549,7 @@ mod tests {
             form.remove_location(CREATED, 0);
             assert_eq!(
                 form.edits(),
-                Ok(vec![set(CREATED, places(expected.clone()))])
+                Ok(vec![put(CREATED, places(expected.clone()))])
             );
         }
     }
@@ -8466,10 +8565,10 @@ mod tests {
         type_location(&mut form, CREATED, 0, CITY, "Malmö");
         assert_eq!(
             form.edits(),
-            Ok(vec![set(CREATED, places(vec![place(&[(CITY, "Malmö")])]))])
+            Ok(vec![put(CREATED, places(vec![place(&[(CITY, "Malmö")])]))])
         );
         form.remove_location(CREATED, 0);
-        assert_eq!(form.edits(), Ok(vec![clear(CREATED)]));
+        assert_eq!(form.edits(), Ok(vec![put(CREATED, places(vec![]))]));
     }
 
     #[test]
@@ -8533,7 +8632,7 @@ mod tests {
         target.paste(&source.copy("a.jpg"));
         let mut expected = vec![oslo()];
         put_location_position(&mut expected, &position_fields());
-        assert_eq!(target.edits(), Ok(vec![set(CREATED, places(expected))]));
+        assert_eq!(target.edits(), Ok(vec![put(CREATED, places(expected))]));
     }
 
     #[test]
@@ -8549,7 +8648,8 @@ mod tests {
         let batch = batch_of(&form);
         assert_eq!(batch.this_image.last(), Some(&position_edit(Some("25"))));
         assert!(
-            matches!(batch.this_image.first(), Some(Edit::Set { property, .. }) if property == CREATED)
+            matches!(batch.this_image.first(), Some(Edit::Numbered { edit, .. })
+                if matches!(&**edit, Edit::Set { property, .. } if property == CREATED))
         );
         assert!(matches!(
             batch.others.as_slice(),
@@ -8655,13 +8755,14 @@ mod tests {
         let entries = vec![umea(), place(&[(CITY, "Bergen"), (COUNTRY, "Norge")])];
         let mut expected = vec![
             set("photoshop:Headline", text("Hav")),
-            set(CREATED, places(entries.clone())),
-            clear(SHOWN),
+            put(CREATED, places(entries.clone())),
+            put(SHOWN, places(vec![])),
             set("photoshop:Instructions", text("Embargo")),
         ];
         assert_eq!(batch.this_image, expected);
         // Other images get the same places with their own positions, and an empty Location Shown.
         expected[1] = Edit::Locations { entries };
+        expected[2] = clear(SHOWN);
         assert_eq!(batch.others, expected);
         assert_eq!(batch.field_count(), 4);
         assert_eq!(
@@ -8686,7 +8787,7 @@ mod tests {
         let mut form = form_with(created_conflict());
         assert!(form.choose(0, 1));
         let batch = batch_of(&form);
-        assert_eq!(batch.this_image, [set(CREATED, places(vec![oslo()]))]);
+        assert_eq!(batch.this_image, [put(CREATED, places(vec![oslo()]))]);
         assert!(batch.others.is_empty());
         assert_eq!(batch.field_count(), 0);
     }
@@ -8996,11 +9097,11 @@ mod tests {
         assert_eq!(
             form.edits(),
             Ok(vec![
-                set(GENRE_LIST, places(vec![genre])),
-                set(CREATOR_LIST, places(vec![creator])),
-                set(OWNER_LIST, places(vec![owner])),
-                set(LICENSOR_LIST, places(vec![licensor])),
-                set(SUPPLIER_LIST, places(vec![supplier])),
+                put(GENRE_LIST, places(vec![genre])),
+                put(CREATOR_LIST, places(vec![creator])),
+                put(OWNER_LIST, places(vec![owner])),
+                put(LICENSOR_LIST, places(vec![licensor])),
+                put(SUPPLIER_LIST, places(vec![supplier])),
             ])
         );
     }
@@ -9095,7 +9196,7 @@ mod tests {
         expected.fields[0].1 = lang_alt(&[("x-default", "Sports"), ("sv", "Idrott")]);
         assert_eq!(
             form.edits(),
-            Ok(vec![set(GENRE_LIST, places(vec![expected]))])
+            Ok(vec![put(GENRE_LIST, places(vec![expected]))])
         );
 
         // Without `x-default` the first language is shown; an edit adds `x-default` first.
@@ -9108,7 +9209,7 @@ mod tests {
         type_entry(&mut form, GENRE_LIST, 0, CV_NAME, "Sport");
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 GENRE_LIST,
                 places(vec![StructValue {
                     fields: vec![(
@@ -9126,7 +9227,7 @@ mod tests {
         expected.fields.remove(0);
         assert_eq!(
             form.edits(),
-            Ok(vec![set(GENRE_LIST, places(vec![expected]))])
+            Ok(vec![put(GENRE_LIST, places(vec![expected]))])
         );
     }
 
@@ -9152,7 +9253,7 @@ mod tests {
         // Every other sub-field (address, telephones, the unknown type) as read.
         assert_eq!(
             form.edits(),
-            Ok(vec![set(LICENSOR_LIST, places(vec![expected]))])
+            Ok(vec![put(LICENSOR_LIST, places(vec![expected]))])
         );
     }
 
@@ -9217,7 +9318,7 @@ mod tests {
         expected.fields.remove(3);
         assert_eq!(
             form.edits(),
-            Ok(vec![set(LICENSOR_LIST, places(vec![expected]))])
+            Ok(vec![put(LICENSOR_LIST, places(vec![expected]))])
         );
         // `set_list_choice` does nothing on a sub-field that is not a choice.
         form.set_list_choice(LICENSOR_LIST, 0, LICENSOR_CITY, "work");
@@ -9243,7 +9344,7 @@ mod tests {
         assert_eq!(form.list_text(CREATOR_LIST, 1, CREATOR_NAME), "Anna Berg");
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 CREATOR_LIST,
                 places(vec![per, place(&[(CREATOR_NAME, "Anna Berg")])])
             )])
@@ -9297,9 +9398,9 @@ mod tests {
             batch.this_image,
             [
                 clear("dc:rights"),
-                clear(GENRE_LIST),
-                clear(CREATOR_LIST),
-                set(OWNER_LIST, owner.clone()),
+                put(GENRE_LIST, places(vec![])),
+                put(CREATOR_LIST, places(vec![])),
+                put(OWNER_LIST, owner.clone()),
             ]
         );
         // The emptied Image Creator (and Copyright Notice) stay on the window's image; the
@@ -9325,7 +9426,13 @@ mod tests {
         form.remove_entry(OWNER_LIST, 0);
         form.remove_entry(LICENSOR_LIST, 0);
         let batch = batch_of(&form);
-        assert_eq!(batch.this_image, [clear(OWNER_LIST), clear(LICENSOR_LIST)]);
+        assert_eq!(
+            batch.this_image,
+            [
+                put(OWNER_LIST, places(vec![])),
+                put(LICENSOR_LIST, places(vec![]))
+            ]
+        );
         assert!(batch.others.is_empty());
         assert_eq!(
             apply_confirmation(&batch, 2, 0),
@@ -9371,8 +9478,8 @@ mod tests {
         assert_eq!(
             target.edits(),
             Ok(vec![
-                set(LICENSOR_LIST, places(vec![licensor()])),
-                set(
+                put(LICENSOR_LIST, places(vec![licensor()])),
+                put(
                     SUPPLIER_LIST,
                     places(vec![place(&[(SUPPLIER_NAME, "Bildbyrån")])])
                 ),
@@ -9401,7 +9508,7 @@ mod tests {
         assert!(form.list_text_mut(CREATOR_LIST, 0, CREATOR_NAME).is_none());
         assert!(form.choose(0, 1));
         assert_eq!(form.list_text(CREATOR_LIST, 0, CREATOR_NAME), "Per Ek");
-        assert_eq!(form.edits(), Ok(vec![set(CREATOR_LIST, places(vec![per]))]));
+        assert_eq!(form.edits(), Ok(vec![put(CREATOR_LIST, places(vec![per]))]));
         assert!(form.can_copy_creator());
     }
 
@@ -9972,18 +10079,18 @@ mod tests {
             edits,
             vec![
                 changed("dc:subject", &[], &["sky"]),
-                set(PERSON_LIST, places(vec![person])),
-                set(PRODUCT_LIST, places(vec![product])),
-                set(ARTWORK_LIST, places(vec![artwork])),
+                put(PERSON_LIST, places(vec![person])),
+                put(PRODUCT_LIST, places(vec![product])),
+                put(ARTWORK_LIST, places(vec![artwork])),
                 set(
                     "Iptc4xmpExt:Event",
                     lang_alt(&[("x-default", "Vernissage")])
                 ),
-                set(CONTRIBUTOR_LIST, places(vec![contributor])),
+                put(CONTRIBUTOR_LIST, places(vec![contributor])),
                 set("photoshop:DateCreated", date("2026-11-15")),
                 set("photoshop:Instructions", text("Embargo")),
-                set(ABOUT_LIST, places(vec![about])),
-                set(REGISTRY_LIST, places(vec![registry])),
+                put(ABOUT_LIST, places(vec![about])),
+                put(REGISTRY_LIST, places(vec![registry])),
             ]
         );
         // Accepted by `apply_edits`, the Characteristics (a nested list) included.
@@ -9993,7 +10100,7 @@ mod tests {
         // The confirmation names each list in its place.
         let batch = batch_of(&form);
         // Keywords go to the other images as the entry they add (U12d-Q1, T180).
-        let mut others = edits.clone();
+        let mut others: Vec<_> = edits.into_iter().map(unnumbered).collect();
         others[0] = entries("dc:subject", &["sky"], &[]);
         assert_eq!(batch.others, others);
         assert_eq!(
@@ -10021,7 +10128,11 @@ mod tests {
         }
         let batch = batch_of(&form);
         let clears: Vec<Edit> = T143_LISTS.iter().map(|list| clear(list)).collect();
-        assert_eq!(batch.this_image, clears);
+        let emptied: Vec<Edit> = T143_LISTS
+            .iter()
+            .map(|list| put(list, places(vec![])))
+            .collect();
+        assert_eq!(batch.this_image, emptied);
         // None is a copyright-management field (U11c-Q7): emptied on every image.
         assert_eq!(batch.others, clears);
         assert_eq!(
@@ -10068,8 +10179,8 @@ mod tests {
         assert_eq!(
             edits,
             [
-                set(PERSON_LIST, places(vec![person])),
-                set(ARTWORK_LIST, places(vec![artwork])),
+                put(PERSON_LIST, places(vec![person])),
+                put(ARTWORK_LIST, places(vec![artwork])),
             ]
         );
         // A new Lang Alt sub-field gets only `x-default`.
@@ -10078,7 +10189,7 @@ mod tests {
         type_entry(&mut form, PRODUCT_LIST, 0, PR_DESCRIPTION, "Röd");
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 PRODUCT_LIST,
                 places(vec![entry(vec![(
                     PR_DESCRIPTION,
@@ -10114,9 +10225,9 @@ mod tests {
         assert_eq!(
             form.edits(),
             Ok(vec![
-                set(PERSON_LIST, places(vec![person])),
-                set(ARTWORK_LIST, places(vec![artwork])),
-                set(CONTRIBUTOR_LIST, places(vec![contributor])),
+                put(PERSON_LIST, places(vec![person])),
+                put(ARTWORK_LIST, places(vec![artwork])),
+                put(CONTRIBUTOR_LIST, places(vec![contributor])),
             ])
         );
     }
@@ -10156,7 +10267,7 @@ mod tests {
             .push((AO_CIRCA.to_string(), text("omkring 1890")));
         assert_eq!(
             form.edits(),
-            Ok(vec![set(ARTWORK_LIST, places(vec![artwork]))])
+            Ok(vec![put(ARTWORK_LIST, places(vec![artwork]))])
         );
         // An emptied date removes the sub-field.
         type_entry(&mut form, ARTWORK_LIST, 0, AO_DATE, "");
@@ -10168,7 +10279,7 @@ mod tests {
             .push((AO_CIRCA.to_string(), text("omkring 1890")));
         assert_eq!(
             form.edits(),
-            Ok(vec![set(ARTWORK_LIST, places(vec![artwork]))])
+            Ok(vec![put(ARTWORK_LIST, places(vec![artwork]))])
         );
         // No error for an entry or a list that does not exist.
         assert_eq!(form.list_error(ARTWORK_LIST, 5, AO_DATE), None);
@@ -10298,9 +10409,9 @@ mod tests {
         let Some(Edit::Set {
             value: Value::StructList(entries),
             ..
-        }) = edits.first()
+        }) = edits.into_iter().next().map(unnumbered)
         else {
-            panic!("a Set of the list expected: {edits:?}");
+            panic!("a Set of the list expected");
         };
         let characteristic = anna_person().fields[2].clone();
         assert_eq!(entries.len(), 1);
@@ -10333,7 +10444,7 @@ mod tests {
         assert_eq!(form.list_text(PERSON_LIST, 1, P_NAME), "Per Ek");
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 PERSON_LIST,
                 places(vec![
                     anna_person(),
@@ -10374,7 +10485,7 @@ mod tests {
         assert!(form.copy("a.jpg").locations.is_empty());
         assert!(form.choose(0, 1));
         assert_eq!(form.list_text(PERSON_LIST, 0, P_NAME), "Lisa");
-        assert_eq!(form.edits(), Ok(vec![set(PERSON_LIST, places(vec![lisa]))]));
+        assert_eq!(form.edits(), Ok(vec![put(PERSON_LIST, places(vec![lisa]))]));
 
         // Copy and paste carry each list as one field that replaces the whole list.
         let source = form_with(t143_metadata());
@@ -10389,7 +10500,7 @@ mod tests {
         assert_eq!(target.list_count(CONTRIBUTOR_LIST), 1);
         let edits = target.edits().unwrap();
         assert_eq!(edits.len(), 6);
-        assert!(edits.contains(&set(ARTWORK_LIST, places(vec![painting()]))));
+        assert!(edits.contains(&put(ARTWORK_LIST, places(vec![painting()]))));
         // Copy then paste on the same form gives no edits.
         let mut same = form_with(t143_metadata());
         same.paste(&copied);
@@ -10534,7 +10645,7 @@ mod tests {
         assert_eq!(form.list_error(SHOWN, 0, CITY), None);
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 SHOWN,
                 places(vec![place(&[(CITY, "{folder}"), (COUNTRY, "Norge")])])
             )])
@@ -10638,7 +10749,7 @@ mod tests {
         type_entry(&mut form, SHOWN, 1, CITY, "{folder}");
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 SHOWN,
                 places(vec![
                     place(&[(CITY, "{{x}}")]),
@@ -10661,7 +10772,7 @@ mod tests {
         assert_eq!(form.list_error(PERSON_LIST, 0, P_NAME), None);
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 PERSON_LIST,
                 places(vec![entry(vec![(
                     P_NAME,
@@ -10681,7 +10792,7 @@ mod tests {
         assert_eq!(form.list_error(SHOWN, 0, CITY), None);
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 SHOWN,
                 places(vec![place(&[(CITY, "{folder}"), (COUNTRY, "Norge")])])
             )])
@@ -10729,7 +10840,7 @@ mod tests {
         assert_eq!(form.list_error(PERSON_LIST, 0, P_NAME), None);
         assert_eq!(
             form.edits(),
-            Ok(vec![set(
+            Ok(vec![put(
                 PERSON_LIST,
                 places(vec![entry(vec![
                     (
@@ -11414,5 +11525,1385 @@ mod tests {
             loaded.edits(),
             Ok(vec![set("photoshop:Headline", text("a {{b}}"))])
         );
+    }
+
+    // --- which of the sidecar's entries an entry is (ADR 0032 Q-E33, T726) ---
+
+    /// An entry as the sidecar has it, with a detail that RawStride does not know.
+    fn old(value: &StructValue) -> EntryRead {
+        EntryRead {
+            value: value.clone(),
+            unknown: vec![("Seat".to_string(), "1".into())],
+            ..EntryRead::default()
+        }
+    }
+
+    fn numbers(from: &[Option<usize>], removed: &[usize]) -> Numbers {
+        let entry = |from: &Option<usize>| from.map_or_else(EntryNumber::default, EntryNumber::old);
+        Numbers {
+            entries: from.iter().map(entry).collect(),
+            removed: removed.to_vec(),
+        }
+    }
+
+    fn origin_of(read: &[StructValue], numbers: Option<Numbers>) -> ListOrigin {
+        ListOrigin {
+            read: Some(Arc::new(EntriesRead {
+                entries: read.iter().map(old).collect(),
+                is_refused: false,
+            })),
+            numbers,
+            is_cleared: false,
+        }
+    }
+
+    /// Makes `list` of the form of `metadata` the list of a sidecar that has the entries `read`, as
+    /// [`EditorForm::from_read`] makes it.
+    fn put_read(form: &mut EditorForm, metadata: &Metadata, list: &str, read: &[StructValue]) {
+        let from: Vec<_> = (0..read.len()).map(Some).collect();
+        let value = metadata.get(list).map(|stored| &stored.value);
+        for state in &mut form.lists {
+            if state.property() == list {
+                let origin = origin_of(read, Some(numbers(&from, &[])));
+                *state = ListState::from_read(state.spec, value, origin);
+            }
+        }
+    }
+
+    /// The form of a RAW file whose sidecar has every list of `metadata`.
+    fn sidecar_form(metadata: &Metadata) -> EditorForm {
+        let mut form = form_with(metadata.clone());
+        for list in EditorForm::ALL_LISTS {
+            if let Some(Value::StructList(read)) = metadata.get(list).map(|stored| &stored.value) {
+                put_read(&mut form, metadata, list, read);
+            }
+        }
+        form
+    }
+
+    /// The window's edit of a list that was `read` in the sidecar.
+    fn said(
+        list: &str,
+        read: &[StructValue],
+        entries: Vec<StructValue>,
+        from: &[Option<usize>],
+        removed: &[usize],
+    ) -> Edit {
+        Edit::Numbered {
+            edit: Box::new(set(list, places(entries))),
+            origin: origin_of(read, Some(numbers(from, removed))),
+        }
+    }
+
+    /// The same when nothing is said of where the entries come from.
+    fn unsaid(list: &str, read: &[StructValue], entries: Vec<StructValue>) -> Edit {
+        Edit::Numbered {
+            edit: Box::new(set(list, places(entries))),
+            origin: origin_of(read, None),
+        }
+    }
+
+    fn city(name: &str) -> StructValue {
+        place(&[(CITY, name)])
+    }
+
+    /// A place whose name, which the form does not show, is `name`.
+    fn hidden(name: &str) -> StructValue {
+        entry(vec![(NAME, lang_alt(&[("x-default", name)]))])
+    }
+
+    /// `value` with a position of its own.
+    fn at(mut value: StructValue, degrees: &str) -> StructValue {
+        for id in [LONGITUDE, LATITUDE] {
+            value
+                .fields
+                .push((id.to_string(), Value::Number(degrees.to_string())));
+        }
+        value
+    }
+
+    fn at_only(degrees: &str) -> StructValue {
+        at(StructValue::default(), degrees)
+    }
+
+    /// An entry with `text` in the first field that the form shows of `list`.
+    fn named(list: &str, text: &str) -> StructValue {
+        let mut entry = ListEntry::of(list_spec(list).unwrap(), &StructValue::default());
+        entry.texts[0] = text.to_string();
+        entry.value().unwrap()
+    }
+
+    fn type_first(form: &mut EditorForm, list: &str, entry: usize, text: &str) {
+        type_entry(form, list, entry, list_spec(list).unwrap().fields[0], text);
+    }
+
+    /// What the edit writes, as the window sent it before it said where the entries come from.
+    fn unnumbered(edit: Edit) -> Edit {
+        match edit {
+            Edit::Numbered { edit, .. } => match *edit {
+                Edit::Set {
+                    property,
+                    value: Value::StructList(entries),
+                    ..
+                } if entries.is_empty() => clear(&property),
+                edit => edit,
+            },
+            edit => edit,
+        }
+    }
+
+    /// Every list: a changed, a removed and an added entry, and all removed, on the window's image
+    /// and on the others.
+    #[test]
+    fn every_list_says_which_entry_is_which_on_the_windows_image_only() {
+        for list in EditorForm::ALL_LISTS {
+            let max = EditorForm::max_entries(list).unwrap_or(3);
+            let read: Vec<_> = ["A", "B"][..max.min(2)]
+                .iter()
+                .map(|name| named(list, name))
+                .collect();
+            let metadata = with_lists(&[(list, read.clone())]);
+            let start = sidecar_form(&metadata);
+            assert_eq!(start.edits(), Ok(vec![]), "{list}");
+            let everywhere = |form: &EditorForm, edit: Edit| {
+                let batch = batch_of(form);
+                assert_eq!(batch.this_image, std::slice::from_ref(&edit), "{list}");
+                let entries = match unnumbered(edit) {
+                    Edit::Set {
+                        property, value, ..
+                    } if property != CREATED => {
+                        assert_eq!(batch.others, [set(&property, value)]);
+                        return;
+                    }
+                    Edit::Set {
+                        value: Value::StructList(entries),
+                        ..
+                    } => entries,
+                    _ => vec![],
+                };
+                let label = property_label(list, Language::En);
+                let is_licence = [CREATOR_LIST, OWNER_LIST, LICENSOR_LIST].contains(&list);
+                let (others, line) = match (list, entries.is_empty()) {
+                    (CREATED, true) => (
+                        vec![Edit::Locations { entries }],
+                        format!("Emptied: {label}"),
+                    ),
+                    (CREATED, false) => (
+                        vec![Edit::Locations { entries }],
+                        format!("Changed: {label}"),
+                    ),
+                    _ if is_licence => (vec![], format!("Emptied only on this image: {label}")),
+                    _ => (vec![clear(list)], format!("Emptied: {label}")),
+                };
+                assert_eq!(batch.others, others, "{list}");
+                assert_eq!(batch.field_count(), 1, "{list}");
+                assert_eq!(apply_confirmation(&batch, 2, 0)[1..], [line], "{list}");
+            };
+
+            let mut form = start.clone();
+            type_first(&mut form, list, 0, "C");
+            let mut values = read.clone();
+            values[0] = named(list, "C");
+            let all: Vec<_> = (0..read.len()).map(Some).collect();
+            everywhere(&form, said(list, &read, values, &all, &[]));
+
+            let mut form = start.clone();
+            for _ in &read {
+                form.remove_entry(list, 0);
+            }
+            let removed: Vec<_> = (0..read.len()).collect();
+            everywhere(&form, said(list, &read, vec![], &[], &removed));
+            // The texts emptied instead.
+            let mut form = start.clone();
+            for index in &removed {
+                type_first(&mut form, list, *index, " ");
+            }
+            everywhere(&form, said(list, &read, vec![], &[], &removed));
+
+            if max > 1 {
+                let mut form = start.clone();
+                form.remove_entry(list, 0);
+                form.add_entry(list);
+                type_first(&mut form, list, 1, "C");
+                let values = vec![read[1].clone(), named(list, "C")];
+                everywhere(&form, said(list, &read, values, &[Some(1), None], &[0]));
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_done_with_a_row_says_what_becomes_of_the_old_entry() {
+        // A place, one that shows nothing, two alike, and one with a name that is not shown.
+        let mut with_name = city("Kiruna");
+        with_name.fields.extend(hidden("Home").fields);
+        let read = vec![
+            city("Umeå"),
+            StructValue::default(),
+            city("Oslo"),
+            city("Oslo"),
+            with_name.clone(),
+        ];
+        let metadata = located(vec![], read.clone());
+        let start = sidecar_form(&metadata);
+        assert_eq!(start.list_count(SHOWN), 5);
+        let check = |form: &EditorForm, entries: Vec<StructValue>, from: &[_], removed: &[_]| {
+            assert_eq!(
+                form.edits(),
+                Ok(vec![said(SHOWN, &read, entries, from, removed)])
+            );
+        };
+
+        // The row that shows nothing, left alone and removed, alone and with another change.
+        let mut form = start.clone();
+        form.remove_entry(SHOWN, 1);
+        assert_eq!(form.edits(), Ok(vec![]));
+        type_location(&mut form, SHOWN, 0, CITY, "Luleå");
+        let luleå = || vec![city("Luleå"), city("Oslo"), city("Oslo"), with_name.clone()];
+        check(&form, luleå(), &[Some(0), Some(2), Some(3), Some(4)], &[1]);
+        let mut form = start.clone();
+        type_location(&mut form, SHOWN, 0, CITY, "Luleå");
+        check(&form, luleå(), &[Some(0), Some(2), Some(3), Some(4)], &[]);
+        // Typed into, it is still the old one.
+        type_location(&mut form, SHOWN, 0, CITY, "Umeå");
+        type_location(&mut form, SHOWN, 1, CITY, "Lund");
+        let mut entries = read.clone();
+        entries[1] = city("Lund");
+        check(
+            &form,
+            entries,
+            &[Some(0), Some(1), Some(2), Some(3), Some(4)],
+            &[],
+        );
+        // Typed back.
+        type_location(&mut form, SHOWN, 1, CITY, "");
+        assert_eq!(form.edits(), Ok(vec![]));
+
+        // Of two alike, the one that was removed.
+        for (row, left) in [(2, 3), (3, 2)] {
+            let mut form = start.clone();
+            form.remove_entry(SHOWN, row);
+            let entries = vec![city("Umeå"), city("Oslo"), with_name.clone()];
+            check(&form, entries, &[Some(0), Some(left), Some(4)], &[row]);
+        }
+
+        // Emptied: it goes, but not when it has a field that is not shown.
+        let mut form = start.clone();
+        type_location(&mut form, SHOWN, 0, CITY, "");
+        type_location(&mut form, SHOWN, 4, CITY, "");
+        let entries = || vec![city("Oslo"), city("Oslo"), hidden("Home")];
+        check(&form, entries(), &[Some(2), Some(3), Some(4)], &[0]);
+        // Removed too, it is removed once.
+        form.remove_entry(SHOWN, 0);
+        check(&form, entries(), &[Some(2), Some(3), Some(4)], &[0]);
+
+        // The same place removed and added again: no edit when the list writes the same.
+        let mut form = start.clone();
+        form.remove_entry(SHOWN, 3);
+        form.add_entry(SHOWN);
+        type_location(&mut form, SHOWN, 4, CITY, "Oslo");
+        let entries = vec![city("Umeå"), city("Oslo"), with_name.clone(), city("Oslo")];
+        check(&form, entries, &[Some(0), Some(2), Some(4), None], &[3]);
+        let mut form = sidecar_form(&located(vec![], vec![city("Umeå")]));
+        form.remove_entry(SHOWN, 0);
+        form.add_entry(SHOWN);
+        type_location(&mut form, SHOWN, 0, CITY, "Umeå");
+        assert_eq!(form.edits(), Ok(vec![]));
+
+        // A place with a name that is not shown: the new one does not have it.
+        let mut form = start.clone();
+        form.remove_entry(SHOWN, 4);
+        form.add_entry(SHOWN);
+        type_location(&mut form, SHOWN, 4, CITY, "Kiruna");
+        let entries = vec![city("Umeå"), city("Oslo"), city("Oslo"), city("Kiruna")];
+        check(&form, entries, &[Some(0), Some(2), Some(3), None], &[4]);
+
+        // No such row, and a variable, which is filled in later.
+        let mut form = start.clone();
+        form.remove_entry(SHOWN, 5);
+        assert_eq!(form.edits(), Ok(vec![]));
+        type_location(&mut form, SHOWN, 0, CITY, "{folder}");
+        let mut entries = luleå();
+        entries[0] = city("{folder}");
+        check(&form, entries, &[Some(0), Some(2), Some(3), Some(4)], &[]);
+
+        // An image read again has a new form.
+        let mut form = start.clone();
+        form.remove_entry(SHOWN, 0);
+        let mut form = sidecar_form(&metadata);
+        type_location(&mut form, SHOWN, 0, CITY, "Luleå");
+        check(&form, luleå(), &[Some(0), Some(2), Some(3), Some(4)], &[]);
+    }
+
+    #[test]
+    fn a_copied_entry_is_a_new_one() {
+        let (created, shown) = (vec![city("Umeå")], vec![city("Oslo")]);
+        let mut form = sidecar_form(&located(created.clone(), shown.clone()));
+        form.copy_location_created();
+        let entries = vec![city("Oslo"), city("Umeå")];
+        assert_eq!(
+            form.edits(),
+            Ok(vec![said(SHOWN, &shown, entries, &[Some(0), None], &[])])
+        );
+
+        let creators = vec![place(&[(CREATOR_NAME, "Anna")])];
+        let persons = vec![anna_person()];
+        let mut metadata = with_lists(&[
+            (CREATOR_LIST, creators.clone()),
+            (PERSON_LIST, persons.clone()),
+        ]);
+        insert(&mut metadata, "dc:creator", list(&["Anna", "Per"]));
+        insert(
+            &mut metadata,
+            "Iptc4xmpExt:PersonInImage",
+            list(&["Anna", "Lisa"]),
+        );
+        let mut form = sidecar_form(&metadata);
+        form.copy_creator();
+        form.copy_person_shown();
+        let from = [Some(0), None];
+        let both = vec![creators[0].clone(), place(&[(CREATOR_NAME, "Per")])];
+        let lisa = entry(vec![(P_NAME, lang_alt(&[("x-default", "Lisa")]))]);
+        let edits = form.edits().unwrap();
+        assert_eq!(edits.len(), 2);
+        let people = vec![persons[0].clone(), lisa];
+        assert!(edits.contains(&said(PERSON_LIST, &persons, people, &from, &[])));
+        assert!(edits.contains(&said(CREATOR_LIST, &creators, both, &from, &[])));
+    }
+
+    #[test]
+    fn without_a_list_in_the_sidecar_every_entry_is_new() {
+        // `put` is the edit of a file without the list; the value came from elsewhere.
+        let mut form = form_with(located(vec![], vec![city("Umeå"), city("Oslo")]));
+        type_location(&mut form, SHOWN, 0, CITY, "Luleå");
+        form.remove_entry(SHOWN, 1);
+        form.add_entry(SHOWN);
+        type_location(&mut form, SHOWN, 1, CITY, "Lund");
+        let entries = places(vec![city("Luleå"), city("Lund")]);
+        assert_eq!(form.edits(), Ok(vec![put(SHOWN, entries)]));
+        // Nothing old is replaced by a paste either.
+        let copied = form_with(located(vec![], vec![city("Kiruna")])).copy("b");
+        form.paste(&copied);
+        let entries = places(vec![city("Kiruna")]);
+        assert_eq!(form.edits(), Ok(vec![put(SHOWN, entries)]));
+    }
+
+    /// Paste and Load Template, with an old row still there in each way, and what is done after it.
+    #[test]
+    fn a_whole_list_put_in_over_an_old_row_says_nothing_until_the_next_reading() {
+        let read = vec![city("Umeå"), StructValue::default()];
+        let metadata = located(vec![], read.clone());
+        let copied = form_with(located(vec![], vec![city("Oslo")])).copy("b");
+        let template = template_of(vec![(SHOWN, places(vec![city("Oslo")]))], &[]);
+        type Put<'a> = &'a dyn Fn(&mut EditorForm);
+        let paste: Put = &|form| form.paste(&copied);
+        let load: Put = &|form| {
+            let layout = EditorLayout::default();
+            assert!(form.load_template(&template, &layout).is_empty());
+        };
+        for put_in in [paste, load] {
+            let mut rows: Vec<EditorForm> = vec![sidecar_form(&metadata); 3];
+            // Only the row that shows nothing, and an emptied one.
+            rows[1].remove_entry(SHOWN, 0);
+            type_location(&mut rows[2], SHOWN, 0, CITY, "");
+            rows[2].remove_entry(SHOWN, 1);
+            for mut form in rows {
+                let check = |form: &EditorForm, entries: Vec<StructValue>| {
+                    let edits = form.edits().unwrap();
+                    assert_eq!(edits, [unsaid(SHOWN, &read, entries)]);
+                };
+                put_in(&mut form);
+                check(&form, vec![city("Oslo")]);
+                type_location(&mut form, SHOWN, 0, CITY, "Lund");
+                check(&form, vec![city("Lund")]);
+                form.add_entry(SHOWN);
+                type_location(&mut form, SHOWN, 1, CITY, "Kiruna");
+                check(&form, vec![city("Lund"), city("Kiruna")]);
+                form.remove_entry(SHOWN, 0);
+                check(&form, vec![city("Kiruna")]);
+                form.remove_entry(SHOWN, 0);
+                check(&form, vec![]);
+                put_in(&mut form);
+                check(&form, vec![city("Oslo")]);
+                // The same texts as those read are no edit, as before.
+                type_location(&mut form, SHOWN, 0, CITY, "Umeå");
+                assert_eq!(form.edits(), Ok(vec![]));
+            }
+
+            // Every old row removed first: they are removed, and the new ones are new.
+            let mut form = sidecar_form(&metadata);
+            form.remove_entry(SHOWN, 0);
+            form.remove_entry(SHOWN, 0);
+            form.add_entry(SHOWN);
+            put_in(&mut form);
+            let check = |form: &EditorForm, entries: Vec<StructValue>| {
+                let from = vec![None; entries.len()];
+                let expected = said(SHOWN, &read, entries, &from, &[0, 1]);
+                assert_eq!(form.edits(), Ok(vec![expected]));
+            };
+            check(&form, vec![city("Oslo")]);
+            put_in(&mut form);
+            form.add_entry(SHOWN);
+            type_location(&mut form, SHOWN, 1, CITY, "Lund");
+            check(&form, vec![city("Oslo"), city("Lund")]);
+            form.remove_entry(SHOWN, 0);
+            check(&form, vec![city("Lund")]);
+        }
+
+        // A list that is not put in, since it is hidden, says what it said.
+        let mut layout = EditorLayout::default();
+        layout.set_item_shown(EditorItem::List(SHOWN), false);
+        let mut form = sidecar_form(&metadata);
+        type_location(&mut form, SHOWN, 0, CITY, "Luleå");
+        form.paste_shown(&copied, &layout);
+        assert_eq!(form.load_template(&template, &layout), [SHOWN]);
+        let expected = said(SHOWN, &read, vec![city("Luleå")], &[Some(0)], &[]);
+        assert_eq!(form.edits(), Ok(vec![expected]));
+    }
+
+    #[test]
+    fn a_templates_place_and_the_same_places_pasted_change_the_entries_that_are_there() {
+        let read = vec![city("Umeå"), city("Oslo")];
+        let metadata = located(read.clone(), vec![]);
+        let mut form = sidecar_form(&metadata);
+        let same = form.copy("a");
+        let template = template_of(vec![(CREATED, places(vec![place(&[(COUNTRY, "X")])]))], &[]);
+        let layout = EditorLayout::default();
+        assert!(form.load_template(&template, &layout).is_empty());
+        let there = |first: &str| {
+            let entries = vec![place(&[(CITY, first), (COUNTRY, "X")]), city("Oslo")];
+            said(CREATED, &read, entries, &[Some(0), Some(1)], &[])
+        };
+        assert_eq!(form.edits(), Ok(vec![there("Umeå")]));
+        // The same places as those in the form: nothing is put in.
+        form.paste(&form.copy("a"));
+        type_location(&mut form, CREATED, 0, CITY, "Luleå");
+        assert_eq!(form.edits(), Ok(vec![there("Luleå")]));
+        // Those read are others now.
+        form.paste(&same);
+        type_location(&mut form, CREATED, 1, CITY, "Lund");
+        let entries = vec![city("Umeå"), city("Lund")];
+        assert_eq!(form.edits(), Ok(vec![unsaid(CREATED, &read, entries)]));
+
+        // Without a row the template's place is a new one.
+        let mut form = sidecar_form(&metadata);
+        form.remove_entry(CREATED, 0);
+        form.remove_entry(CREATED, 0);
+        assert!(form.load_template(&template, &layout).is_empty());
+        let entries = vec![place(&[(COUNTRY, "X")])];
+        assert_eq!(
+            form.edits(),
+            Ok(vec![said(CREATED, &read, entries, &[None], &[0, 1])])
+        );
+    }
+
+    #[test]
+    fn a_chosen_conflict_value_of_a_list_says_nothing() {
+        for list in [SHOWN, CREATED] {
+            let read = vec![at(city("Umeå"), "1")];
+            let mut metadata = with_lists(&[(list, read.clone())]);
+            let values = [
+                read.clone(),
+                vec![city("Oslo"), city("Lund")],
+                vec![at_only("1")],
+            ];
+            metadata.add_conflict(Conflict {
+                property: list.into(),
+                values: values
+                    .iter()
+                    .map(|value| (Origin::XmpSidecar, places(value.clone())))
+                    .collect(),
+                rule: ConflictRule::Open,
+            });
+            let mut form = sidecar_form(&metadata);
+            // Read-only until it is decided.
+            form.remove_entry(list, 0);
+            form.add_entry(list);
+            form.paste(&form_with(with_lists(&[(list, vec![city("X")])])).copy("b"));
+            assert_eq!(form.edits(), Ok(vec![]));
+
+            for (index, value) in values.iter().enumerate() {
+                assert!(form.choose(0, index));
+                let mut entries = value.clone();
+                if list == CREATED && index == 1 {
+                    entries[0] = at(entries[0].clone(), "1");
+                }
+                let edits = form.edits().unwrap();
+                assert_eq!(edits, [unsaid(list, &read, entries)], "{index}");
+                assert!(batch_of(&form).others.is_empty());
+            }
+            // Changed after the choice, and emptied.
+            assert!(form.choose(0, 1));
+            form.remove_entry(list, 1);
+            let entries = if list == CREATED {
+                vec![at(city("Oslo"), "1")]
+            } else {
+                vec![city("Oslo")]
+            };
+            assert_eq!(form.edits(), Ok(vec![unsaid(list, &read, entries)]));
+            form.remove_entry(list, 0);
+            let entries = if list == CREATED {
+                vec![at_only("1")]
+            } else {
+                vec![]
+            };
+            assert_eq!(form.edits(), Ok(vec![unsaid(list, &read, entries)]));
+        }
+
+        // A list that the form does not show: what the sidecar had is in the edit too.
+        let regions = "Iptc4xmpExt:ImageRegion";
+        let region = entry(vec![("Iptc4xmpExt:Name", lang_alt(&[("x-default", "R")]))]);
+        let mut metadata = with_lists(&[(regions, vec![region.clone()])]);
+        metadata.add_conflict(Conflict {
+            property: regions.into(),
+            values: vec![(Origin::XmpSidecar, places(vec![region.clone()]))],
+            rule: ConflictRule::Open,
+        });
+        let mut form = form_with(metadata);
+        assert!(form.choose(0, 0));
+        let value = places(vec![region.clone()]);
+        assert_eq!(form.edits(), Ok(vec![put(regions, value)]));
+        let (mut source, numbers) = ListSource::new(origin_of(
+            std::slice::from_ref(&region),
+            Some(numbers(&[Some(0)], &[])),
+        ));
+        source.replace(numbers);
+        form.other_lists = vec![(regions.to_string(), source)];
+        let expected = unsaid(regions, std::slice::from_ref(&region), vec![region.clone()]);
+        assert_eq!(form.edits(), Ok(vec![expected]));
+
+        // A single structure is sent as before.
+        let mut metadata = Metadata::new();
+        let anna = contact(&[("Iptc4xmpCore:CiEmailWork", "anna@example.com")]);
+        insert(&mut metadata, CONTACT_INFO, anna.clone());
+        metadata.add_conflict(Conflict {
+            property: CONTACT_INFO.into(),
+            values: vec![
+                (Origin::XmpSidecar, anna.clone()),
+                (Origin::Iim, anna.clone()),
+            ],
+            rule: ConflictRule::Open,
+        });
+        let mut form = form_with(metadata);
+        assert!(form.choose(0, 0));
+        assert_eq!(form.edits(), Ok(vec![set(CONTACT_INFO, anna)]));
+    }
+
+    /// The position that is put back in Location Created, with the read places and what is done to
+    /// them.
+    #[test]
+    fn the_position_put_back_brings_no_number_to_another_entry() {
+        type Do<'a> = &'a dyn Fn(&mut EditorForm);
+        let remove_all: Do = &|form| {
+            while form.list_count(CREATED) > 0 {
+                form.remove_entry(CREATED, 0);
+            }
+        };
+        let remove_first: Do = &|form| form.remove_entry(CREATED, 0);
+        let remove_last: Do = &|form| form.remove_entry(CREATED, form.list_count(CREATED) - 1);
+        let empty_first: Do = &|form| type_location(form, CREATED, 0, CITY, "");
+        let empty_last: Do =
+            &|form| type_location(form, CREATED, form.list_count(CREATED) - 1, CITY, "");
+        let malmö: Do = &|form| type_location(form, CREATED, 0, CITY, "Malmö");
+        let add: Do = &|form| {
+            form.add_entry(CREATED);
+            type_location(form, CREATED, form.list_count(CREATED) - 1, CITY, "Lund");
+        };
+        let remove_all_and_add: Do = &|form| {
+            remove_all(form);
+            add(form);
+        };
+        let blank = StructValue::default;
+        type Case<'a> = (
+            Vec<StructValue>,
+            Do<'a>,
+            Vec<StructValue>,
+            &'a [Option<usize>],
+            &'a [usize],
+        );
+        let cases: Vec<Case> = vec![
+            // A first place with only a position is not in the form.
+            (
+                vec![at_only("1"), city("Umeå"), city("Oslo")],
+                malmö,
+                vec![at(city("Malmö"), "1"), city("Oslo")],
+                &[Some(1), Some(2)],
+                &[],
+            ),
+            (
+                vec![at_only("1"), city("Umeå"), city("Oslo")],
+                remove_all,
+                vec![at_only("1")],
+                &[Some(0)],
+                &[1, 2],
+            ),
+            (
+                vec![at_only("1"), city("Umeå")],
+                remove_all_and_add,
+                vec![at(city("Lund"), "1")],
+                &[None],
+                &[1],
+            ),
+            (
+                vec![at_only("1")],
+                add,
+                vec![at(city("Lund"), "1")],
+                &[None],
+                &[],
+            ),
+            // What is left of the last place is its own position, which goes.
+            (
+                vec![at_only("1"), at(city("Umeå"), "2")],
+                empty_first,
+                vec![at_only("1")],
+                &[Some(0)],
+                &[1],
+            ),
+            (
+                vec![at_only("1"), at(city("Umeå"), "1")],
+                empty_first,
+                vec![at_only("1")],
+                &[Some(0)],
+                &[1],
+            ),
+            // The first place has texts too.
+            (
+                vec![at(city("Umeå"), "1"), city("Oslo")],
+                remove_first,
+                vec![at(city("Oslo"), "1")],
+                &[Some(1)],
+                &[0],
+            ),
+            (
+                vec![at(city("Umeå"), "1"), city("Oslo")],
+                remove_all,
+                vec![at_only("1")],
+                &[None],
+                &[0, 1],
+            ),
+            (
+                vec![at(city("Umeå"), "1"), city("Oslo")],
+                empty_first,
+                vec![at_only("1"), city("Oslo")],
+                &[None, Some(1)],
+                &[0],
+            ),
+            // Only a position in a later place, which is read and written as such.
+            (
+                vec![at(city("Umeå"), "1"), at_only("2")],
+                malmö,
+                vec![at(city("Malmö"), "1"), at_only("2")],
+                &[Some(0), Some(1)],
+                &[],
+            ),
+            (
+                vec![at(city("Umeå"), "1"), at_only("2")],
+                remove_first,
+                vec![at_only("1")],
+                &[Some(1)],
+                &[0],
+            ),
+            (
+                vec![at(city("Umeå"), "1"), at(city("Oslo"), "2")],
+                empty_last,
+                vec![at(city("Umeå"), "1"), at_only("2")],
+                &[Some(0), None],
+                &[1],
+            ),
+            // The position goes into a later place that had only one of its own.
+            (
+                vec![at_only("1"), city("Umeå"), at_only("2")],
+                remove_first,
+                vec![at_only("1")],
+                &[Some(2)],
+                &[1],
+            ),
+            // Without a position nothing is put back.
+            (vec![blank(), city("Umeå")], remove_last, vec![], &[], &[1]),
+            (
+                vec![blank(), city("Umeå")],
+                remove_all,
+                vec![],
+                &[],
+                &[0, 1],
+            ),
+        ];
+        for (index, (read, act, entries, from, removed)) in cases.into_iter().enumerate() {
+            let mut form = sidecar_form(&located(read.clone(), vec![]));
+            act(&mut form);
+            let expected = said(CREATED, &read, entries, from, removed);
+            assert_eq!(form.edits(), Ok(vec![expected]), "{index}");
+            assert_eq!(
+                form.edits(),
+                form.batch_edits().map(|batch| batch.this_image)
+            );
+        }
+
+        // The reading put the position into the first place, which the sidecar has without it: into
+        // a place, and into an entry that shows nothing.
+        for (first, act, entries, from, removed) in [
+            (
+                city("Umeå"),
+                malmö,
+                vec![at(city("Malmö"), "1"), city("Oslo")],
+                &[Some(0), Some(1)][..],
+                &[][..],
+            ),
+            (blank(), remove_all, vec![at_only("1")], &[Some(0)], &[1]),
+            (
+                blank(),
+                malmö,
+                vec![at(city("Malmö"), "1")],
+                &[Some(1)],
+                &[],
+            ),
+        ] {
+            let read = [first.clone(), city("Oslo")];
+            let metadata = located(vec![at(first, "1"), city("Oslo")], vec![]);
+            let mut form = form_with(metadata.clone());
+            put_read(&mut form, &metadata, CREATED, &read);
+            act(&mut form);
+            let expected = said(CREATED, &read, entries, from, removed);
+            assert_eq!(form.edits(), Ok(vec![expected]));
+        }
+
+        // The camera's position is not put back: the entry that held only that goes, and its number.
+        let read = [blank(), city("Oslo")];
+        let position = position_fields();
+        let metadata = with_position(
+            located(vec![position, city("Oslo")], vec![]),
+            PositionSource::Camera,
+        );
+        let mut start = form_with(metadata.clone());
+        put_read(&mut start, &metadata, CREATED, &read);
+        let mut form = start.clone();
+        remove_all(&mut form);
+        assert_eq!(
+            form.edits(),
+            Ok(vec![said(CREATED, &read, vec![], &[], &[1])])
+        );
+        add(&mut start);
+        let entries = vec![city("Oslo"), city("Lund")];
+        assert_eq!(
+            start.edits(),
+            Ok(vec![said(CREATED, &read, entries, &[Some(1), None], &[])])
+        );
+    }
+
+    #[test]
+    fn a_position_only_entry_of_the_cameras_takes_its_number_along() {
+        // The second place has only the camera's position, and the first is removed.
+        let read = [city("Umeå"), position_fields()];
+        let metadata = with_position(located(read.to_vec(), vec![]), PositionSource::Camera);
+        let mut form = sidecar_form(&metadata);
+        form.remove_entry(CREATED, 0);
+        assert_eq!(
+            form.edits(),
+            Ok(vec![said(CREATED, &read, vec![], &[], &[0])])
+        );
+        form.add_entry(CREATED);
+        type_location(&mut form, CREATED, 1, CITY, "Lund");
+        let entries = vec![city("Lund")];
+        assert_eq!(
+            form.edits(),
+            Ok(vec![said(CREATED, &read, entries, &[None], &[0])])
+        );
+    }
+
+    /// ExifTool's arguments, the notices and what is shown after `edits`.
+    fn outcome(metadata: &Metadata, edits: &[Edit], kind: FileKind) -> Result<String, String> {
+        let mut metadata = metadata.clone();
+        apply_edits(&mut metadata, edits).map_err(|error| format!("{error:?}"))?;
+        let plan = plan(&metadata, &state(kind, false), WriteSettings::default())
+            .map_err(|error| format!("{error:?}"))?;
+        Ok(format!(
+            "{:?}\n{:?}\n{:?}\n{metadata:?}",
+            plan.options, plan.args, plan.notices
+        ))
+    }
+
+    /// The one difference in ExifTool's arguments: an entry with only an empty field that the form
+    /// does not show is no longer written.
+    #[test]
+    fn an_entry_without_content_is_no_longer_written() {
+        let mut lund = city("Lund");
+        lund.fields.extend(hidden("").fields);
+        for (others, before, after) in [
+            (
+                vec![city("Oslo")],
+                Ok("[{LocationName=},{City=Oslo}]"),
+                "[{City=Oslo}]",
+            ),
+            (vec![], Err(()), ""),
+        ] {
+            let mut read = vec![lund.clone()];
+            read.extend(others.clone());
+            let metadata = located(vec![], read.clone());
+            let mut form = sidecar_form(&metadata);
+            type_location(&mut form, SHOWN, 0, CITY, "");
+            let mut entries = vec![hidden("")];
+            entries.extend(others.clone());
+            let from = &[None, Some(1)][..entries.len()];
+            let edits = form.edits().unwrap();
+            assert_eq!(edits, [said(SHOWN, &read, entries.clone(), from, &[0])]);
+            // The other images get what they got.
+            let set = set(SHOWN, places(entries));
+            assert_eq!(batch_of(&form).others, std::slice::from_ref(&set));
+
+            let args = |edits: &[Edit]| {
+                let mut metadata = metadata.clone();
+                apply_edits(&mut metadata, edits).map_err(|_| ())?;
+                let state = state(FileKind::Raw, false);
+                let plan = plan(&metadata, &state, WriteSettings::default()).unwrap();
+                Ok(plan.args)
+            };
+            let tag = "-XMP-iptcExt:LocationShown";
+            assert_eq!(
+                args(&[set]),
+                before.map(|value| vec![format!("{tag}#={value}")])
+            );
+            let after = if after.is_empty() {
+                format!("{tag}=")
+            } else {
+                format!("{tag}#={after}")
+            };
+            assert_eq!(args(&edits), Ok(vec![after]));
+        }
+    }
+
+    /// Small made-up random numbers, the same in every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, count: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963);
+            usize::try_from(self.0 >> 33).unwrap() % count
+        }
+    }
+
+    /// What was done to one list in the test over many series, kept beside the form.
+    #[derive(Clone, Debug, Default)]
+    struct Done {
+        read: Vec<StructValue>,
+        /// The old entry of each row.
+        rows: Vec<Option<usize>>,
+        /// The old entries whose row was removed.
+        pressed: Vec<usize>,
+        /// A whole list was put in over an old row.
+        is_put_in: bool,
+    }
+
+    impl Done {
+        fn put_in(&mut self, count: usize) {
+            self.is_put_in |= self.rows.iter().any(Option::is_some);
+            self.rows = vec![None; count];
+        }
+    }
+
+    /// Whether the entry has a text; in Location Created a position is none.
+    fn shows_text(list: &str, value: &StructValue) -> bool {
+        let position = [LATITUDE, LONGITUDE, ALTITUDE, ALTITUDE_REF];
+        value
+            .fields
+            .iter()
+            .any(|(id, _)| list != CREATED || !position.contains(&id.as_str()))
+    }
+
+    /// The edit of a list as the window made it before T726, from the same rows.
+    fn list_edit_before(form: &EditorForm, state: &ListState) -> Option<Edit> {
+        if form.list_read_only(state.property()).is_some()
+            || list_values(&state.entries) == form.list_start(state)
+        {
+            return None;
+        }
+        let mut written: Vec<_> = state
+            .entries
+            .iter()
+            .filter_map(ListEntry::written)
+            .collect();
+        if state.property() == CREATED {
+            form.keep_location_position(&mut written);
+        }
+        Some(if written.is_empty() {
+            clear(state.property())
+        } else {
+            set(state.property(), places(written))
+        })
+    }
+
+    /// The batch as it was before T726.
+    fn batch_before(form: &EditorForm, now: &BatchEdits) -> BatchEdits {
+        let mut batch = now.clone();
+        batch.this_image = now
+            .this_image
+            .iter()
+            .map(|edit| {
+                let Edit::Numbered { edit, .. } = edit else {
+                    return edit.clone();
+                };
+                let Edit::Set { property, .. } = &**edit else {
+                    panic!("{edit:?}");
+                };
+                list_edit_before(form, form.list(property).unwrap()).unwrap_or_else(|| {
+                    let mut entries = match form.chosen_value(property) {
+                        Some(Value::StructList(entries)) => entries.clone(),
+                        other => panic!("{other:?}"),
+                    };
+                    if property == CREATED {
+                        form.keep_location_position(&mut entries);
+                    }
+                    if entries.is_empty() {
+                        clear(property)
+                    } else {
+                        set(property, places(entries))
+                    }
+                })
+            })
+            .collect();
+        batch.others = form
+            .lists
+            .iter()
+            .filter_map(|state| list_edit_before(form, state))
+            .filter_map(|edit| match edit {
+                Edit::Set {
+                    property,
+                    value: Value::StructList(entries),
+                    ..
+                } if property == CREATED => Some(Edit::Locations { entries }),
+                Edit::Clear { property, .. } if property == CREATED => {
+                    Some(Edit::Locations { entries: vec![] })
+                }
+                Edit::Clear { property, .. } if property == CREATOR_LIST => None,
+                other => Some(other),
+            })
+            .collect();
+        let position = now
+            .this_image
+            .iter()
+            .filter(|edit| matches!(edit, Edit::Position { .. }));
+        batch.others.extend(position.cloned());
+        batch
+    }
+
+    /// The numbers of one list's edit against what was done to it.
+    fn check_said(form: &EditorForm, done: &Done, edit: &Edit) {
+        let Edit::Numbered { edit, origin } = edit else {
+            panic!("{edit:?}");
+        };
+        let Edit::Set {
+            property,
+            field: None,
+            value: Value::StructList(entries),
+        } = &**edit
+        else {
+            panic!("{edit:?}");
+        };
+        let is_in_sidecar = !done.read.is_empty();
+        let read = is_in_sidecar.then(|| origin_of(&done.read, None).read.unwrap());
+        assert_eq!(origin.read, read);
+        assert!(!origin.is_cleared);
+        assert_eq!(origin.numbers.is_none(), done.is_put_in);
+        let Some(numbers) = &origin.numbers else {
+            return;
+        };
+        assert_eq!(numbers.entries.len(), entries.len());
+
+        let had_text = |old: usize| shows_text(property, &done.read[old]);
+        let rows = &form.list(property).unwrap().entries;
+        assert_eq!(rows.len(), done.rows.len());
+        let written: Vec<_> = rows
+            .iter()
+            .zip(&done.rows)
+            .filter_map(|(row, old)| Some((*old, row.written()?)))
+            .collect();
+        // The put back position may take out the first entry, or have one of its own.
+        let taken_out = written.len().saturating_sub(entries.len());
+        let own = entries.len().saturating_sub(written.len());
+        let is_from_rows = done.rows.iter().any(Option::is_some);
+        assert!(!is_from_rows || taken_out + own <= usize::from(property == CREATED));
+        for (index, (entry, number)) in entries.iter().zip(&numbers.entries).enumerate() {
+            let row = index
+                .checked_sub(own)
+                .and_then(|row| written.get(row + taken_out));
+            let expected = row
+                .and_then(|(old, _)| *old)
+                .filter(|old| shows_text(property, entry) || !had_text(*old));
+            if number.from != expected {
+                let is_position = property == CREATED && index == 0 && !shows_text(CREATED, entry);
+                assert!(is_position && number.from == Some(0) && !had_text(0));
+            }
+            assert!(number.fields.is_empty());
+        }
+
+        for old in 0..done.read.len() {
+            let from = |number: &&EntryNumber| number.from == Some(old);
+            let times = numbers.entries.iter().filter(from).count();
+            let removed = numbers.removed.iter().filter(|number| **number == old);
+            let removed = removed.count();
+            assert!(times + removed <= 1, "{old}: {numbers:?}");
+            assert!(times + removed == 1 || !had_text(old));
+            let is_emptied = rows.iter().zip(&done.rows).any(|(row, number)| {
+                let value = row.written().unwrap_or_default();
+                *number == Some(old) && had_text(old) && !shows_text(property, &value)
+            });
+            assert_eq!(removed == 1, done.pressed.contains(&old) || is_emptied);
+        }
+    }
+
+    /// Over many made-up lists and series of Add, Remove, typing, copies, pastes, templates and
+    /// chosen conflict values: every number is that of the entry it was read from, and ExifTool's
+    /// arguments, the notices, the confirmation and what is shown are those of the edits before
+    /// T726.
+    #[test]
+    fn no_number_is_lost_or_moved_over_many_series() {
+        const LISTS: [&str; 4] = [CREATED, SHOWN, PERSON_LIST, CREATOR_LIST];
+        let mut dice = Dice(726);
+        let mut seen = [0_usize; 6];
+        for _ in 0..3000 {
+            let mut metadata = Metadata::new();
+            let mut done: Vec<Done> = vec![Done::default(); LISTS.len()];
+            let made = |dice: &mut Dice, list: &str| {
+                let mut value = match dice.below(4) {
+                    0 => StructValue::default(),
+                    _ => named(list, ["A", "B", "C"][dice.below(3)]),
+                };
+                if [CREATED, SHOWN].contains(&list) {
+                    if dice.below(4) == 0 {
+                        value.fields.extend(hidden("H").fields);
+                    }
+                    if dice.below(3) == 0 {
+                        value = at(value, ["1", "2"][dice.below(2)]);
+                    }
+                }
+                value
+            };
+            for (list, done) in LISTS.into_iter().zip(&mut done) {
+                let read: Vec<_> = (0..dice.below(4)).map(|_| made(&mut dice, list)).collect();
+                if !read.is_empty() {
+                    insert(&mut metadata, list, places(read.clone()));
+                    done.rows = (0..read.len()).map(Some).collect();
+                    let is_left_out = list == CREATED
+                        && !read[0].fields.is_empty()
+                        && !shows_text(CREATED, &read[0]);
+                    if is_left_out {
+                        done.rows.remove(0);
+                    }
+                    done.read = read;
+                }
+            }
+            insert(&mut metadata, "dc:creator", list(&["A", "D"]));
+            insert(
+                &mut metadata,
+                "Iptc4xmpExt:PersonInImage",
+                list(&["B", "E"]),
+            );
+            match dice.below(4) {
+                0 => metadata = with_position(metadata, PositionSource::Camera),
+                1 => metadata = with_position(metadata, PositionSource::LocationCreated),
+                _ => {}
+            }
+            let conflict = (dice.below(4) == 0).then(|| dice.below(LISTS.len()));
+            let mut choices = Vec::new();
+            if let Some(index) = conflict {
+                let list = LISTS[index];
+                for _ in 0..2 {
+                    let count = 1 + dice.below(2);
+                    choices.push(
+                        (0..count)
+                            .map(|_| made(&mut dice, list))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                metadata.add_conflict(Conflict {
+                    property: list.into(),
+                    values: choices
+                        .iter()
+                        .map(|value| (Origin::XmpSidecar, places(value.clone())))
+                        .collect(),
+                    rule: ConflictRule::Open,
+                });
+            }
+            // A file without a sidecar: nothing is old.
+            let is_raw = dice.below(5) > 0;
+            let mut form = if is_raw {
+                sidecar_form(&metadata)
+            } else {
+                for done in &mut done {
+                    done.read.clear();
+                    done.rows.fill(None);
+                }
+                form_with(metadata.clone())
+            };
+
+            for _ in 0..1 + dice.below(7) {
+                let index = dice.below(LISTS.len());
+                let list = LISTS[index];
+                let is_open = form.list_read_only(list).is_none();
+                let count = form.list_count(list);
+                let act = dice.below(14);
+                match act {
+                    0..=4 if is_open && count > 0 => {
+                        let text = ["", "A", "B", "C", "D"][dice.below(5)];
+                        type_first(&mut form, list, dice.below(count), text);
+                    }
+                    5 | 6 => {
+                        form.add_entry(list);
+                        done[index].rows.resize(form.list_count(list), None);
+                    }
+                    7..=9 if count > 0 => {
+                        let row = dice.below(count);
+                        form.remove_entry(list, row);
+                        if is_open {
+                            let old = done[index].rows.remove(row);
+                            done[index].pressed.extend(old);
+                        }
+                    }
+                    10 => {
+                        form.copy_location_created();
+                        form.copy_creator();
+                        form.copy_person_shown();
+                        for (list, done) in LISTS.into_iter().zip(&mut done) {
+                            done.rows.resize(form.list_count(list), None);
+                        }
+                    }
+                    11 if is_open => {
+                        let from: Vec<_> = (0..1 + dice.below(2))
+                            .map(|_| made(&mut dice, list))
+                            .collect();
+                        let from = form_with(with_lists(&[(list, from)])).copy("b");
+                        let given = from.locations.first().map(|(_, values)| values.clone());
+                        let present = list_values(&form.list(list).unwrap().entries);
+                        form.paste(&from);
+                        if let Some(given) = given
+                            && (list != CREATED
+                                || !same_locations_without_position(&given, &present))
+                        {
+                            done[index].put_in(given.len());
+                        }
+                    }
+                    12 if is_open => {
+                        let value = named(list, "T");
+                        let template = template_of(vec![(list, places(vec![value]))], &[]);
+                        form.load_template(&template, &EditorLayout::default());
+                        if list == CREATED {
+                            done[index].rows.resize(form.list_count(list), None);
+                        } else {
+                            done[index].put_in(1);
+                        }
+                    }
+                    13 => {
+                        if let Some(index) = conflict {
+                            assert!(form.choose(0, dice.below(2)));
+                            done[index].put_in(form.list_count(LISTS[index]));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let batch = batch_of(&form);
+            for (list, done) in LISTS.into_iter().zip(&done) {
+                let edit = batch.this_image.iter().find(|edit| match edit {
+                    Edit::Numbered { edit, .. } => {
+                        matches!(&**edit, Edit::Set { property, .. } if property == list)
+                    }
+                    Edit::Position { .. } => false,
+                    other => panic!("{other:?}"),
+                });
+                let Some(edit) = edit else { continue };
+                check_said(&form, done, edit);
+                seen[0] += 1;
+                if let Edit::Numbered { origin, .. } = edit {
+                    let is_there = |from: bool| {
+                        let numbers = origin.numbers.iter().flat_map(|numbers| &numbers.entries);
+                        usize::from(numbers.clone().any(|entry| entry.from.is_some() == from))
+                    };
+                    seen[1] += is_there(true);
+                    seen[2] += is_there(false);
+                    seen[3] += usize::from(origin.numbers.is_none());
+                    let numbers = origin.numbers.as_ref();
+                    seen[4] += usize::from(numbers.is_some_and(|n| !n.removed.is_empty()));
+                }
+            }
+            let before = batch_before(&form, &batch);
+            assert_eq!(batch.others, before.others);
+            assert_eq!(batch.field_count(), before.field_count());
+            assert_eq!(
+                apply_confirmation(&batch, 3, 0),
+                apply_confirmation(&before, 3, 0)
+            );
+            let kinds = [FileKind::Raw, FileKind::Jpeg];
+            let kind = kinds[usize::from(!is_raw)];
+            let now = outcome(&metadata, &batch.this_image, kind);
+            seen[5] += usize::from(now.is_ok());
+            // A chosen value without anything in it was refused, and now empties the list.
+            if let Some(index) = conflict
+                && choices
+                    .iter()
+                    .any(|value| value.iter().any(|entry| entry.fields.is_empty()))
+                && batch.this_image.iter().any(
+                    |edit| matches!(edit, Edit::Numbered { edit, .. }
+                        if matches!(&**edit, Edit::Set { property, .. } if property == LISTS[index])),
+                )
+            {
+                continue;
+            }
+            assert_eq!(now, outcome(&metadata, &before.this_image, kind));
+        }
+        assert!(seen.iter().all(|times| *times > 300), "{seen:?}");
+    }
+
+    const XMP_START: &str = "<x:xmpmeta xmlns:x='adobe:ns:meta/'>\
+        <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\
+        <rdf:Description rdf:about='' \
+        xmlns:Iptc4xmpExt='http://iptc.org/std/Iptc4xmpExt/2008-02-29/' \
+        xmlns:exif='http://ns.adobe.com/exif/1.0/' xmlns:z='http://example.com/z/'>";
+    const XMP_END: &str = "</rdf:Description></rdf:RDF></x:xmpmeta>";
+
+    /// A list of places, each given as what stands in it.
+    fn xmp_places(list: &str, entries: &[String]) -> String {
+        let entries: String = entries
+            .iter()
+            .map(|body| format!("<rdf:li rdf:parseType='Resource'>{body}</rdf:li>"))
+            .collect();
+        format!("<{list}><rdf:Bag>{entries}</rdf:Bag></{list}>")
+    }
+
+    fn xmp_place(city: &str, seat: &str) -> String {
+        format!("<{CITY}>{city}</{CITY}><z:Seat>{seat}</z:Seat>")
+    }
+
+    /// From a sidecar that ExifTool reads, through the form, the plan and the settling, to the
+    /// engine's bytes: each detail that RawStride does not know is with its place.
+    #[test]
+    fn with_exiftool_each_unknown_detail_stays_with_its_place() {
+        let started = match std::env::var("PW_EXIFTOOL_PL") {
+            Ok(pl) => ExifTool::start_with("perl", &[&pl]),
+            Err(_) => ExifTool::start(),
+        };
+        let mut tool = started.expect("ExifTool is required for this test (docs/TESTING.md §4.5)");
+        let folder = std::env::temp_dir().join(format!("rawstride-t726-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let image = folder.join("a.arw");
+        // The smallest TIFF, which a RAW file begins as.
+        std::fs::write(&image, b"II*\0\x08\0\0\0\0\0\0\0\0\0").unwrap();
+        let sidecar = image.with_extension("xmp");
+        let mut read = |body: &str| {
+            std::fs::write(&sidecar, format!("{XMP_START}{body}{XMP_END}")).unwrap();
+            tool.read_metadata(&image, Fallback::default()).unwrap()
+        };
+        // The new sidecar when `form` is saved and the sidecar has `now` in it, and whether the list
+        // was left as it is.
+        let saved = |form: &EditorForm, now: &str, read: MetadataRead| {
+            let mut metadata = read.reconciled.metadata;
+            apply_edits(&mut metadata, &form.edits().unwrap()).unwrap();
+            let plan = plan(&metadata, &read.state, WriteSettings::default()).unwrap();
+            let bytes = format!("{XMP_START}{now}{XMP_END}");
+            let build = SidecarBuild::read(bytes.as_bytes()).unwrap();
+            let Settled::Given { changes, report } = settle(&plan.sidecar, &metadata, Some(&build))
+            else {
+                panic!("RawStride can make this write");
+            };
+            let changes: Vec<_> = changes.iter().map(SidecarChange::as_change).collect();
+            let new = String::from_utf8(build.change(&changes).unwrap()).unwrap();
+            let new = new.replace('"', "'");
+            let new = new.strip_prefix(XMP_START).unwrap();
+            let new = new.strip_suffix(XMP_END).unwrap().to_string();
+            (new, report.left.iter().map(|left| left.reason).collect())
+        };
+        let nothing: Vec<LeftReason> = vec![];
+
+        let at = format!("<{LATITUDE}>1,30.0N</{LATITUDE}><{LONGITUDE}>2,30.0E</{LONGITUDE}>");
+        let first = format!("{at}<z:Seat>0</z:Seat>");
+        for list in [SHOWN, CREATED] {
+            // Location Created begins with a place that has only a position, which is not in the form.
+            let with_first = |places: &[String]| {
+                let first = (list == CREATED).then(|| first.clone());
+                xmp_places(
+                    list,
+                    &first.into_iter().chain(places.to_vec()).collect::<Vec<_>>(),
+                )
+            };
+            let old = with_first(&[
+                xmp_place("Umea", "1"),
+                "<z:Seat>2</z:Seat>".to_string(),
+                xmp_place("Oslo", "3"),
+                xmp_place("Kiruna", "4"),
+            ]);
+            let start = EditorForm::from_read(&read(&old));
+            assert_eq!(start.list_count(list), 4);
+
+            // One changed, one removed, one added; the one that shows nothing is left alone.
+            let mut form = start.clone();
+            type_location(&mut form, list, 0, CITY, "Lulea");
+            form.remove_location(list, 2);
+            form.add_location(list);
+            type_location(&mut form, list, 3, CITY, "Lund");
+            let expected = with_first(&[
+                xmp_place("Lulea", "1"),
+                "<z:Seat>2</z:Seat>".to_string(),
+                xmp_place("Kiruna", "4"),
+                format!("<{CITY}>Lund</{CITY}>"),
+            ]);
+            assert_eq!(saved(&form, &old, read(&old)), (expected, nothing.clone()));
+
+            // Every place removed: none of their details is left.
+            let mut form = start.clone();
+            while form.list_count(list) > 0 {
+                form.remove_location(list, 0);
+            }
+            let expected = if list == CREATED {
+                with_first(&[])
+            } else {
+                String::new()
+            };
+            assert_eq!(saved(&form, &old, read(&old)), (expected, nothing.clone()));
+
+            // A paste after another program added a place, and also when every pasted place was
+            // removed again: the list is left as it is.
+            let added = with_first(&[
+                xmp_place("Umea", "1"),
+                "<z:Seat>2</z:Seat>".to_string(),
+                xmp_place("Oslo", "3"),
+                xmp_place("Kiruna", "4"),
+                xmp_place("Visby", "5"),
+            ]);
+            let copied = form_with(with_lists(&[(list, vec![city("Bergen")])])).copy("b");
+            let mut form = start.clone();
+            form.paste(&copied);
+            let left = |now: &str| (now.to_string(), vec![LeftReason::Changed]);
+            assert_eq!(saved(&form, &added, read(&added)), left(&added));
+            form.remove_location(list, 0);
+            assert_eq!(saved(&form, &added, read(&added)), left(&added));
+            // Without the other program: which place is which is not known.
+            let left = (old.clone(), vec![LeftReason::NoPair]);
+            assert_eq!(saved(&form, &old, read(&old)), left);
+        }
+
+        // A list that the form does not show, with a conflict made up over what was read.
+        let regions = "Iptc4xmpExt:ImageRegion";
+        let name = "<Iptc4xmpExt:Name><rdf:Alt><rdf:li xml:lang='x-default'>R</rdf:li></rdf:Alt>\
+            </Iptc4xmpExt:Name>";
+        let mut region = read(&xmp_places(regions, &[name.to_string()]));
+        let metadata = &mut region.reconciled.metadata;
+        let origin = metadata.list_origin(regions);
+        assert!(origin.read.is_some() && origin.numbers.is_some());
+        let value = metadata.get(regions).unwrap().value.clone();
+        metadata.add_conflict(Conflict {
+            property: regions.into(),
+            values: vec![(Origin::XmpSidecar, value.clone())],
+            rule: ConflictRule::Open,
+        });
+        let mut form = EditorForm::from_read(&region);
+        assert!(form.choose(0, 0));
+        let numbers = None;
+        let expected = Edit::Numbered {
+            edit: Box::new(set(regions, value)),
+            origin: ListOrigin { numbers, ..origin },
+        };
+        assert_eq!(form.edits(), Ok(vec![expected]));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

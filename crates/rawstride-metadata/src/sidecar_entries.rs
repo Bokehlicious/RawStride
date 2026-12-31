@@ -1,6 +1,6 @@
 //! The entries of a sidecar's structures and lists of structures as they were read, and which of
-//! them each entry of a changed list comes from (ADR 0032 §4 H2, Q-E31, Q-E33). Nothing uses it
-//! yet but the values of a write plan ([`crate::sidecar_changes`]).
+//! them each entry of a changed list comes from (ADR 0032 §4 H2, Q-E31, Q-E33). The metadata window
+//! says it, and the values of a write plan hold it ([`crate::sidecar_changes`]).
 //!
 //! - **As read** ([`EntriesRead`]): only what the sidecar has, before anything from the camera, GPS
 //!   or Exif is put in, with the fields that were empty or could not be read and the details that
@@ -8,6 +8,8 @@
 //! - **Where the entries come from** ([`Numbers`]): the number of the old entry, counted from 0 in
 //!   the list as it was read. The number follows its entry through every step before the write. It
 //!   is never guessed: a list that says nothing of it has no numbers.
+//! - **In a form** ([`ListSource`]): what is kept beside a list's rows while the user edits them, and
+//!   the edit that it gives.
 
 #[cfg(test)]
 mod tests;
@@ -16,8 +18,8 @@ use std::sync::Arc;
 
 use serde_json::Value as Json;
 
-use crate::edit;
-use crate::template::has_content;
+use crate::edit::{self, Edit};
+use crate::template::{LOCATION_CREATED, has_content};
 use crate::value::{LOCATION_POSITION, StructValue, Value};
 
 /// A structure, or a list of them, as the sidecar has it.
@@ -211,6 +213,117 @@ pub struct ListOrigin {
 impl ListOrigin {
     pub(crate) fn olds(&self) -> &[EntryRead] {
         self.read.as_deref().map_or(&[], EntriesRead::numbered)
+    }
+}
+
+/// What a form keeps of a list of structures beside its rows, from the reading until the next one,
+/// to say where the entries of its edit come from. Each row has the number of the old entry it was
+/// read from, or none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListSource {
+    /// The property as it was read ([`ListOrigin::read`]).
+    read: Option<Arc<EntriesRead>>,
+    /// The numbers of the rows the user removed.
+    removed: Vec<usize>,
+    /// Nothing is said of where the entries come from.
+    is_unsaid: bool,
+}
+
+impl ListSource {
+    /// The source of a list just read ([`crate::value::Metadata::list_origin`]), and the number of
+    /// each of its entries; one that is not in it has none.
+    pub fn new(origin: ListOrigin) -> (Self, Vec<Option<usize>>) {
+        let source = Self {
+            read: origin.read,
+            removed: Vec::new(),
+            is_unsaid: origin.numbers.is_none(),
+        };
+        let entries = origin.numbers.unwrap_or_default().entries;
+        (source, entries.iter().map(|entry| entry.from).collect())
+    }
+
+    /// The user removed the row with this number.
+    pub fn remove(&mut self, number: Option<usize>) {
+        self.removed.extend(number);
+    }
+
+    /// Another list is put in instead of the rows with these numbers. If one of them is an old
+    /// entry, nothing can be said from now on of where the entries come from.
+    pub fn replace(&mut self, numbers: impl IntoIterator<Item = Option<usize>>) {
+        self.is_unsaid |= numbers.into_iter().any(|number| number.is_some());
+    }
+
+    /// The edit that sets the whole list `property` to what the rows write, each given with its
+    /// number. A row that wrote a text when it was read and writes none now counts as removed.
+    /// `put_back` puts the image's position back in the first entry of Location Created: it may
+    /// take that entry out, or add one when there is none.
+    pub fn edit(
+        &self,
+        property: &str,
+        rows: impl IntoIterator<Item = (Option<usize>, Option<StructValue>)>,
+        put_back: impl FnOnce(&mut Vec<StructValue>),
+    ) -> Edit {
+        let is_created = property == LOCATION_CREATED;
+        let olds = self.read.as_deref().map_or(&[][..], EntriesRead::numbered);
+        let had_texts = |number: usize| {
+            olds.get(number)
+                .is_some_and(|old| has_texts(&old.value, is_created))
+        };
+        let mut values = Vec::new();
+        let mut numbers = Numbers {
+            entries: Vec::new(),
+            removed: self.removed.clone(),
+        };
+        for (mut from, value) in rows {
+            let writes_text = value
+                .as_ref()
+                .is_some_and(|value| has_texts(value, is_created));
+            if !writes_text && from.is_some_and(had_texts) {
+                numbers.removed.extend(from.take());
+            }
+            if let Some(value) = value {
+                values.push(value);
+                numbers.entries.push(EntryNumber {
+                    from,
+                    fields: Vec::new(),
+                });
+            }
+        }
+
+        let count = values.len();
+        put_back(&mut values);
+        // An entry that is taken out takes its number along, and an added one has none.
+        let taken_out = count.saturating_sub(values.len());
+        numbers.entries.drain(..taken_out);
+        numbers.entries.resize(values.len(), EntryNumber::default());
+        // A position in an entry of its own is the old first entry again, when that held no text
+        // and was not removed.
+        let is_position = |value: &StructValue| has_texts(value, false) && !has_texts(value, true);
+        if is_created
+            && values.first().is_some_and(is_position)
+            && !olds.is_empty()
+            && !had_texts(0)
+            && !numbers.has(0)
+            && !numbers.removed.contains(&0)
+            && let Some(first) = numbers.entries.first_mut()
+            && first.from.is_none()
+        {
+            first.from = Some(0);
+        }
+
+        numbers.removed.sort_unstable();
+        Edit::Numbered {
+            edit: Box::new(Edit::Set {
+                property: property.to_owned(),
+                field: None,
+                value: Value::StructList(values),
+            }),
+            origin: ListOrigin {
+                read: self.read.clone(),
+                numbers: (!self.is_unsaid).then_some(numbers),
+                is_cleared: false,
+            },
+        }
     }
 }
 

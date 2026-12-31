@@ -7,6 +7,7 @@ use crate::properties::{self, FieldDef, Occurrence, PropertyDef, ValueKind};
 use crate::read::raw_metadata;
 use crate::sidecar_build::tests::{Folder, exiftool, read_with_exiftool};
 use crate::value::Metadata;
+use crate::variables::VariableValues;
 
 const REGIONS: &str = "Iptc4xmpExt:ImageRegion";
 
@@ -308,4 +309,232 @@ fn an_empty_text_in_languages_is_told_with_its_languages() {
         ("Iptc4xmpExt:LocationName", name),
     ];
     assert_eq!(found, owned(&expected));
+}
+
+const CITY: &str = "Iptc4xmpExt:City";
+const SHOWN: &str = "Iptc4xmpExt:LocationShown";
+
+fn structure(fields: &[(&str, &str)]) -> StructValue {
+    let text = |(id, text): &(&str, &str)| ((*id).to_owned(), Value::Text((*text).to_owned()));
+    StructValue {
+        fields: fields.iter().map(text).collect(),
+    }
+}
+
+/// The source and the numbers of the rows of a list just read.
+fn source_of(read: &[StructValue]) -> (ListSource, Vec<Option<usize>>) {
+    let entry = |value: &StructValue| EntryRead {
+        value: value.clone(),
+        ..EntryRead::default()
+    };
+    ListSource::new(ListOrigin {
+        read: Some(Arc::new(EntriesRead {
+            entries: read.iter().map(entry).collect(),
+            is_refused: false,
+        })),
+        numbers: Some(Numbers::as_read(read.len())),
+        is_cleared: false,
+    })
+}
+
+/// The values of a form's edit and its numbers, which always are ones the list can have.
+fn parts(edit: &Edit, is_created: bool) -> (Vec<StructValue>, Vec<Option<usize>>, Vec<usize>) {
+    let Edit::Numbered { edit, origin } = edit else {
+        panic!("{edit:?}");
+    };
+    let Edit::Set {
+        value: Value::StructList(values),
+        ..
+    } = &**edit
+    else {
+        panic!("{edit:?}");
+    };
+    let numbers = origin.numbers.as_ref().unwrap();
+    assert!(numbers.fit(values.len(), origin.olds(), is_created));
+    let from = numbers.entries.iter().map(|entry| entry.from).collect();
+    (values.clone(), from, numbers.removed.clone())
+}
+
+#[test]
+fn a_form_says_where_the_entries_of_its_edit_come_from() {
+    let (a, b) = (structure(&[(CITY, "A")]), structure(&[(CITY, "B")]));
+    let blank = StructValue::default;
+    let read = [a.clone(), blank(), b.clone()];
+    let (source, rows) = source_of(&read);
+    assert_eq!(rows, [Some(0), Some(1), Some(2)]);
+    let edit = |source: &ListSource, rows: &[(Option<usize>, Option<StructValue>)]| {
+        source.edit(SHOWN, rows.to_vec(), |_| {})
+    };
+
+    // The first emptied, the second shows nothing, the third changed, and a new one.
+    let rows = [
+        (Some(0), None),
+        (Some(1), None),
+        (Some(2), Some(a.clone())),
+        (None, Some(b.clone())),
+        (None, None),
+    ];
+    assert_eq!(
+        parts(&edit(&source, &rows), false),
+        (vec![a.clone(), b], vec![Some(2), None], vec![0])
+    );
+    // Removed, also the one that shows nothing; a new row leaves nothing behind.
+    let mut removed = source.clone();
+    for number in [Some(2), None, Some(1)] {
+        removed.remove(number);
+    }
+    assert_eq!(
+        parts(&edit(&removed, &rows[..1]), false),
+        (vec![], vec![], vec![0, 1, 2])
+    );
+    // A value without a text is still written, but it is not the old entry.
+    let emptied = structure(&[(CITY, " ")]);
+    let rows = [(Some(2), Some(emptied.clone())), (Some(0), Some(a.clone()))];
+    assert_eq!(
+        parts(&edit(&source, &rows), false),
+        (vec![emptied, a.clone()], vec![None, Some(0)], vec![2])
+    );
+
+    // Another list put in: over new rows only, and over an old one.
+    let mut replaced = removed;
+    replaced.remove(Some(0));
+    replaced.replace([None, None]);
+    let rows = [(None, Some(a.clone()))];
+    assert_eq!(
+        parts(&edit(&replaced, &rows), false),
+        (vec![a.clone()], vec![None], vec![0, 1, 2])
+    );
+    replaced.replace([None, Some(0)]);
+    replaced.replace([]);
+    for rows in [&rows[..], &[]] {
+        let Edit::Numbered { origin, .. } = edit(&replaced, rows) else {
+            panic!("numbered");
+        };
+        assert_eq!(origin.numbers, None);
+        assert_eq!(origin.olds().len(), 3);
+    }
+
+    // Nothing was said of the list as it was read.
+    let read = source.read;
+    let (unsaid, rows) = ListSource::new(ListOrigin {
+        read,
+        ..ListOrigin::default()
+    });
+    assert_eq!(rows, []);
+    let Edit::Numbered { origin, .. } = edit(&unsaid, &[(None, Some(a))]) else {
+        panic!("numbered");
+    };
+    assert_eq!(origin.numbers, None);
+}
+
+#[test]
+fn a_form_puts_the_position_back_without_moving_a_number() {
+    let place = |city: Option<&str>, degrees: Option<&str>| {
+        let mut value = structure(
+            &city
+                .map(|city| (CITY, city))
+                .into_iter()
+                .collect::<Vec<_>>(),
+        );
+        let position = |degrees: &str| {
+            ["exif:GPSLatitude", "exif:GPSLongitude"]
+                .map(|id| (id.to_owned(), Value::Number(degrees.to_owned())))
+        };
+        value
+            .fields
+            .extend(degrees.map(position).into_iter().flatten());
+        value
+    };
+    let position = place(None, Some("1"));
+    let add = |values: &mut Vec<StructValue>| values.push(position.clone());
+    // The old first entry held only a position, and nobody removed it.
+    let (source, _) = source_of(&[position.clone(), place(Some("A"), None)]);
+    let edit = source.edit(LOCATION_CREATED, [(Some(1), None)], add);
+    assert_eq!(
+        parts(&edit, true),
+        (vec![position.clone()], vec![Some(0)], vec![1])
+    );
+    // Removed, or with a text, it is a new one.
+    let mut removed = source.clone();
+    removed.remove(Some(0));
+    let edit = removed.edit(LOCATION_CREATED, [(Some(1), None)], add);
+    assert_eq!(parts(&edit, true).1, [None]);
+    let (texts, _) = source_of(&[place(Some("A"), Some("1"))]);
+    let edit = texts.edit(LOCATION_CREATED, [(Some(0), None)], add);
+    assert_eq!(
+        parts(&edit, true),
+        (vec![position.clone()], vec![None], vec![0])
+    );
+    let edit = texts.edit(LOCATION_CREATED, [], add);
+    assert_eq!(parts_from(&edit), [None]);
+    // It is there as another entry already, or the first entry is another old one.
+    let rows = [(Some(1), Some(position.clone()))];
+    let (positions, _) = source_of(&[position.clone(), position.clone()]);
+    let edit = positions.edit(LOCATION_CREATED, rows, |_| {});
+    assert_eq!(parts_from(&edit), [Some(1)]);
+    let rows = [
+        (None, Some(position.clone())),
+        (Some(0), Some(position.clone())),
+    ];
+    let edit = source.edit(LOCATION_CREATED, rows, |_| {});
+    assert_eq!(parts_from(&edit), [None, Some(0)]);
+    // Nothing was read, and in Location Shown a position is only a text.
+    let edit = ListSource::default().edit(LOCATION_CREATED, [], add);
+    assert_eq!(parts(&edit, true).1, [None]);
+    let (blank, _) = source_of(&[StructValue::default()]);
+    let edit = blank.edit(SHOWN, [(None, Some(position.clone()))], |_| {});
+    assert_eq!(parts(&edit, false).1, [None]);
+
+    // The first entry goes, and takes its number along.
+    let rows = [
+        (Some(0), Some(position)),
+        (None, Some(place(Some("B"), None))),
+    ];
+    let edit = source.edit(LOCATION_CREATED, rows, |values| {
+        values.remove(0);
+    });
+    assert_eq!(parts_from(&edit), [None]);
+}
+
+/// The numbers of the entries alone.
+fn parts_from(edit: &Edit) -> Vec<Option<usize>> {
+    let Edit::Numbered { origin, .. } = edit else {
+        panic!("{edit:?}");
+    };
+    let entries = &origin.numbers.as_ref().unwrap().entries;
+    entries.iter().map(|entry| entry.from).collect()
+}
+
+/// Variables that leave nothing in an entry take it out with its number, and it counts as removed.
+#[test]
+fn a_variable_that_leaves_nothing_in_an_entry_of_a_form_removes_it() {
+    let places = ["A", "B"].map(|city| structure(&[(CITY, city)]));
+    let (source, _) = source_of(&places);
+    let made = structure(&[(CITY, "{make}")]);
+    let rows = |second: Option<StructValue>| [(Some(0), Some(made.clone())), (Some(1), second)];
+    let edit = source.edit(SHOWN, rows(Some(places[1].clone())), |_| {});
+    let fill = |edit: Edit, make: Option<&str>| {
+        let values = VariableValues {
+            make: make.map(str::to_owned),
+            ..VariableValues::default()
+        };
+        edit::fill_edits(&[edit], &values).unwrap()
+    };
+    let filled = fill(edit.clone(), None);
+    assert_eq!(
+        parts(&filled[0], false),
+        (vec![places[1].clone()], vec![Some(1)], vec![0])
+    );
+    let filled = fill(edit, Some("SONY"));
+    assert_eq!(
+        parts(&filled[0], false),
+        (
+            vec![structure(&[(CITY, "SONY")]), places[1].clone()],
+            vec![Some(0), Some(1)],
+            vec![]
+        )
+    );
+    // Nothing left in the whole list: no edit, as for every other property.
+    let edit = source.edit(SHOWN, rows(None), |_| {});
+    assert_eq!(fill(edit, None), []);
 }

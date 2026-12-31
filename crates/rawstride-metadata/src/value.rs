@@ -451,7 +451,7 @@ impl Metadata {
 
     /// What is known of a structure or a list of them as it is now: the sidecar's own, and where
     /// the entries come from.
-    pub(crate) fn list_origin(&self, xmp_id: &str) -> ListOrigin {
+    pub fn list_origin(&self, xmp_id: &str) -> ListOrigin {
         if let Some(origin) = self.structures.origins.get(xmp_id) {
             return origin.clone();
         }

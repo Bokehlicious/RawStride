@@ -224,6 +224,12 @@ What 3b2 must hold, from the cold read. Where it says more than point 2 above, t
 Changed by T725's cold read: point 1 compares the window's reading with the write's own, both ExifTool's, exactly; points 3 and 4 as T725 has them. For **4b**: the function gets the write's own reading; when ExifTool is to make the write, the
 properties that were to be left are put back as they were read (`Metadata::restore`), the position too, and the write is planned anew.
 
+From T726's build (the metadata window's numbers):
+
+- **4b:** after a paste, a loaded template or a chosen conflict value over old rows nothing is said of where the entries come from. If an old entry holds an unknown detail, the list is then left as it is (`NoPair`), so the paste is not saved in that list. The same when the user
+  pastes and then removes every row.
+- **4c:** the notice must say plainly that the pasted places, persons or artworks were not saved, for which image, and what to do: remove the old ones first, then paste.
+
 From T725's build (`sidecar_settle.rs`, `settle`):
 
 - **3b3:** until the window sends numbers, a changed entry with an unknown detail has no pair, so its list is left as it is. So 3b3 comes before 4b.
