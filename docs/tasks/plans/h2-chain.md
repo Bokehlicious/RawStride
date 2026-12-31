@@ -110,7 +110,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
      ExifTool shows (ADR 0032 §4, "ExifTool's value forms").
    From T706: an edit that sets a position also sets Location Created, a structure, so it cannot be given until 3b.
    From Q-E33: the write reports what was kept in a changed entry, by name and value, and the lists left as they were; 4c shows it, once
-   for the whole write, with a list of the images when they are many. When ExifTool makes the write instead (Q-E24), nothing is said to be kept.
+   for the whole write, with a list of the images when they are many. When ExifTool makes the write instead (Q-E24), nothing is said to be kept, and a property with a detail RawStride does not know is left (Q-E40).
    The owner's own sidecars are counted by a script that only reads: how many hold unknown details in a place, a person
    or an artwork, and what they are called. If it is common, Q-E33's question is taken up again. It was to be done before 3b; the owner let it wait (2026-12-30).
 4. **From T706, 4b:** a plan gives the removal of image regions, which the engine refuses (`NotWritten`); ExifTool then makes the write.

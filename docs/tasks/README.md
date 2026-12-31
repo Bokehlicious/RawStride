@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T728](T728-exiftool-writes-what-rawstride-refuses.md) | H2: the five writes can use RawStride's copy, and ExifTool takes over after a refusal; still off | Blocked |
+| [T728](T728-exiftool-writes-what-rawstride-refuses.md) | H2: the five writes can use RawStride's copy, and ExifTool takes over after a refusal; still off | Open |
 
 ## Writing a task (owner and reviewer)
 
