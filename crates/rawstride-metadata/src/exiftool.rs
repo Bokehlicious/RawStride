@@ -13,7 +13,8 @@ use std::fmt;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -124,7 +125,9 @@ pub struct ExifTool {
     /// `None` only while shutting down: taken in `Drop` so the pipe closes before waiting.
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
-    stderr: Arc<Mutex<String>>,
+    /// The lines of standard error, from the thread that reads it. It ends when standard error
+    /// does.
+    stderr: Receiver<String>,
     seq: u64,
     broken: bool,
     /// The last write started over because another program changed the sidecar, until taken.
@@ -216,11 +219,16 @@ impl ExifTool {
         let mut child = cmd
             .spawn()
             .map_err(|e| Error::ExifTool(start_error_text(program, &e)))?;
-        let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
-            (Some(stdin), Some(stdout)) => (stdin, BufReader::new(stdout)),
-            (stdin, stdout) => {
-                let missing = if stdin.is_none() { "stdin" } else { "stdout" };
-                drop((stdin, stdout));
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (stdin, stdout, stderr_pipe) = match pipes {
+            (Some(stdin), Some(stdout), Some(stderr)) => (stdin, BufReader::new(stdout), stderr),
+            (stdin, stdout, stderr) => {
+                let missing = match (&stdin, &stdout) {
+                    (None, _) => "stdin",
+                    (_, None) => "stdout",
+                    _ => "stderr",
+                };
+                drop((stdin, stdout, stderr));
                 let mut message = format!("could not access ExifTool {missing} pipe");
                 let kill_error = child.kill().err();
                 if let Err(wait_error) = child.wait() {
@@ -232,13 +240,13 @@ impl ExifTool {
                 return Err(Error::ExifTool(message));
             }
         };
-        let stderr_pipe = child.stderr.take();
+        let (lines_tx, stderr) = mpsc::channel();
         // From here on `Drop` owns the cleanup of the child process, also on the error path below.
         let tool = Self {
             child: Arc::new(Mutex::new(child)),
             stdin: Some(stdin),
             stdout,
-            stderr: Arc::new(Mutex::new(String::new())),
+            stderr,
             seq: 0,
             broken: false,
             started_over: false,
@@ -247,21 +255,10 @@ impl ExifTool {
             pre_args: pre_args.iter().map(|arg| arg.to_string()).collect(),
             low_priority,
         };
-        if let Some(err) = stderr_pipe {
-            let sink = Arc::clone(&tool.stderr);
-            std::thread::Builder::new()
-                .name("pw-exiftool-stderr".into())
-                .spawn(move || {
-                    for line in BufReader::new(err).lines().map_while(|l| l.ok()) {
-                        let mut s = sink.lock().unwrap_or_else(|e| e.into_inner());
-                        s.push_str(&line);
-                        s.push('\n');
-                    }
-                })
-                .map_err(|e| {
-                    Error::ExifTool(format!("could not start ExifTool stderr reader: {e}"))
-                })?;
-        }
+        std::thread::Builder::new()
+            .name("pw-exiftool-stderr".into())
+            .spawn(move || send_lines(stderr_pipe, &lines_tx))
+            .map_err(|e| Error::ExifTool(format!("could not start ExifTool stderr reader: {e}")))?;
         Ok(tool)
     }
 
@@ -331,8 +328,9 @@ impl ExifTool {
     /// Runs one ExifTool command (one argument per element) and returns its standard output.
     /// Warnings and errors printed by ExifTool are appended after a line "--- stderr ---".
     ///
-    /// Output that is not valid UTF-8 is decoded lossily (U+FFFD) instead of failing, so a
-    /// response is always read up to its end marker and the stream stays in step.
+    /// The answer is complete only when both streams have been read up to the command's own line in
+    /// each, so a warning is never missed or given with a later command. Output that is not valid
+    /// UTF-8 is decoded lossily (U+FFFD) instead of failing, so that both stay in step.
     pub fn execute(&mut self, args: &[String]) -> Result<String> {
         if self.broken {
             return Err(Error::ExifTool(
@@ -346,29 +344,49 @@ impl ExifTool {
         self.seq = self.seq.wrapping_add(1);
         // Arguments are passed as UTF-8; tell ExifTool to treat file names the same way.
         let mut cmd = String::from("-charset\nfilename=utf8\n");
+        // Before the caller's arguments: ExifTool drops what comes after a bad option, but still
+        // writes `{readyN}`.
+        let stderr_end = format!("{{stderr-end{}}}", self.seq);
+        let _ = writeln!(cmd, "-echo4\n{stderr_end}");
         for a in args {
             cmd.push_str(a);
             cmd.push('\n');
         }
         let _ = writeln!(cmd, "-execute{}", self.seq);
 
-        let mut out = match self.round_trip(&cmd) {
-            Ok(out) => out,
-            Err(error) => {
-                // A partial response may still be in the pipe; never reuse this stream.
-                self.broken = true;
-                return Err(error);
+        let answer = self
+            .round_trip(&cmd)
+            .and_then(|out| Ok((out, self.messages(&stderr_end)?)));
+        match answer {
+            Ok((mut out, err)) => {
+                if !err.is_empty() {
+                    out.push_str("--- stderr ---\n");
+                    out.push_str(&err);
+                }
+                Ok(out)
             }
-        };
-        // Give the stderr reader a moment to catch up with this command's messages.
-        std::thread::sleep(Duration::from_millis(2));
-        let mut err = self.stderr.lock().unwrap_or_else(|e| e.into_inner());
-        if !err.is_empty() {
-            out.push_str("--- stderr ---\n");
-            out.push_str(&err);
-            err.clear();
+            Err(error) => {
+                // A partial response may still be in the pipes; never reuse these streams.
+                self.broken = true;
+                Err(error)
+            }
         }
-        Ok(out)
+    }
+
+    /// The lines of standard error up to the line `end`, which is not one of them. Fails when
+    /// standard error ends first: what ExifTool warned of is then not known.
+    fn messages(&self, end: &str) -> Result<String> {
+        let mut messages = String::new();
+        loop {
+            let Ok(line) = self.stderr.recv() else {
+                return Err(exited());
+            };
+            if line.trim_end() == end {
+                return Ok(messages);
+            }
+            messages.push_str(&line);
+            messages.push('\n');
+        }
     }
 
     /// Sends one command and reads standard output up to its `{readyN}` marker.
@@ -386,13 +404,37 @@ impl ExifTool {
         loop {
             buf.clear();
             if self.stdout.read_until(b'\n', &mut buf)? == 0 {
-                return Err(Error::ExifTool("ExifTool exited unexpectedly".into()));
+                return Err(exited());
             }
             let line = String::from_utf8_lossy(&buf);
             if line.trim_end() == ready {
                 return Ok(out);
             }
             out.push_str(&line);
+        }
+    }
+}
+
+fn exited() -> Error {
+    Error::ExifTool("ExifTool exited unexpectedly".into())
+}
+
+/// Sends each line of `stderr`, without its line end, until it ends, cannot be read or nobody
+/// listens.
+fn send_lines(stderr: ChildStderr, lines: &Sender<String>) {
+    let mut stderr = BufReader::new(stderr);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match stderr.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let line = buf.strip_suffix(b"\n").unwrap_or(&buf);
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let line = String::from_utf8_lossy(line).into_owned();
+        if lines.send(line).is_err() {
+            return;
         }
     }
 }
@@ -436,8 +478,10 @@ impl Drop for ExifTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::start_fake;
-    use std::sync::mpsc;
+    use crate::safe_write::meanwhile_tests::Folder;
+    use crate::safe_write::{NoImageCheck, OriginalState, Stage, WriteReport};
+    use crate::test_support::{LOG_PREFIX, WARNING_MARKER, fake_exiftool, start_fake};
+    use crate::write_plan::WritePlan;
 
     #[cfg(windows)]
     #[test]
@@ -472,6 +516,194 @@ mod tests {
         match et.execute(&["-ver".into()]) {
             Err(Error::ExifTool(m)) => assert!(m.contains("unusable"), "{m}"),
             other => panic!("expected an 'unusable' error, got {other:?}"),
+        }
+    }
+
+    /// Stops a test that would otherwise wait for ever.
+    const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+
+    /// The tool and its answer to `args`.
+    #[track_caller]
+    fn answer(mut tool: ExifTool, args: &[&str]) -> (ExifTool, Result<String>) {
+        let sent: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let (answer_tx, answer_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = tool.execute(&sent);
+            let _ = answer_tx.send((tool, result));
+        });
+        match answer_rx.recv_timeout(ANSWER_LIMIT) {
+            Ok(answer) => answer,
+            Err(error) => panic!("no answer to {args:?} within {ANSWER_LIMIT:?}: {error}"),
+        }
+    }
+
+    /// The part of an answer with ExifTool's messages.
+    fn messages_of(answer: &str) -> Option<&str> {
+        Some(answer.split_once("--- stderr ---\n")?.1)
+    }
+
+    #[test]
+    fn a_late_warning_is_in_its_own_commands_answer() {
+        let (tool, first) = answer(start_fake("late-warnings"), &[WARNING_MARKER]);
+        let first = first.unwrap();
+        let warning = format!("Warning: {WARNING_MARKER}\n");
+        assert_eq!(messages_of(&first), Some(&*warning), "{first:?}");
+        let (tool, second) = answer(tool, &["a.xmp"]);
+        let second = second.unwrap();
+        assert!(second.contains("a.xmp"), "{second:?}");
+        assert_eq!(messages_of(&second), None, "{second:?}");
+        assert!(!tool.is_broken());
+    }
+
+    #[test]
+    fn a_copy_with_a_late_warning_is_refused() {
+        let folder = Folder::new("late-warning");
+        let (raw, start) = (std::fs::read(&folder.raw).unwrap(), b"the sidecar");
+        std::fs::write(&folder.sidecar, start).unwrap();
+        // The first answer also holds the test harness's own first line.
+        let (mut tool, first) = answer(start_fake("late-warnings"), &["-ver"]);
+        first.unwrap();
+        let mut write = |city: &str| {
+            let plan = WritePlan {
+                args: vec![format!("-XMP-photoshop:City={city}")],
+                ..WritePlan::default()
+            };
+            tool.write_safely(&folder.raw, &plan, &NoImageCheck, &folder.journal)
+        };
+
+        let error = write(WARNING_MARKER).unwrap_err();
+        assert_eq!(error.stage, Stage::WriteCopy, "{error}");
+        assert_eq!(error.original, OriginalState::Intact, "{error}");
+        let warning = format!("Warning: -XMP-photoshop:City={WARNING_MARKER}");
+        assert!(error.reason.contains(&warning), "{error}");
+        assert_eq!(std::fs::read(&folder.sidecar).unwrap(), start);
+        assert_eq!(std::fs::read(&folder.raw).unwrap(), raw);
+        folder.assert_clean("the refused write");
+
+        // The warning alone was the reason: the same write without it is made.
+        let report = write("Lund");
+        assert!(
+            matches!(report, Ok(WriteReport::Written { .. })),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn standard_error_that_ends_before_its_line_is_a_failure() {
+        let (tool, result) = answer(start_fake("exit-before-stderr-end"), &["a.jpg"]);
+        match result {
+            Err(Error::ExifTool(m)) => assert_eq!(m, "ExifTool exited unexpectedly"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        assert!(tool.is_broken());
+    }
+
+    #[test]
+    fn a_stop_ends_a_command_that_waits_for_standard_error() {
+        let folder = TempDir::new("stop-stderr");
+        let ready = folder.0.join("ready");
+        let (program, mut args) = fake_exiftool("hang-stderr");
+        args.push(format!("{LOG_PREFIX}{}", ready.display()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let interrupt = Arc::new(ProcessInterrupt::default());
+        let mut tool = interrupt.start(&program, &args, false).unwrap();
+
+        let (answer_tx, answer_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = tool.execute(&["a.jpg".into()]);
+            let _ = answer_tx.send((tool.is_broken(), result));
+        });
+        let deadline = Instant::now() + ANSWER_LIMIT;
+        while !ready.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the stand-in did not write its ready marker within {ANSWER_LIMIT:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let early = answer_rx.try_recv();
+        assert!(
+            matches!(early, Err(mpsc::TryRecvError::Empty)),
+            "an answer before the stop, without the line on standard error: {early:?}"
+        );
+
+        let (stopped_tx, stopped_rx) = mpsc::channel();
+        std::thread::spawn(move || stopped_tx.send(interrupt.interrupt()));
+        // Shorter than the stand-in's own end, which would end the command too.
+        let limit = Duration::from_secs(15);
+        let stopped = stopped_rx.recv_timeout(limit);
+        assert!(
+            matches!(stopped, Ok(Ok(()))),
+            "the stop within {limit:?}: {stopped:?}"
+        );
+        let answer = answer_rx.recv_timeout(limit);
+        assert!(
+            matches!(answer, Ok((true, Err(Error::ExifTool(_))))),
+            "the stopped command's failure within {limit:?}: {answer:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_utf8_on_standard_error_loses_no_warning() {
+        let (tool, first) = answer(start_fake("invalid-utf8-warnings"), &["a.jpg"]);
+        let first = first.unwrap();
+        assert_eq!(
+            messages_of(&first),
+            Some("Warning: not valid \u{FFFD}\u{FFFD}\nWarning: command 1\n"),
+            "{first:?}"
+        );
+        let (_, second) = answer(tool, &["b.jpg"]);
+        let second = second.unwrap();
+        assert_eq!(
+            messages_of(&second),
+            Some("Warning: command 2\n"),
+            "{second:?}"
+        );
+    }
+
+    /// Needs ExifTool on PATH (or `PW_EXIFTOOL_PL`), as the next test.
+    #[test]
+    fn a_command_with_a_bad_option_is_answered() {
+        let tool = crate::sidecar_build::tests::exiftool();
+        let (tool, bad) = answer(tool, &["-Y", "a.jpg"]);
+        let bad = bad.unwrap();
+        assert_eq!(messages_of(&bad), Some("Unknown option -Y\n"), "{bad:?}");
+        let (_, next) = answer(tool, &["-ver"]);
+        let next = next.unwrap();
+        assert!(ToolVersion::parse(&next).is_some(), "{next:?}");
+    }
+
+    #[test]
+    fn exiftools_warnings_are_each_with_their_own_command() {
+        // ExifTool warns when it corrects the name of a property that it writes.
+        const WARNED: &str = "<x:xmpmeta xmlns:x='adobe:ns:meta/'>\
+            <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\
+            <rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/'>\
+            <dc:Title><rdf:Alt><rdf:li xml:lang='x-default'>T</rdf:li></rdf:Alt></dc:Title>\
+            </rdf:Description></rdf:RDF></x:xmpmeta>";
+        let folder = TempDir::new("own-warnings");
+        let mut tool = crate::sidecar_build::tests::exiftool();
+        for round in 0..200 {
+            let name = format!("warned{round}.xmp");
+            let file = folder.0.join(&name);
+            std::fs::write(&file, WARNED).unwrap();
+            let file = file.to_string_lossy();
+            let copy = folder.0.join(format!("copy{round}.xmp"));
+            let copy = copy.to_string_lossy();
+            let (next, warned) = answer(tool, &["-XMP-dc:Title=x", "-o", &copy, &file]);
+            let warned = warned.unwrap();
+            assert!(warned.contains("1 image files created"), "{warned:?}");
+            let messages = messages_of(&warned).unwrap_or_default();
+            assert_eq!(messages.lines().count(), 1, "{round}: {warned:?}");
+            assert!(
+                messages.starts_with("Warning: ") && messages.contains(&name),
+                "{round}: {warned:?}"
+            );
+            let (next, clean) = answer(next, &["-FileType", &copy]);
+            let clean = clean.unwrap();
+            assert!(clean.contains("XMP"), "{round}: {clean:?}");
+            assert_eq!(messages_of(&clean), None, "{round}: {clean:?}");
+            tool = next;
         }
     }
 

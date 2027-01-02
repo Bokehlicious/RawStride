@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T734](T734-exiftools-warnings-arrive-with-their-answer.md) | ExifTool's warnings arrive with their own answer | Open |
+| [T734](T734-exiftools-warnings-arrive-with-their-answer.md) | ExifTool's warnings arrive with their own answer | Ready for review |
 | – | H2 waits for the owner's run of T732's two tests and the hand check (`plans/h2-chain.md`, 5) | – |
 
 ## Writing a task (owner and reviewer)

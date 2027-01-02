@@ -1849,8 +1849,15 @@ pub(crate) mod tests {
             } else {
                 format!("    1 image files updated\n{{ready{seq}}}\n")
             };
-            if out
-                .write_all(answer.as_bytes())
+            // As ExifTool: what `-echo4` asks for, on standard error before the ready marker.
+            let stderr_end: String = args
+                .windows(2)
+                .filter(|pair| pair[0] == "-echo4")
+                .map(|pair| format!("{}\n", pair[1]))
+                .collect();
+            if std::io::stderr()
+                .write_all(stderr_end.as_bytes())
+                .and_then(|()| out.write_all(answer.as_bytes()))
                 .and_then(|()| out.flush())
                 .is_err()
             {

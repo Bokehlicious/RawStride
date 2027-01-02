@@ -1321,10 +1321,6 @@ fn a_sidecar_in_capitals_keeps_its_name_after_a_refusal() {
 struct Misspelled {
     what: String,
     start: String,
-    /// The name or address as it is in the sidecar.
-    wrong: &'static str,
-    /// The property that has the value in RawStride's reading.
-    id: &'static str,
     /// The edit that removes the value, and one that sets it.
     removal: Edit,
     new: Edit,
@@ -1349,29 +1345,21 @@ fn misspelled() -> Vec<Misspelled> {
     };
     let stars = || {
         let five = Value::Number("5".to_owned());
-        (
-            "xmp:Rating",
-            clear("xmp:Rating"),
-            whole_property("xmp:Rating", five),
-        )
+        (clear("xmp:Rating"), whole_property("xmp:Rating", five))
     };
     let subjects = || {
         let new = whole_property("dc:subject", texts(&["c"]));
-        ("dc:subject", clear("dc:subject"), new)
+        (clear("dc:subject"), new)
     };
     let titles = || {
         let new = languages(&[("x-default", "N")]);
-        (
-            "dc:title",
-            clear("dc:title"),
-            whole_property("dc:title", new),
-        )
+        (clear("dc:title"), whole_property("dc:title", new))
     };
-    let at = || (CREATED, no_position(), position("3", "4", None));
+    let at = || (no_position(), position("3", "4", None));
     let xap = ("xap/1.0/'", "xap/1.0'");
     let dc = ("elements/1.1/'", "elements/1.1'");
     let mut all = Vec::new();
-    for (what, body, (from, wrong), (id, removal, new)) in [
+    for (what, body, (from, wrong), (removal, new)) in [
         ("a rating", rating.to_owned(), xap, stars()),
         (
             "a rating",
@@ -1419,8 +1407,6 @@ fn misspelled() -> Vec<Misspelled> {
         all.push(Misspelled {
             what: format!("{what}, {wrong}"),
             start,
-            wrong,
-            id,
             removal,
             new,
         });
@@ -1462,17 +1448,14 @@ fn assert_both_fail(
 }
 
 /// One write by each writer, from a sidecar with a value that only ExifTool finds. ExifTool corrects
-/// the form and warns of it, and the write fails for the warning. A warning that comes too late is not
-/// seen, and ExifTool's sidecar is then the result. So the sidecar is as it was after a failure, or it
-/// has all that the edits ask for, and the property once or not at all, as `is_set` says; RawStride's
-/// own copy is never the result. `expected` are the copies made when RawStride is chosen.
+/// the form and warns of it, and the write fails for the warning each time: the sidecar is as it was.
+/// `expected` are the copies made when RawStride is chosen.
 #[track_caller]
-fn assert_left_or_corrected(
+fn assert_refused(
     tool: &mut ExifTool,
     folder: &Folder,
     case: &Misspelled,
     edits: &[Edit],
-    is_set: bool,
     expected: &[SidecarWriter],
 ) {
     let raw = std::fs::read(&folder.raw).unwrap();
@@ -1487,70 +1470,12 @@ fn assert_left_or_corrected(
         }
         let note = taken(tool);
         assert_tidy(folder, &raw, &what);
-        match result {
-            Err(EditError::Write(error)) => {
-                assert_eq!(error.stage, Stage::WriteCopy, "{what}: {error}");
-                assert_eq!(text_of(folder), case.start, "{what}");
-                assert_eq!(note, None, "{what}");
-            }
-            Ok(EditReport {
-                report: WriteReport::Written { .. },
-                ..
-            }) => {
-                let by = note.and_then(|note| note.writer);
-                assert_eq!(by, Some(SidecarWriter::ExifTool), "{what}");
-                assert!(!text_of(folder).contains(case.wrong), "{what}");
-                assert_has_all(tool, folder, case, edits, is_set, &what);
-            }
-            other => panic!("{what}: {other:?}"),
-        }
-    }
-}
-
-/// The sidecar has what the edits make of the case's: the case's property, the city and the position.
-/// The property is there once or not at all, as `is_set` says, and no property is there twice, in
-/// whatever letter case or namespace.
-#[track_caller]
-fn assert_has_all(
-    tool: &mut ExifTool,
-    folder: &Folder,
-    case: &Misspelled,
-    edits: &[Edit],
-    is_set: bool,
-    what: &str,
-) {
-    let build = SidecarBuild::read(&bytes_of(folder).unwrap()).unwrap();
-    let names = build.properties().iter().map(|property| {
-        let name = build.local_name(property.name);
-        name.to_lowercase()
-    });
-    let mut names: Vec<String> = names.collect();
-    let name = case.id.split_once(':').unwrap().1.to_lowercase();
-    let count = names.iter().filter(|other| **other == name).count();
-    assert_eq!(count, usize::from(is_set), "{what}");
-    names.sort();
-    assert!(names.is_sorted_by(|a, b| a < b), "{what}: {names:?}");
-
-    let read = now(tool, folder);
-    put(folder, Some(case.start.as_bytes()));
-    let mut wanted = now(tool, folder);
-    apply_edits(&mut wanted, edits).unwrap();
-    let value = |metadata: &Metadata, id| metadata.get(id).map(|stored| stored.value.clone());
-    assert_eq!(value(&wanted, case.id).is_some(), is_set, "{what}");
-    for id in [case.id, TOP_CITY] {
-        assert_eq!(value(&read, id), value(&wanted, id), "{what}: {id}");
-    }
-    let has_city = edits.iter().any(|edit| *edit == top_city("X"));
-    assert_eq!(
-        value(&read, TOP_CITY),
-        has_city.then(|| text("X")),
-        "{what}"
-    );
-    match wanted.position_change() {
-        Some(PositionChange::Set(position)) => {
-            assert_eq!(read.position(), Some(&**position), "{what}");
-        }
-        _ => assert_eq!(read.position(), None, "{what}"),
+        let Err(EditError::Write(error)) = result else {
+            panic!("{what}: {result:?}")
+        };
+        assert_eq!(error.stage, Stage::WriteCopy, "{what}: {error}");
+        assert_eq!(text_of(folder), case.start, "{what}");
+        assert_eq!(note, None, "{what}");
     }
 }
 
@@ -1568,8 +1493,8 @@ fn a_clear_of_what_only_exiftool_finds_is_not_told_as_done() {
             false => vec![e],
         };
         let edits = [case.removal.clone(), top_city("X")];
-        assert_left_or_corrected(&mut tool, &folder, &case, &edits[..1], false, &alone);
-        assert_left_or_corrected(&mut tool, &folder, &case, &edits, false, &[r, e]);
+        assert_refused(&mut tool, &folder, &case, &edits[..1], &alone);
+        assert_refused(&mut tool, &folder, &case, &edits, &[r, e]);
     }
 }
 
@@ -1581,7 +1506,7 @@ fn a_value_is_never_set_beside_the_old_one() {
     let both = [SidecarWriter::RawStride, SidecarWriter::ExifTool];
     for case in misspelled() {
         let edits = [case.new.clone()];
-        assert_left_or_corrected(&mut tool, &folder, &case, &edits, true, &both);
+        assert_refused(&mut tool, &folder, &case, &edits, &both);
     }
     // A list of places that is cleared and then set is not compared with the old one before.
     let wrong = "2008-02-29'";
@@ -1589,13 +1514,11 @@ fn a_value_is_never_set_beside_the_old_one() {
         what: "places".to_owned(),
         start: sidecar(&list(CREATED, &["<Iptc4xmpExt:City>A</Iptc4xmpExt:City>"]))
             .replace("2008-02-29/'", wrong),
-        wrong,
-        id: CREATED,
         removal: clear(CREATED),
         new: whole_property(CREATED, Value::StructList(vec![city("B")])),
     };
     let edits = [places.removal.clone(), places.new.clone()];
-    assert_left_or_corrected(&mut tool, &folder, &places, &edits, true, &both);
+    assert_refused(&mut tool, &folder, &places, &edits, &both);
 }
 
 /// The same coordinates are saved without the altitude, which only ExifTool finds: everything else is
@@ -1626,8 +1549,6 @@ fn an_altitude_that_only_exiftool_finds_is_not_told_as_removed() {
         let case = Misspelled {
             what: format!("altitude, {what}"),
             start: right.replace(&wrong.replace("gPS", "GPS"), wrong),
-            wrong,
-            id: CREATED,
             removal: clear(CREATED),
             new: position("1.5", "2.5", None),
         };
@@ -1636,7 +1557,7 @@ fn an_altitude_that_only_exiftool_finds_is_not_told_as_removed() {
         let read = read.position().unwrap();
         assert_eq!(read.altitude.as_deref(), Some("10"), "{what}: precondition");
         let edits = [case.new.clone()];
-        assert_left_or_corrected(&mut tool, &folder, &case, &edits, true, &copies);
+        assert_refused(&mut tool, &folder, &case, &edits, &copies);
     }
 }
 

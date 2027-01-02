@@ -436,6 +436,8 @@ mod tests {
                     .collect();
                 serde_json::Value::Array(objects).to_string()
             };
+            let stderr_end = crate::test_support::echo4(&lines);
+            std::io::stderr().write_all(stderr_end.as_bytes()).unwrap();
             write!(out, "{answer}\n{{ready{seq}}}\n").unwrap();
             out.flush().unwrap();
         }

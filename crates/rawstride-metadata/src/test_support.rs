@@ -40,6 +40,8 @@ pub(crate) const SLOW_MARKER: &str = "pwslowmarker";
 pub(crate) const EXIT_MARKER: &str = "pwexitmarker";
 /// How long the `slow` mode waits before it answers a command naming [`SLOW_MARKER`].
 pub(crate) const SLOW_WAIT: Duration = Duration::from_millis(500);
+/// In the `late-warnings` mode, a command with a line holding this is warned of.
+pub(crate) const WARNING_MARKER: &str = "pwwarningmarker";
 /// A leading argument after the fake's own, `<prefix><file>`: in the `slow` mode the fake appends
 /// each line holding [`SLOW_MARKER`] to the file when it reads it (T266: which writes reached an
 /// ExifTool process).
@@ -60,6 +62,14 @@ pub(crate) const LOG_PREFIX: &str = "fake-exiftool-log=";
 ///   a command with a line holding [`SLOW_MARKER`] only after [`SLOW_WAIT`], and at a command
 ///   with a line holding [`EXIT_MARKER`] it exits without answering (T266). With a leading
 ///   argument [`LOG_PREFIX`]`<file>` it logs the lines holding [`SLOW_MARKER`] to that file.
+/// - `late-warnings`: a command with `-o` makes that file, any other is answered as a read of an XMP
+///   file. All that a command has on standard error, with a warning of each line holding
+///   [`WARNING_MARKER`], comes [`SLOW_WAIT`] after the ready marker (T734).
+/// - `exit-before-stderr-end`: answers on standard output, then exits without the line of `-echo4`.
+/// - `hang-stderr`: as that, but it does not exit: it makes the file of the leading argument
+///   [`LOG_PREFIX`]`<file>` once the ready marker is written, and waits.
+/// - `invalid-utf8-warnings`: warns of every command by its number; before the first warning is a
+///   line that is not valid UTF-8.
 pub(crate) fn fake_exiftool(mode: &str) -> (String, Vec<String>) {
     let exe = std::env::current_exe().expect("test binary path");
     (exe.to_string_lossy().into_owned(), fake_args(mode))
@@ -87,6 +97,25 @@ pub(crate) fn start_fake(mode: &str) -> ExifTool {
     ExifTool::start_with(&program, &args).expect("fake ExifTool should start")
 }
 
+/// What `-echo4` in the lines of a command asks for. ExifTool writes it on standard error after the
+/// command's warnings, just before the ready marker on standard output.
+pub(crate) fn echo4(command: &[String]) -> String {
+    command
+        .windows(2)
+        .filter(|pair| pair[0] == "-echo4")
+        .map(|pair| format!("{}\n", pair[1]))
+        .collect()
+}
+
+/// The answer of the `late-warnings` mode, which has made the file of `-o`.
+fn answer_about_a_file(command: &[String]) -> String {
+    if let Some(at) = command.iter().position(|line| line == "-o") {
+        std::fs::write(&command[at + 1], b"the copy").unwrap();
+        return "    1 image files created".to_owned();
+    }
+    serde_json::json!([{"SourceFile": command.last(), "File:FileType": "XMP"}]).to_string()
+}
+
 #[test]
 #[ignore = "helper process for other tests; they start it, it is not a test itself"]
 fn fake_exiftool_entry() {
@@ -101,6 +130,8 @@ fn fake_exiftool_entry() {
 fn run(mode: &str) {
     // Write through the raw handle: libtest only captures the print! macros.
     let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    let mut command: Vec<String> = Vec::new();
     let version = mode.strip_prefix("version=");
     let mut commands = 0u32;
     let mut other_commands = 0u32;
@@ -132,8 +163,10 @@ fn run(mode: &str) {
         names_slow |= line.contains(SLOW_MARKER);
         names_exit |= line.contains(EXIT_MARKER);
         let Some(seq) = line.strip_prefix("-execute") else {
+            command.push(line);
             continue;
         };
+        let command = std::mem::take(&mut command);
         let is_version = std::mem::take(&mut asks_version);
         let is_slow = std::mem::take(&mut names_slow);
         let is_exit = std::mem::take(&mut names_exit);
@@ -168,14 +201,53 @@ fn run(mode: &str) {
         if mode == "invalid-utf8" && commands == 1 {
             answer.extend_from_slice(b"first-only \xff\xfe\n");
         }
-        match version {
-            Some(text) => answer.extend_from_slice(format!("{text}\n{{ready{seq}}}\n").as_bytes()),
-            None => answer.extend_from_slice(
-                format!("    1 image files updated\n{{ready{seq}}}\n").as_bytes(),
-            ),
+        let text = match version {
+            Some(text) => text.to_owned(),
+            None if mode == "late-warnings" => answer_about_a_file(&command),
+            None => "    1 image files updated".to_owned(),
+        };
+        answer.extend_from_slice(format!("{text}\n{{ready{seq}}}\n").as_bytes());
+
+        let mut messages = Vec::new();
+        if mode == "invalid-utf8-warnings" {
+            if commands == 1 {
+                messages.extend_from_slice(b"Warning: not valid \xff\xfe\n");
+            }
+            messages.extend_from_slice(format!("Warning: command {commands}\n").as_bytes());
+        }
+        if mode == "late-warnings" {
+            for line in command.iter().filter(|line| line.contains(WARNING_MARKER)) {
+                messages.extend_from_slice(format!("Warning: {line}\n").as_bytes());
+            }
+        }
+        messages.extend_from_slice(echo4(&command).as_bytes());
+
+        let is_late = matches!(
+            mode,
+            "late-warnings" | "exit-before-stderr-end" | "hang-stderr"
+        );
+        if !is_late && err.write_all(&messages).is_err() {
+            return;
         }
         if out.write_all(&answer).and_then(|()| out.flush()).is_err() {
             return;
+        }
+        match mode {
+            "late-warnings" => {
+                std::thread::sleep(SLOW_WAIT);
+                if err.write_all(&messages).is_err() {
+                    return;
+                }
+            }
+            "exit-before-stderr-end" => return,
+            "hang-stderr" => {
+                if let Some(log) = &log {
+                    std::fs::write(log, b"").unwrap();
+                }
+                std::thread::sleep(Duration::from_secs(30));
+                return;
+            }
+            _ => {}
         }
     }
     if mode == "hang" {
