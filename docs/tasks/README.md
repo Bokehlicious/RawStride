@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T733](T733-a-clear-that-finds-nothing.md) | H2: a clear that finds nothing is not said to be saved | Blocked |
+| [T733](T733-a-clear-that-finds-nothing.md) | H2: a clear that finds nothing is not said to be saved | Open |
 
 ## Writing a task (owner and reviewer)
 
