@@ -155,7 +155,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    - A caught panic in the engine counts as a refusal (Q-E15).
    - Tests: a failure at each step leaves the sidecar as it was; a sidecar changed, removed or added between the
      reading and the replace, once and twice; a wrong value from the engine is refused; four writes at once; the upper-case `.XMP` keeps its name.
-5. **Both writers compared, on real sidecars.** The golden tests run with both writers and expect the same
+5. **Both writers compared, on real sidecars** (T732, open 2027-01-02: the tests, with Q-E33's count of the owner's sidecars in them; the owner runs them on the real files after it). The golden tests run with both writers and expect the same
    answers. An ignored test takes the sidecars in `PW_TESTDATA`: it reads them, writes only to copies in a
    temporary folder, and lists where the two writers differ (Q-E29).
    From T692: it also counts the sidecars the engine refuses, by reason. Some sound but unusual frames are refused, for
