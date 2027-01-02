@@ -230,6 +230,16 @@ try {
         $messagesDir = 'tools/git-hooks/test-messages'
         $hasOkMessage = $false
         $hasRefusedMessage = $false
+        # The hook also reads who the commit will have. The messages are tested with an identity of
+        # their own: a build machine may have none, and a cloud session has a tool's.
+        $identityNames = 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'
+        $previousIdentity = @{}
+        foreach ($name in $identityNames) {
+            $previousIdentity[$name] = [Environment]::GetEnvironmentVariable($name)
+            $value = if ($name -like '*_NAME') { 'Test Owner' } else { 'owner@example.com' }
+            [Environment]::SetEnvironmentVariable($name, $value)
+        }
+
         foreach ($message in Get-ChildItem -LiteralPath $messagesDir -File -Force -ErrorAction Stop) {
             if ($message.Name -clike 'ok-*.txt') {
                 $hasOkMessage = $true
@@ -262,10 +272,32 @@ try {
             Write-ReportLine "$messagesDir must contain both ok-*.txt and refused-*.txt files."
             $hookExitCode = 1
         }
+
+        # A message that passes is refused when a tool is the author or the committer.
+        foreach ($role in 'AUTHOR', 'COMMITTER') {
+            [Environment]::SetEnvironmentVariable("GIT_${role}_NAME", 'Claude')
+            Write-ReportLine "> sh tools/git-hooks/commit-msg (a tool as $role)"
+            $hookOutput = & $gitShell 'tools/git-hooks/commit-msg' "$messagesDir/ok-comments.txt" 2>&1
+            $messageExitCode = $LASTEXITCODE
+            foreach ($line in $hookOutput) {
+                Write-ReportLine ([string]$line)
+            }
+            Write-ReportLine "Exit code: $messageExitCode"
+            if ($messageExitCode -eq 0) {
+                Write-ReportLine "Unexpected commit message hook result: a tool as $role"
+                $hookExitCode = 1
+            }
+            [Environment]::SetEnvironmentVariable("GIT_${role}_NAME", 'Test Owner')
+        }
     }
     catch {
         Write-ReportLine $_.Exception.Message
         $hookExitCode = 1
+    }
+    finally {
+        foreach ($name in $previousIdentity.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previousIdentity[$name])
+        }
     }
     Write-ReportLine "Exit code: $hookExitCode"
     $script:results += [pscustomobject]@{
