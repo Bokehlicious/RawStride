@@ -1,14 +1,19 @@
 #!/bin/sh
 
-pattern_file=$(dirname "$0")/attribution-patterns.txt
-if [ ! -r "$pattern_file" ]; then
-    printf 'pre-push: cannot read %s\n' "$pattern_file" >&2
-    exit 1
-fi
-if ! patterns=$(grep -Ev '^[[:space:]]*(#|$)' "$pattern_file"); then
-    printf 'pre-push: no usable patterns in %s\n' "$pattern_file" >&2
-    exit 1
-fi
+# The patterns in a file beside this one.
+patterns_in() {
+    file=$(dirname "$0")/$1
+    if [ ! -r "$file" ]; then
+        printf 'pre-push: cannot read %s\n' "$file" >&2
+        return 1
+    fi
+    if ! grep -Ev '^[[:space:]]*(#|$)' "$file"; then
+        printf 'pre-push: no usable patterns in %s\n' "$file" >&2
+        return 1
+    fi
+}
+patterns=$(patterns_in attribution-patterns.txt) || exit 1
+identities=$(patterns_in identity-patterns.txt) || exit 1
 
 own=$(git config user.email)
 bad=0
@@ -17,6 +22,19 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     case "$local_sha" in *[!0]*) ;; *) continue ;; esac
     commits=$(git rev-list "$local_sha" --not --remotes) || exit 1
     for commit in $commits; do
+        # Whoever made it, a tool may not stand as author or committer.
+        people=$(git log -1 --format='%an <%ae>%n%cn <%ce>' "$commit") || exit 1
+        printf '%s\n' "$people" | grep -Ei -e "$identities" >&2
+        case $? in
+            0)
+                description=$(git log -1 --format='%h %s' "$commit") || exit 1
+                printf 'pre-push: %s has a tool as author or committer (docs/tasks/reviewing.md 2.4)\n' "$description" >&2
+                bad=1
+                ;;
+            1) ;;
+            *) exit 1 ;;
+        esac
+
         author=$(git log -1 --format=%ae "$commit") || exit 1
         [ "$author" = "$own" ] || continue
         # A stored commit message can include literal lines starting with '#'.
