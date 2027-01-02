@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T733](T733-a-clear-that-finds-nothing.md) | H2: a clear that finds nothing is not said to be saved | Open |
+| – | H2 waits for the owner's run of T732's two tests and the hand check (`plans/h2-chain.md`, 5) | – |
 
 ## Writing a task (owner and reviewer)
 

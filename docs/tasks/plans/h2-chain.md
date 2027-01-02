@@ -178,8 +178,8 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    **The independent code review** (2027-01-02, T724 to T732 at e361e30, by an agent that had not written the code, with the
    owner's yes): no way found to lose or half-write a sidecar, overwrite another program's change, write a RAW file or write
    twice after a failure. One fault: a clear that finds nothing in the sidecar ends as saved though the value is still there;
-   and a smaller one with the same cause, a second rating beside `xmp:rating`. Both are in **T733**, which comes before a
-   release. Not read by it: `takeover_tests.rs`, `meanwhile_tests.rs` and the tests of the settling, the changes and the engine.
+   and a smaller one with the same cause, a second rating beside `xmp:rating`. Both are corrected in **T733**
+   (done 2027-01-02). Not read by it: `takeover_tests.rs`, `meanwhile_tests.rs` and the tests of the settling, the changes and the engine.
 
    Then the owner's hand
    check on copies: a rating, a label, a rotation, a title and keywords, a corrected capture time and a

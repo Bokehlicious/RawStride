@@ -183,6 +183,12 @@ Reorganised on 2026-11-21 (owner): the earlier file mixed these three kinds and 
 
 ## Technical work
 
+- **A warning from ExifTool can come too late** (found in T733, 2027-01-02; waits for the owner's yes to a task). The
+  safe write refuses a copy when ExifTool warns of something it does not know, but `execute` (`exiftool.rs`) waits only
+  2 ms for the warnings after the answer. Under load a copy can then be accepted that should be refused. Seen once, in a
+  test on Linux; that the warning was late is concluded from the code, not traced. The copy is still compared with the
+  original before the replace (`verify_copy`), and the risk is low for a sidecar. For a JPEG, TIFF or DNG it is
+  greater, since the comparison may not see all that a warning says, for example of maker notes. Older than H2.
 - **The next LibRaw release, and libjpeg-turbo 3.2.1** (release checks for 0.10.0, 2026-12-05,
   and 0.11.0, 2026-12-12; `docs/distribution.md`, "Making a release"). Take the next LibRaw release when it is out: it
   should hold the fix for CVE-2026-135167 (commit `d270dbf`) and the later checks in the CR3 and

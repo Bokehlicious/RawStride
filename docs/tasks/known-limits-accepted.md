@@ -8,6 +8,11 @@ then becomes a task and is removed from here. Ordered by the same areas as `know
 
 ## Metadata and the safe write (`pw-metadata`)
 
+- **The camera's own value shows again after a clear.** *You notice:* you clear, for example, the stars, the copyright
+  or the position of a RAW file together with another change, or clear one that you had set yourself; it is saved
+  without a message, and the camera's value is then shown. *Details:* the value is in the RAW file, which is never
+  written, and the sidecar cannot say that it is empty. The same with both writers, and before ADR 0032 H2. Cleared
+  alone, with nothing in the sidecar, it is a failure with a message. (T733; accepted for good, 2027-01-02 (owner).)
 - **Undo after X and another program's stars.** *You notice:* another program gives an image new stars in the
   same moment as you press X with moving to subfolders on; Ctrl+Z gives back the stars RawStride showed when you
   pressed X, not the other program's. Everything else that program saved is kept. (ADR 0032 Q-E39, T710;

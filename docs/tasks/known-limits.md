@@ -24,6 +24,16 @@ dropped is removed; git history and `done/` keep it.
   own XMP fill an empty rating (ADR 0007 §4.2; only a 0 is skipped), so the write sees no change.
   Found by T630's cold read (2026-12-20); showing the camera's stars is in `backlog.md` (owner,
   2026-12-20).
+- **A value that another program wrote with an odd name cannot be changed.** *You notice:* a message that the image
+  was not saved when you change or clear, for example, its stars, keywords or title; the file is as it was. The same
+  for the stars when only the percentage beside them has an odd name. *Details:* the name is in another letter case
+  (`xmp:rating`, `xmp:ratingPercent`), or the namespace's address lacks its last slash. RawStride does not find the
+  value and leaves the write to ExifTool, which corrects the form with a warning that the safe write refuses. Tried
+  on made-up files (T733), not seen in a real one.
+- **Two ratings in one sidecar.** *You notice:* you give an image 5 stars, nothing is said, and after the folder is read
+  again it may have another number. *Details:* the sidecar has both `xmp:Rating` and `xmp:rating`; RawStride finds its
+  5 there already and has nothing to write, while ExifTool may read the other. No released version makes such a
+  file. Read in the code (T733's code review), not tried; which one ExifTool gives is not known.
 - **A position conflict names XMP twice.** *You notice:* when an image has one position in
   Location Created and another in XMP's own GPS fields, the info panel lists the two values of
   the conflict, both marked XMP, so it does not say which is which. The position from the GPS
