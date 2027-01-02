@@ -22,7 +22,7 @@ use rawstride_metadata::reconcile::IimDigest;
 use rawstride_metadata::safe_write::{NoImageCheck, OriginalState, Stage, WriteReport};
 use rawstride_metadata::value::{ConflictRule, Value};
 use rawstride_metadata::write_plan::WriteNotice;
-use rawstride_metadata::{ExifTool, Rating, RatingChange, WriteError};
+use rawstride_metadata::{ExifTool, Rating, RatingChange, SidecarWriter, WriteError};
 
 /// The small baseline JPEG of `crates/rawstride-thumbcache/src/jpeg_fixture.rs`, copied.
 const SMALL: &[u8] = &[
@@ -741,6 +741,44 @@ fn no_stars_on_a_raw_with_the_cameras_stars_fails_and_makes_no_sidecar() {
     assert!(!s.dir.join("TN0002.xmp").exists());
     assert_eq!(std::fs::read(&raw).unwrap(), bytes);
     s.assert_clean();
+    s.remove();
+}
+
+/// The camera's stars cannot be removed without a sidecar or with one that has no stars, and that is
+/// told whoever writes the sidecar: nothing is changed.
+#[test]
+fn no_stars_on_a_raw_with_the_cameras_stars_fails_alike_with_both_writers() {
+    let mut et = exiftool();
+    let s = Scratch::new("camera-stars-writers");
+    let raw = s.raw_with_camera_stars(&mut et);
+    let bytes = std::fs::read(&raw).unwrap();
+    let sidecar = s.dir.join("TN0002.xmp");
+
+    for has_sidecar in [false, true] {
+        if has_sidecar {
+            write(&mut et, &sidecar, &["-XMP-dc:Title=Sunset"]);
+        }
+        let start = std::fs::read(&sidecar).ok();
+        assert_eq!(start.is_some(), has_sidecar, "precondition");
+        for writer in [SidecarWriter::ExifTool, SidecarWriter::RawStride] {
+            let what = format!("{writer:?}, a sidecar: {has_sidecar}");
+            let options = EditOptions {
+                writer,
+                ..EditOptions::default()
+            };
+            let none = RatingChange::of_stars(None);
+            match et.write_rating_safely(&raw, &none, &options, &NoImageCheck, &s.journal) {
+                Err(EditError::Write(error)) => {
+                    assert_eq!(error.stage, Stage::WriteCopy, "{what}: {error}");
+                    assert_eq!(error.original, OriginalState::Intact, "{what}: {error}");
+                }
+                other => panic!("{what}: expected a write error, got {other:?}"),
+            }
+            assert_eq!(std::fs::read(&sidecar).ok(), start, "{what}");
+            assert_eq!(std::fs::read(&raw).unwrap(), bytes, "{what}");
+            s.assert_clean();
+        }
+    }
     s.remove();
 }
 

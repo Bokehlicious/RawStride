@@ -38,7 +38,8 @@
 //!   changed or appeared, or has disappeared, is a failed write with a kind of its own
 //!   ([`Meanwhile`]), the sidecar untouched; so is it when the difference first shows as another
 //!   failure. The writes of `edit.rs` and `capture_time.rs` start over once after the first kind.
-//!   A JPEG, TIFF or DNG is not compared.
+//!   A JPEG, TIFF or DNG is not compared. RawStride's own write that finds nothing to change
+//!   compares the sidecar in the same way (`Before::check_same`).
 //! - **9.4, replace:** `ReplaceFileW` with the backup `<name>.pwbak-<hex>.<ext>` (or two renames
 //!   on volumes without it), or a move without overwriting for a new sidecar; then a final read
 //!   (size and `ImageDataHash` equal the copy's; the size from the file system, the hash from an
@@ -149,7 +150,7 @@ pub enum WriteReport {
     /// As `Written`, but another program changed the sidecar in the moment before the replace: its
     /// version is kept as the file `kept` beside it (ADR 0032 Q-E32).
     WrittenAndKept { target: PathBuf, kept: PathBuf },
-    /// The plan was empty; nothing was written.
+    /// The plan was empty, or what it asks for is in the sidecar already; nothing was written.
     Unchanged,
 }
 
@@ -393,16 +394,42 @@ impl Before {
         }
     }
 
+    /// Whether `image`'s sidecar is still this one, for a write that has nothing to change in it.
+    /// Compared as just before a replace.
+    pub(crate) fn check_same(&self, image: &Path) -> Result<(), SafeWriteError> {
+        #[cfg(test)]
+        meanwhile_tests::at_nothing();
+        let (meanwhile, reason) = match self.compare(image, read_when_unlocked) {
+            Now::Same(_) => return Ok(()),
+            Now::Differs(meanwhile) => {
+                let reason = "the sidecar is not the one that was read".to_string();
+                (Some(meanwhile), reason)
+            }
+            Now::Unread(reason) => {
+                let reason = format!("the sidecar could not be read again: {reason}");
+                (None, reason)
+            }
+        };
+        Err(SafeWriteError {
+            stage: Stage::Replace,
+            meanwhile,
+            ..SafeWriteError::precheck(self.file(image), reason)
+        })
+    }
+
+    /// The sidecar that a failure names.
+    fn file(&self, image: &Path) -> PathBuf {
+        self.sidecar()
+            .map_or_else(|| sidecar_path(image), Path::to_path_buf)
+    }
+
     /// The failure of a write whose values could not be read because of what another program did to
     /// `image`'s sidecar.
     pub(crate) fn unread(&self, image: &Path, reason: String) -> Option<SafeWriteError> {
         let meanwhile = self.meanwhile(image)?;
-        let file = self
-            .sidecar()
-            .map_or_else(|| sidecar_path(image), Path::to_path_buf);
         Some(SafeWriteError {
             meanwhile: Some(meanwhile),
-            ..SafeWriteError::precheck(file, reason)
+            ..SafeWriteError::precheck(self.file(image), reason)
         })
     }
 
@@ -897,6 +924,10 @@ impl Transaction<'_> {
         } else {
             None
         };
+        if let Some(old) = &old {
+            let found = finished.check_found(old);
+            found.map_err(|reason| self.not_accepted(reason))?;
+        }
         let copy = match self.et.read_sidecar(&open.copy) {
             Ok(copy) => copy,
             Err(e) => return Err(self.unread(e)),
@@ -1307,6 +1338,25 @@ mod tests {
     /// form.
     const HIDDEN_DATA_OFFSET: &str =
         "Warning: [minor] Fixed incorrect HiddenDataOffset - C:/x/a.jpg\n";
+
+    /// The answers of ExifTool 13.68 to the write of a sidecar whose `xmp:rating` is in the wrong
+    /// letter case, and of one whose address for `xmp` lacks the last slash; only the path is
+    /// another. ExifTool has corrected the form, and the copy is refused for it.
+    #[test]
+    fn a_corrected_name_or_address_in_a_sidecar_is_not_a_written_copy() {
+        for warning in [
+            "Warning: [minor] Fixed incorrect tag ID case for XMP-xmp:Rating - C:/x/a.xmp\n",
+            "Warning: [minor] Fixed incorrect URI for xmlns:xmp - C:/x/a.xmp\n",
+        ] {
+            let written = "    1 image files created\n";
+            assert!(copy_written(written), "precondition");
+            let answer = format!("{written}--- stderr ---\n{warning}");
+            assert!(!copy_written(&answer), "{answer:?}");
+            // An accepted warning beside it does not hide it.
+            let answer = format!("{written}--- stderr ---\n{HIDDEN_DATA}{warning}");
+            assert!(!copy_written(&answer), "{answer:?}");
+        }
+    }
 
     #[test]
     fn unsorted_exif_directory_warnings_are_accepted_by_name() {

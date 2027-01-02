@@ -37,6 +37,7 @@ pub(crate) enum Step {
 type Hook = Box<dyn FnMut(Step, &Open)>;
 
 thread_local! {
+    static NOTHING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
     static NO_ROOM: Cell<bool> = const { Cell::new(false) };
     #[cfg(not(windows))]
@@ -92,9 +93,25 @@ pub(crate) fn on_each(act: impl Fn(Step, &Path) + 'static) {
     HOOK.set(Some(Box::new(move |step, open| act(step, &open.copy))));
 }
 
+/// Runs `act` each time that one of this thread's writes has found nothing to change, just before
+/// the sidecar is compared.
+pub(crate) fn on_nothing(act: impl FnMut() + 'static) {
+    NOTHING.set(Some(Box::new(act)));
+}
+
+/// Called before that comparison. The act is not run by a write that it makes itself.
+pub(super) fn at_nothing() {
+    let Some(mut act) = NOTHING.take() else {
+        return;
+    };
+    act();
+    NOTHING.set(Some(act));
+}
+
 /// Nothing is done at any step from now on.
 pub(crate) fn no_hooks() {
     HOOK.set(None);
+    NOTHING.set(None);
     NO_ROOM.set(false);
     STOPS.set(None);
 }
@@ -381,6 +398,32 @@ fn a_sidecar_is_the_same_only_with_the_same_bytes() {
         one.compare(&folder.raw, read_now),
         Now::Same(Some(stored)) if stored == upper
     ));
+}
+
+/// A write with nothing to change compares the sidecar too, and its failure is as one just before a
+/// replace.
+#[test]
+fn nothing_to_change_is_compared_as_before_a_replace() {
+    let folder = Folder::new("compare-nothing");
+    let check = |before: &Before| before.check_same(&folder.raw);
+    let differs = |before: &Before| {
+        let error = check(before).unwrap_err();
+        assert_eq!(error.stage, Stage::Replace);
+        assert_eq!(error.original, OriginalState::Intact);
+        assert_eq!(error.file, folder.sidecar);
+        assert!(!error.left_over && !error.locked);
+        (error.meanwhile, error.may_start_over())
+    };
+    let none = Before::NoSidecar;
+    assert_eq!(check(&none), Ok(()));
+    std::fs::write(&folder.sidecar, "one").unwrap();
+    assert_eq!(differs(&none), (Some(Meanwhile::Changed), true));
+    let one = before(&folder.sidecar, "one");
+    assert_eq!(check(&one), Ok(()));
+    std::fs::write(&folder.sidecar, "two").unwrap();
+    assert_eq!(differs(&one), (Some(Meanwhile::Changed), true));
+    std::fs::remove_file(&folder.sidecar).unwrap();
+    assert_eq!(differs(&one), (Some(Meanwhile::Removed), false));
 }
 
 #[test]

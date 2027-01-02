@@ -1540,12 +1540,74 @@ fn nothing_to_do_changes_nothing() {
     }]);
     let mut metadata = Metadata::new();
     apply_edits(&mut metadata, &[clear(TOP_CITY)]).unwrap();
+    let made = write_made(&before, raw, &removal, &metadata, no_copy);
+    assert_eq!(made.as_ref(), Ok(&unchanged));
+    assert_only(&folder, Some(GOLDEN), "nothing to remove");
     put(&folder, None);
-    for before in [Before::NoSidecar, before] {
-        let made = write_made(&before, raw, &removal, &metadata, no_copy);
-        assert_eq!(made.as_ref(), Ok(&unchanged));
-    }
+    let made = write_made(&Before::NoSidecar, raw, &removal, &metadata, no_copy);
+    assert_eq!(made.as_ref(), Ok(&unchanged));
+    // The sidecar that was read is gone: that is told, and none is made (Q-E35).
+    let made = write_made(&before, raw, &removal, &metadata, no_copy);
+    assert_eq!(failure(made, "gone").meanwhile, Some(Meanwhile::Removed));
     assert_only(&folder, None, "nothing to remove");
+}
+
+/// A refusal that is not shown to the user still says why.
+#[test]
+fn a_value_that_is_not_found_is_a_refusal_of_its_own() {
+    let reason = RefusalReason::NotFound("xmp:Rating");
+    assert_eq!(
+        reason.to_string(),
+        "xmp:Rating is to be removed, and RawStride does not find it in the sidecar"
+    );
+    let note = WriteNote {
+        writer: Some(SidecarWriter::ExifTool),
+        refusal: Some(reason),
+        report: Report::default(),
+    };
+    assert_eq!(note.to_tell(&[]), []);
+}
+
+/// Only a property that is set, that ExifTool reads from the old sidecar and that the engine does not
+/// find there, would be in the copy twice.
+#[test]
+fn what_only_exiftool_finds_in_the_old_sidecar_is_not_set() {
+    let check = |file: &str, old: Json, property, value: Option<NewValue>| {
+        let finished = Finished {
+            bytes: Vec::new(),
+            changes: vec![SidecarChange {
+                property,
+                value,
+                origin: None,
+            }],
+            old: Some(SidecarBuild::read(sidecar(file).as_bytes()).unwrap()),
+        };
+        finished.check_found(old.as_object().unwrap())
+    };
+    let five = || Some(new_text("5"));
+    let rating = json!({"XMP-xmp:Rating": 3});
+    let (right, wrong) = ("<xmp:Rating>3</xmp:Rating>", "<xmp:rating>3</xmp:rating>");
+    assert_eq!(
+        check(wrong, rating.clone(), "xmp:Rating", five()),
+        Err(
+            "ExifTool reads xmp:Rating from the old sidecar, where RawStride does not find it"
+                .to_owned()
+        )
+    );
+    assert_eq!(check(right, rating.clone(), "xmp:Rating", five()), Ok(()));
+    assert_eq!(check(wrong, rating, "xmp:Rating", None), Ok(()));
+    assert_eq!(check("", json!({}), "xmp:Rating", five()), Ok(()));
+    let percent = json!({"XMP-xmp:RatingPercent": 50});
+    assert_eq!(check("", percent.clone(), "xmp:Rating", five()), Ok(()));
+    assert!(check("", percent, "xmp:RatingPercent", five()).is_err());
+    // A text in languages may have no key with the name alone.
+    let title = || Some(NewValue::Languages(Vec::new()));
+    let (sv, other) = (
+        json!({"XMP-dc:Title-sv": "S"}),
+        json!({"XMP-dc:Titles": "S"}),
+    );
+    assert!(check("", sv, "dc:title", title()).is_err());
+    assert_eq!(check("", other, "dc:title", title()), Ok(()));
 }
 
 /// The only property is cleared: the sidecar stays, without it.
@@ -2322,8 +2384,9 @@ mod whole {
         std::fs::set_permissions(file, permissions).unwrap();
     }
 
-    /// A read-only sidecar and one that another program has open are failures; with nothing to do
-    /// both are left alone without a word.
+    /// A read-only sidecar and one that another program has open are failures. With nothing to do a
+    /// read-only one is left alone without a word; one that is open cannot be compared, and that is a
+    /// failure too.
     #[test]
     fn a_read_only_or_locked_sidecar_is_a_failure() {
         let mut tool = exiftool();
@@ -2361,7 +2424,9 @@ mod whole {
         let error = failure(result, "locked");
         assert_eq!((error.stage, error.locked), (Stage::Precheck, true));
         assert_eq!(error.meanwhile, None);
-        assert_eq!(nothing.unwrap().write, WriteReport::Unchanged);
+        let error = failure(nothing, "locked, with nothing to do");
+        assert_eq!((error.stage, error.meanwhile), (Stage::Replace, None));
+        assert!(error.reason.contains("open in another program"), "{error}");
         assert_only(&folder, Some(start.as_bytes()), "locked");
     }
 

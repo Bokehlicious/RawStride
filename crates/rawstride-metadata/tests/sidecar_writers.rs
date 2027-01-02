@@ -727,6 +727,7 @@ fn refusal_kinds(refusal: &RefusalReason) -> BTreeSet<String> {
                 }
             })
             .collect(),
+        RefusalReason::NotFound(_) => one("NotFound"),
         RefusalReason::Panicked(_) => one("Panicked"),
         RefusalReason::Copy(_) => one("Copy"),
     }

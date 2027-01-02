@@ -14,7 +14,13 @@
 //! 2. The safe write makes a copy of these bytes and replaces the sidecar with it, with the same
 //!    journal, comparisons and backup as when ExifTool makes the copy ([`crate::safe_write`]).
 //! 3. Between them ExifTool reads the copy, and what it reads is compared with the settled changes
-//!    ([`Finished::compare`]), which are all that may differ from the old sidecar.
+//!    ([`Finished::compare`]), which are all that may differ from the old sidecar. A property that
+//!    is set must not be one that only ExifTool found in the old one ([`Finished::check_found`]).
+//!
+//! **When there is nothing to change** no copy is made. It is then a refusal when a value that was
+//! read is to be removed: the engine did not find it ([`removed_unfound`]). Else the sidecar is
+//! compared as before a replace, and the write ends as [`WriteReport::Unchanged`] only when it is
+//! still the same ([`Before::check_same`]).
 //!
 //! **A refusal** ([`Refusal`]) says that RawStride cannot make this write, or that its copy was not
 //! accepted: ExifTool may make the write instead. **A failure** ([`SafeWriteError`]) says that no
@@ -57,7 +63,10 @@ use crate::sidecar_settle::{
     changes_only_position, has_position, is_blank, lost_positions, settle_and_make,
 };
 use crate::template::LOCATION_CREATED;
-use crate::value::{GPS_ALTITUDE, GPS_ALTITUDE_REF, GPS_LATITUDE, GPS_LONGITUDE, Metadata, Value};
+use crate::value::{
+    GPS_ALTITUDE, GPS_ALTITUDE_REF, GPS_LATITUDE, GPS_LONGITUDE, LOCATION_POSITION, Metadata,
+    PositionChange, PositionSource, Value,
+};
 use crate::vocabulary::{
     LICENSOR_TELEPHONE_TYPE_1, LICENSOR_TELEPHONE_TYPE_2, PLUS_PREFIX, PLUS_PROPERTIES,
 };
@@ -436,6 +445,9 @@ pub enum RefusalReason {
     Unknown(sidecar_build::Refusal),
     /// The changes cannot be given, or the engine does not make them.
     ByExifTool(Vec<CannotBeWritten>),
+    /// This property is to be removed, and the engine did not find the value that was read: it is in
+    /// a form that only ExifTool reads, or in the RAW file itself.
+    NotFound(&'static str),
     /// The engine panicked (Q-E15), with its text.
     Panicked(String),
     /// The copy was made, and was not accepted.
@@ -510,6 +522,10 @@ impl fmt::Display for RefusalReason {
                 }
                 Ok(())
             }
+            Self::NotFound(property) => write!(
+                f,
+                "{property} is to be removed, and RawStride does not find it in the sidecar"
+            ),
             Self::Panicked(text) => write!(f, "The change of the sidecar stopped: {text}"),
             Self::Copy(reason) => write!(f, "The new sidecar was not accepted: {reason}"),
         }
@@ -819,7 +835,11 @@ fn write_made(
         return Ok(unchanged(Report::default()));
     }
     let (finished, entries) = match make(before, image, plan, metadata)? {
-        Made::Nothing(entries) => return Ok(unchanged(entries)),
+        Made::Nothing(entries) => {
+            let same = before.check_same(image);
+            same.map_err(|error| OwnWriteError::Failed(Box::new(error)))?;
+            return Ok(unchanged(entries));
+        }
         Made::Copy(finished, entries) => (finished, entries),
     };
     match write(&finished) {
@@ -885,7 +905,13 @@ fn make(
     let bytes = bytes.map(tests::engines_bytes);
     // Without bytes there is no sidecar and nothing to put in one.
     let Some(bytes) = bytes.filter(|new| old != Some(&new[..])) else {
-        return Ok(Made::Nothing(report));
+        return match removed_unfound(&changes, metadata) {
+            Some(property) => {
+                let reason = RefusalReason::NotFound(property);
+                Err(Refusal::of_settled(reason, report))
+            }
+            None => Ok(Made::Nothing(report)),
+        };
     };
     if bytes.len() > MAX_WRITTEN_BYTES {
         let reason = RefusalReason::TooLarge(bytes.len());
@@ -897,6 +923,35 @@ fn make(
         old: build,
     };
     Ok(Made::Copy(Box::new(finished), report))
+}
+
+/// A property that these changes remove and that had a value when the write read the image. They
+/// changed nothing in the sidecar, so the engine did not find it there.
+fn removed_unfound(changes: &[SidecarChange], metadata: &Metadata) -> Option<&'static str> {
+    let had_value = |property: &str| {
+        if LOCATION_POSITION.contains(&property) {
+            return match metadata.position_change() {
+                Some(PositionChange::Remove) => metadata.has_xmp_gps(),
+                // Only the altitude is removed, also when there was none. The position itself is
+                // still the one that was read.
+                Some(PositionChange::Set(_)) => metadata.position().is_some_and(|read| {
+                    read.source == PositionSource::Xmp && read.altitude.is_some()
+                }),
+                None => false,
+            };
+        }
+        if properties::property(property).is_none() {
+            // Another one is only removed when the sidecar has it.
+            return true;
+        }
+        // An edit clears nothing that has no value.
+        let mut changed = metadata.changes();
+        changed.any(|(id, value)| id == property && value.is_none())
+    };
+    let mut removed = changes.iter().filter(|change| change.value.is_none());
+    removed
+        .find(|change| had_value(change.property))
+        .map(|change| change.property)
 }
 
 fn panic_text(panic: &(dyn Any + Send)) -> String {
@@ -913,6 +968,26 @@ type Member<'a> = (&'a str, &'a Json);
 impl Finished {
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Whether the engine found each property that it set and that ExifTool reads from the old
+    /// sidecar. Else the copy has it twice. The error is the reason.
+    pub(crate) fn check_found(&self, old: &Object) -> Result<(), String> {
+        let is_found = |property| {
+            let build = self.old.as_ref();
+            build.is_some_and(|build| build.property_named(property).is_some())
+        };
+        let is_read = |property| {
+            tag_of(property).is_some_and(|(tag, _)| old.keys().any(|key| is_named(key, tag)))
+        };
+        let mut set = self.changes.iter().filter(|change| change.value.is_some());
+        match set.find(|change| is_read(change.property) && !is_found(change.property)) {
+            Some(change) => Err(format!(
+                "ExifTool reads {} from the old sidecar, where RawStride does not find it",
+                change.property
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Compares what ExifTool reads from the copy with the settled changes, and with what it reads
@@ -962,25 +1037,16 @@ impl Comparison<'_> {
         copy: &Object,
     ) -> bool {
         let id = change.property;
-        let known = properties::property(id)
-            .and_then(|def| Some((def.et_xmp?, def.kind)))
-            .or_else(|| {
-                let mut others = OTHER_TAGS.iter();
-                let (_, tag, kind) = others.find(|(other, ..)| *other == id)?;
-                Some((*tag, *kind))
-            });
-        let Some((tag, kind)) = known else {
+        let Some((tag, kind)) = tag_of(id) else {
             return false;
         };
-        let read = members(copy, |key| language_in(key, tag).is_some());
+        let read = members(copy, |key| is_named(key, tag));
         let Some(value) = &change.value else {
             return read.is_empty();
         };
         if let (NewValue::Languages(texts), ValueKind::LangAlt) = (value, kind) {
             // The languages that are not given stay.
-            let was = old.map_or_else(Vec::new, |old| {
-                members(old, |key| language_in(key, tag).is_some())
-            });
+            let was = old.map_or_else(Vec::new, |old| members(old, |key| is_named(key, tag)));
             return are_languages_read(texts, &was, &read, tag);
         }
         let was = old.and_then(|old| old.get(tag));
@@ -1196,6 +1262,21 @@ fn object_of<'a>(json: &'a Json, nothing: &'a Object) -> Option<&'a Object> {
         Json::String(text) if text.is_empty() => Some(nothing),
         _ => None,
     }
+}
+
+/// ExifTool's name of a property that a write changes, and its kind.
+fn tag_of(property: &str) -> Option<(&'static str, ValueKind)> {
+    let known = properties::property(property).and_then(|def| Some((def.et_xmp?, def.kind)));
+    known.or_else(|| {
+        let mut others = OTHER_TAGS.iter();
+        let (_, tag, kind) = others.find(|(other, ..)| *other == property)?;
+        Some((*tag, *kind))
+    })
+}
+
+/// Whether the key is the name `tag`, with or without a language after it.
+fn is_named(key: &str, tag: &str) -> bool {
+    language_in(key, tag).is_some()
 }
 
 /// The language of a key that is the name `tag` with or without a language after it.

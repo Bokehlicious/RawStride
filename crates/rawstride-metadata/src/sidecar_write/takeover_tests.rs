@@ -11,12 +11,12 @@ use std::rc::Rc;
 use super::tests::*;
 use super::*;
 use crate::capture_time::{CaptureTimeChange, CaptureTimeReport};
-use crate::edit::{Edit, EditReport, PositionEdit};
+use crate::edit::{Edit, EditReport, PositionEdit, apply_edits};
 use crate::reconcile::FileKind;
 use crate::safe_write::meanwhile_tests::{
-    Folder, Step, no_hooks, no_room, on_copy, on_each, stop_exiftool,
+    Folder, Step, no_hooks, no_room, on_copy, on_each, on_nothing, stop_exiftool,
 };
-use crate::safe_write::{Meanwhile, NoImageCheck};
+use crate::safe_write::{Meanwhile, NoImageCheck, Stage};
 use crate::sidecar_build::tests::exiftool;
 use crate::sidecar_entries::EntriesRead;
 use crate::template_file::TemplateFile;
@@ -138,7 +138,7 @@ impl Refused {
                 matches!(self, Refused::Panicked | Refused::PanickedLater)
             }
             Some(RefusalReason::Copy(_)) => self == Refused::Copy,
-            Some(RefusalReason::NotInSidecar) | None => false,
+            Some(RefusalReason::NotInSidecar | RefusalReason::NotFound(_)) | None => false,
         };
         assert!(is_same, "{what}: {reason:?}");
     }
@@ -1314,6 +1314,616 @@ fn a_sidecar_in_capitals_keeps_its_name_after_a_refusal() {
         assert_eq!(names, ["TN0001.XMP"]);
         assert!(std::fs::read_to_string(&capitals).unwrap().contains(">X<"));
     }
+}
+
+/// A sidecar with a value in a form that ExifTool reads and the engine does not: its name in another
+/// letter case, or its namespace's address without the last slash.
+struct Misspelled {
+    what: String,
+    start: String,
+    /// The name or address as it is in the sidecar.
+    wrong: &'static str,
+    /// The property that has the value in RawStride's reading.
+    id: &'static str,
+    /// The edit that removes the value, and one that sets it.
+    removal: Edit,
+    new: Edit,
+}
+
+fn misspelled() -> Vec<Misspelled> {
+    let keywords =
+        "<dc:subject><rdf:Bag><rdf:li>a</rdf:li><rdf:li>b</rdf:li></rdf:Bag></dc:subject>";
+    let hierarchy = "<lr:hierarchicalSubject xmlns:lr='http://ns.adobe.com/lightroom/1.0/'><rdf:Bag>\
+                     <rdf:li>a</rdf:li><rdf:li>b</rdf:li></rdf:Bag></lr:hierarchicalSubject>";
+    let title = "<dc:title><rdf:Alt><rdf:li xml:lang='x-default'>T</rdf:li>\
+                 <rdf:li xml:lang='sv'>S</rdf:li></rdf:Alt></dc:title>";
+    let (rating, percent) = (
+        "<xmp:Rating>3</xmp:Rating>",
+        "<xmp:RatingPercent>50</xmp:RatingPercent>",
+    );
+    let altitude = "<exif:GPSAltitude>10/1</exif:GPSAltitude>\
+                    <exif:GPSAltitudeRef>0</exif:GPSAltitudeRef>";
+    let no_position = || Edit::Position {
+        position: None,
+        keep_other: false,
+    };
+    let stars = || {
+        let five = Value::Number("5".to_owned());
+        (
+            "xmp:Rating",
+            clear("xmp:Rating"),
+            whole_property("xmp:Rating", five),
+        )
+    };
+    let subjects = || {
+        let new = whole_property("dc:subject", texts(&["c"]));
+        ("dc:subject", clear("dc:subject"), new)
+    };
+    let titles = || {
+        let new = languages(&[("x-default", "N")]);
+        (
+            "dc:title",
+            clear("dc:title"),
+            whole_property("dc:title", new),
+        )
+    };
+    let at = || (CREATED, no_position(), position("3", "4", None));
+    let xap = ("xap/1.0/'", "xap/1.0'");
+    let dc = ("elements/1.1/'", "elements/1.1'");
+    let mut all = Vec::new();
+    for (what, body, (from, wrong), (id, removal, new)) in [
+        ("a rating", rating.to_owned(), xap, stars()),
+        (
+            "a rating",
+            rating.to_owned(),
+            ("xmp:Rating", "xmp:rating"),
+            stars(),
+        ),
+        (
+            "a rating beside its percentage",
+            format!("{rating}{percent}"),
+            ("xmp:Rating>", "xmp:rating>"),
+            stars(),
+        ),
+        ("keywords", keywords.to_owned(), dc, subjects()),
+        (
+            "keywords",
+            keywords.to_owned(),
+            ("dc:subject", "dc:Subject"),
+            subjects(),
+        ),
+        (
+            "keywords beside a flat hierarchy",
+            format!("{keywords}{hierarchy}"),
+            dc,
+            subjects(),
+        ),
+        ("a title", title.to_owned(), dc, titles()),
+        (
+            "a title",
+            title.to_owned(),
+            ("dc:title", "dc:Title"),
+            titles(),
+        ),
+        ("a position", AT.to_owned(), ("exif:GPS", "exif:gPS"), at()),
+        (
+            "a position with an altitude",
+            format!("{AT}{altitude}"),
+            ("exif/1.0/'", "exif/1.0'"),
+            at(),
+        ),
+    ] {
+        let right = sidecar(&body);
+        assert!(right.contains(from), "{what}");
+        let start = right.replace(from, wrong);
+        all.push(Misspelled {
+            what: format!("{what}, {wrong}"),
+            start,
+            wrong,
+            id,
+            removal,
+            new,
+        });
+    }
+    all
+}
+
+/// The write by ExifTool and the one by RawStride, both from `start`. They fail alike, and the sidecar
+/// is as it was. `expected` are the copies made when RawStride is chosen.
+#[track_caller]
+fn assert_both_fail(
+    tool: &mut ExifTool,
+    folder: &Folder,
+    start: Option<&str>,
+    edits: &[Edit],
+    expected: &[SidecarWriter],
+    what: &str,
+) {
+    let raw = std::fs::read(&folder.raw).unwrap();
+    let start = start.map(str::as_bytes);
+    let mut failures = Vec::new();
+    for writer in [SidecarWriter::ExifTool, SidecarWriter::RawStride] {
+        put(folder, start);
+        let copies = copies();
+        let (checks, journal) = (&NoImageCheck, &folder.journal);
+        let result = tool.write_edits_safely(&folder.raw, edits, &options(writer), checks, journal);
+        let Err(EditError::Write(error)) = result else {
+            panic!("{what}, {writer:?}: {result:?}")
+        };
+        if writer == SidecarWriter::RawStride {
+            assert_eq!(*copies.borrow(), expected, "{what}");
+        }
+        assert!(bytes_of(folder).as_deref() == start, "{what}, {writer:?}");
+        assert_eq!(taken(tool), None, "{what}, {writer:?}");
+        assert_tidy(folder, &raw, what);
+        failures.push((error.stage, error.original, error.meanwhile));
+    }
+    assert_eq!(failures[0], failures[1], "{what}");
+}
+
+/// One write by each writer, from a sidecar with a value that only ExifTool finds. ExifTool corrects
+/// the form and warns of it, and the write fails for the warning. A warning that comes too late is not
+/// seen, and ExifTool's sidecar is then the result. So the sidecar is as it was after a failure, or it
+/// has all that the edits ask for, and the property once or not at all, as `is_set` says; RawStride's
+/// own copy is never the result. `expected` are the copies made when RawStride is chosen.
+#[track_caller]
+fn assert_left_or_corrected(
+    tool: &mut ExifTool,
+    folder: &Folder,
+    case: &Misspelled,
+    edits: &[Edit],
+    is_set: bool,
+    expected: &[SidecarWriter],
+) {
+    let raw = std::fs::read(&folder.raw).unwrap();
+    for writer in [SidecarWriter::ExifTool, SidecarWriter::RawStride] {
+        let what = format!("{}, {writer:?}, {} edits", case.what, edits.len());
+        put(folder, Some(case.start.as_bytes()));
+        let copies = copies();
+        let (checks, journal) = (&NoImageCheck, &folder.journal);
+        let result = tool.write_edits_safely(&folder.raw, edits, &options(writer), checks, journal);
+        if writer == SidecarWriter::RawStride {
+            assert_eq!(*copies.borrow(), expected, "{what}");
+        }
+        let note = taken(tool);
+        assert_tidy(folder, &raw, &what);
+        match result {
+            Err(EditError::Write(error)) => {
+                assert_eq!(error.stage, Stage::WriteCopy, "{what}: {error}");
+                assert_eq!(text_of(folder), case.start, "{what}");
+                assert_eq!(note, None, "{what}");
+            }
+            Ok(EditReport {
+                report: WriteReport::Written { .. },
+                ..
+            }) => {
+                let by = note.and_then(|note| note.writer);
+                assert_eq!(by, Some(SidecarWriter::ExifTool), "{what}");
+                assert!(!text_of(folder).contains(case.wrong), "{what}");
+                assert_has_all(tool, folder, case, edits, is_set, &what);
+            }
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+/// The sidecar has what the edits make of the case's: the case's property, the city and the position.
+/// The property is there once or not at all, as `is_set` says, and no property is there twice, in
+/// whatever letter case or namespace.
+#[track_caller]
+fn assert_has_all(
+    tool: &mut ExifTool,
+    folder: &Folder,
+    case: &Misspelled,
+    edits: &[Edit],
+    is_set: bool,
+    what: &str,
+) {
+    let build = SidecarBuild::read(&bytes_of(folder).unwrap()).unwrap();
+    let names = build.properties().iter().map(|property| {
+        let name = build.local_name(property.name);
+        name.to_lowercase()
+    });
+    let mut names: Vec<String> = names.collect();
+    let name = case.id.split_once(':').unwrap().1.to_lowercase();
+    let count = names.iter().filter(|other| **other == name).count();
+    assert_eq!(count, usize::from(is_set), "{what}");
+    names.sort();
+    assert!(names.is_sorted_by(|a, b| a < b), "{what}: {names:?}");
+
+    let read = now(tool, folder);
+    put(folder, Some(case.start.as_bytes()));
+    let mut wanted = now(tool, folder);
+    apply_edits(&mut wanted, edits).unwrap();
+    let value = |metadata: &Metadata, id| metadata.get(id).map(|stored| stored.value.clone());
+    assert_eq!(value(&wanted, case.id).is_some(), is_set, "{what}");
+    for id in [case.id, TOP_CITY] {
+        assert_eq!(value(&read, id), value(&wanted, id), "{what}: {id}");
+    }
+    let has_city = edits.iter().any(|edit| *edit == top_city("X"));
+    assert_eq!(
+        value(&read, TOP_CITY),
+        has_city.then(|| text("X")),
+        "{what}"
+    );
+    match wanted.position_change() {
+        Some(PositionChange::Set(position)) => {
+            assert_eq!(read.position(), Some(&**position), "{what}");
+        }
+        _ => assert_eq!(read.position(), None, "{what}"),
+    }
+}
+
+/// A value that only ExifTool finds is not told as removed while it is still there, alone and beside
+/// another change.
+#[test]
+fn a_clear_of_what_only_exiftool_finds_is_not_told_as_done() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-misspelled");
+    let (r, e) = (SidecarWriter::RawStride, SidecarWriter::ExifTool);
+    for case in misspelled() {
+        // A percentage or a hierarchy beside it is found, so there is a copy.
+        let alone = match case.what.contains("beside") {
+            true => vec![r, e],
+            false => vec![e],
+        };
+        let edits = [case.removal.clone(), top_city("X")];
+        assert_left_or_corrected(&mut tool, &folder, &case, &edits[..1], false, &alone);
+        assert_left_or_corrected(&mut tool, &folder, &case, &edits, false, &[r, e]);
+    }
+}
+
+/// A value is not set beside one that only ExifTool finds: the sidecar would have it twice.
+#[test]
+fn a_value_is_never_set_beside_the_old_one() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-second");
+    let both = [SidecarWriter::RawStride, SidecarWriter::ExifTool];
+    for case in misspelled() {
+        let edits = [case.new.clone()];
+        assert_left_or_corrected(&mut tool, &folder, &case, &edits, true, &both);
+    }
+    // A list of places that is cleared and then set is not compared with the old one before.
+    let wrong = "2008-02-29'";
+    let places = Misspelled {
+        what: "places".to_owned(),
+        start: sidecar(&list(CREATED, &["<Iptc4xmpExt:City>A</Iptc4xmpExt:City>"]))
+            .replace("2008-02-29/'", wrong),
+        wrong,
+        id: CREATED,
+        removal: clear(CREATED),
+        new: whole_property(CREATED, Value::StructList(vec![city("B")])),
+    };
+    let edits = [places.removal.clone(), places.new.clone()];
+    assert_left_or_corrected(&mut tool, &folder, &places, &edits, true, &both);
+}
+
+/// The same coordinates are saved without the altitude, which only ExifTool finds: everything else is
+/// in the sidecar already, and the altitude is not told as removed while it is still there.
+#[test]
+fn an_altitude_that_only_exiftool_finds_is_not_told_as_removed() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-altitude");
+    let (r, e) = (SidecarWriter::RawStride, SidecarWriter::ExifTool);
+    let (altitude, above) = ("GPSAltitude>10/1<", "GPSAltitudeRef>0<");
+    let place = list(CREATED, &[AT]);
+    for (what, wrong, body, copies) in [
+        ("alone", "exif:gPSAltitude>", vec![altitude], vec![e]),
+        ("both", "exif:gPSAltitude", vec![altitude, above], vec![e]),
+        // The reference is found, so there is a copy.
+        (
+            "one found",
+            "exif:gPSAltitude>",
+            vec![altitude, above],
+            vec![r, e],
+        ),
+    ] {
+        let fields = body.iter().map(|field| {
+            let name = field.split('>').next().unwrap();
+            format!("<exif:{field}/exif:{name}>")
+        });
+        let right = sidecar(&format!("{AT}{}{place}", fields.collect::<String>()));
+        let case = Misspelled {
+            what: format!("altitude, {what}"),
+            start: right.replace(&wrong.replace("gPS", "GPS"), wrong),
+            wrong,
+            id: CREATED,
+            removal: clear(CREATED),
+            new: position("1.5", "2.5", None),
+        };
+        put(&folder, Some(case.start.as_bytes()));
+        let read = now(&mut tool, &folder);
+        let read = read.position().unwrap();
+        assert_eq!(read.altitude.as_deref(), Some("10"), "{what}: precondition");
+        let edits = [case.new.clone()];
+        assert_left_or_corrected(&mut tool, &folder, &case, &edits, true, &copies);
+    }
+}
+
+/// The same coordinates are saved without an altitude. Without one in the sidecar there is nothing to
+/// do, and that is no refusal; one that RawStride finds is removed by RawStride.
+#[test]
+fn a_position_without_an_altitude_is_no_refusal() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-no-altitude");
+    let place = list(CREATED, &[AT]);
+    // Written in another way than it is read, so that the edit is a change for the plan.
+    let edits = [position("1.50", "2.50", None)];
+    let compared = Rc::new(Cell::new(0));
+    let count = Rc::clone(&compared);
+    on_nothing(move || count.set(count.get() + 1));
+
+    let start = sidecar(&format!("{AT}{place}"));
+    put(&folder, Some(start.as_bytes()));
+    let (report, note) = edit(&mut tool, &folder, &edits, "none");
+    assert_eq!(report.report, WriteReport::Unchanged);
+    assert_eq!((note.writer, note.refusal), (None, None));
+    assert_eq!(compared.get(), 1, "the engine had nothing to change");
+    assert_eq!(text_of(&folder), start);
+
+    let altitude = "<exif:GPSAltitude>10/1</exif:GPSAltitude>";
+    let with = sidecar(&format!("{AT}{altitude}{place}"));
+    put(&folder, Some(with.as_bytes()));
+    let (report, note) = edit(&mut tool, &folder, &edits, "found");
+    let target = folder.sidecar.clone();
+    assert_eq!(report.report, WriteReport::Written { target });
+    assert_eq!(note.writer, Some(SidecarWriter::RawStride));
+    assert_eq!(note.refusal, None);
+    assert_eq!(compared.get(), 1);
+    assert_eq!(text_of(&folder), start);
+    no_hooks();
+}
+
+/// A folder whose RAW has stars, a creator, a copyright notice and a position from the camera.
+fn folder_with_camera_values(tool: &mut ExifTool, name: &str) -> Folder {
+    let folder = Folder::new(name);
+    let jpeg = folder.dir.join("made.jpg");
+    std::fs::write(&jpeg, SMALL).unwrap();
+    let mut args: Vec<_> = [
+        "-XMP-xmp:Rating=3",
+        "-IFD0:Artist=C",
+        "-IFD0:Copyright=R",
+        "-GPS:GPSLatitude=1.5",
+        "-GPS:GPSLatitudeRef=N",
+        "-GPS:GPSLongitude=2.5",
+        "-GPS:GPSLongitudeRef=E",
+        "-overwrite_original",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    args.push(jpeg.to_string_lossy().into_owned());
+    let answer = tool.execute(&args).unwrap();
+    assert!(answer.contains("1 image files updated"), "{answer}");
+    std::fs::remove_file(&folder.raw).unwrap();
+    std::fs::rename(&jpeg, &folder.raw).unwrap();
+    folder
+}
+
+/// The camera's own value cannot be removed when the sidecar has none: a failure with both writers,
+/// without a sidecar and with one that lacks it. An image without a value has nothing to do, and that
+/// is no failure.
+#[test]
+fn a_clear_of_the_cameras_own_value_is_a_failure() {
+    let mut tool = exiftool();
+    let bare = Folder::new("takeover-no-camera");
+    let folder = folder_with_camera_values(&mut tool, "takeover-camera");
+    let other = sidecar("<photoshop:City>Old</photoshop:City>");
+    for start in [None, Some(&other[..])] {
+        for id in ["xmp:Rating", "dc:creator", "dc:rights", CREATED] {
+            let what = format!("{id}, {}", start.is_some());
+            let read = {
+                put(&folder, start.map(str::as_bytes));
+                now(&mut tool, &folder)
+            };
+            assert!(read.get(id).is_some(), "{what}: precondition");
+            let edits = [clear(id)];
+            let copies = [SidecarWriter::ExifTool];
+            assert_both_fail(&mut tool, &folder, start, &edits, &copies, &what);
+
+            put(&bare, start.map(str::as_bytes));
+            let (report, note) = edit(&mut tool, &bare, &edits, &what);
+            assert_eq!(report.report, WriteReport::Unchanged, "{what}");
+            assert_eq!((note.writer, note.refusal), (None, None), "{what}");
+            assert!(
+                bytes_of(&bare).as_deref() == start.map(str::as_bytes),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// The camera's stars are cleared in a save that changes a place with a detail that RawStride does not
+/// know: RawStride makes the write, since ExifTool would leave the place.
+#[test]
+fn a_clear_of_the_cameras_stars_beside_another_change_is_rawstrides() {
+    let mut tool = exiftool();
+    let folder = folder_with_camera_values(&mut tool, "takeover-camera-beside");
+    let start = sidecar(&list(SHOWN, &[&place("A", "7")]));
+    put(&folder, Some(start.as_bytes()));
+    let window = now(&mut tool, &folder);
+    let edits = [
+        clear("xmp:Rating"),
+        numbered(&window, SHOWN, vec![(city("B"), Some(0))]),
+    ];
+    let copies = copies();
+    let (report, note) = edit(&mut tool, &folder, &edits, "beside");
+    let target = folder.sidecar.clone();
+    assert_eq!(report.report, WriteReport::Written { target });
+    assert_eq!(*copies.borrow(), [SidecarWriter::RawStride]);
+    assert_eq!(note.writer, Some(SidecarWriter::RawStride));
+    assert_eq!((note.refusal, note.report.left), (None, Vec::new()));
+    let now = text_of(&folder);
+    assert!(
+        now.contains("<z:Seat>7</z:Seat>") && now.contains(">B<"),
+        "{now}"
+    );
+}
+
+/// A position that only the four GPS properties have is removed by RawStride, also with the altitude
+/// missing. The write also clears a Location Created that the sidecar never had.
+#[test]
+fn a_position_that_no_place_has_is_removed_without_a_refusal() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-gps-only");
+    let altitude = "<exif:GPSAltitude>10/1</exif:GPSAltitude>\
+                    <exif:GPSAltitudeRef>0</exif:GPSAltitudeRef>";
+    let edits = [Edit::Position {
+        position: None,
+        keep_other: false,
+    }];
+    for body in [AT.to_owned(), format!("{AT}{altitude}")] {
+        put(&folder, Some(sidecar(&body).as_bytes()));
+        let is_shown = now(&mut tool, &folder).get(CREATED).is_some();
+        assert!(is_shown, "precondition");
+        let (report, note) = edit(&mut tool, &folder, &edits, &body);
+        let target = folder.sidecar.clone();
+        assert_eq!(report.report, WriteReport::Written { target }, "{body}");
+        let by_rawstride = WriteNote {
+            writer: Some(SidecarWriter::RawStride),
+            refusal: None,
+            report: NO_REPORT,
+        };
+        assert_eq!(note, by_rawstride, "{body}");
+        assert_eq!(text_of(&folder), sidecar(""), "{body}");
+    }
+}
+
+/// One whole write of `edits` with RawStride chosen, in which the other program acts after the sidecar
+/// was taken and before its values are read. `act` gets the number of the attempt.
+fn write_after(
+    tool: &mut ExifTool,
+    folder: &Folder,
+    edits: &[Edit],
+    act: impl Fn(usize),
+) -> (Result<WriteReport, EditError>, usize) {
+    let mut attempts = 0;
+    let result = tool.start_over_once(&folder.raw, |tool, before| {
+        attempts += 1;
+        act(attempts);
+        let (plan, metadata) = planned(tool, folder, |metadata| {
+            apply_edits(metadata, edits).unwrap();
+        });
+        let (report, _) = tool.write_planned(PlannedWrite {
+            before,
+            image: &folder.raw,
+            plan,
+            metadata: &metadata,
+            unedited: None,
+            options: &own(),
+            checks: &NoImageCheck,
+            journal: &folder.journal,
+        })?;
+        Ok(report)
+    });
+    (result, attempts)
+}
+
+/// A sidecar with these stars and a headline.
+fn starred(stars: &str, headline: &str) -> String {
+    let stars = match stars {
+        "" => String::new(),
+        stars => format!("<xmp:Rating>{stars}</xmp:Rating>"),
+    };
+    sidecar(&format!(
+        "{stars}<photoshop:Headline>{headline}</photoshop:Headline>"
+    ))
+}
+
+/// Another program saves the sidecar before the values are read, so that the older bytes have what the
+/// user asks for already. The write starts over, and is made on the other program's values.
+#[test]
+fn a_change_that_the_older_bytes_have_already_is_made_on_the_new_ones() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-older");
+    let five = whole_property("xmp:Rating", Value::Number("5".to_owned()));
+    let theirs = starred("3", "Theirs");
+    for (what, start, edits, wanted) in [
+        (
+            "set",
+            Some(starred("5", "Before")),
+            [five],
+            starred("5", "Theirs"),
+        ),
+        (
+            "cleared",
+            Some(starred("", "Before")),
+            [clear("xmp:Rating")],
+            starred("", "Theirs"),
+        ),
+        (
+            "cleared, and no sidecar",
+            None,
+            [clear("xmp:Rating")],
+            starred("", "Theirs"),
+        ),
+    ] {
+        put(&folder, start.as_deref().map(str::as_bytes));
+        let (result, attempts) = write_after(&mut tool, &folder, &edits, |attempt| {
+            if attempt == 1 {
+                std::fs::write(&folder.sidecar, &theirs).unwrap();
+            }
+        });
+        let target = folder.sidecar.clone();
+        let report = result.unwrap_or_else(|error| panic!("{what}: {error}"));
+        assert_eq!(report, WriteReport::Written { target }, "{what}");
+        assert_eq!(attempts, 2, "{what}");
+        assert!(tool.take_started_over(), "{what}");
+        let note = taken(&mut tool).unwrap();
+        assert_eq!(note.writer, Some(SidecarWriter::RawStride), "{what}");
+        assert_eq!(text_of(&folder), wanted, "{what}");
+        folder.assert_clean(what);
+    }
+}
+
+/// The same in the second attempt too: nothing is saved, and the sidecar is the other program's.
+#[test]
+fn a_second_change_with_nothing_to_write_is_a_failure() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-older-twice");
+    put(&folder, Some(starred("5", "Before").as_bytes()));
+    let path = folder.sidecar.clone();
+    // What the second attempt takes.
+    on_nothing(move || std::fs::write(&path, starred("5", "Between")).unwrap());
+    let edits = [whole_property("xmp:Rating", Value::Number("5".to_owned()))];
+    let path = folder.sidecar.clone();
+    let (result, attempts) = write_after(&mut tool, &folder, &edits, |attempt| {
+        if attempt == 2 {
+            assert_eq!(text_of(&folder), starred("5", "Between"));
+            no_hooks();
+        }
+        std::fs::write(&path, starred("3", &format!("Theirs {attempt}"))).unwrap();
+    });
+    let Err(EditError::Write(error)) = result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(error.meanwhile, Some(Meanwhile::Changed));
+    assert_eq!(attempts, 2);
+    assert_eq!(taken(&mut tool), None);
+    assert_eq!(text_of(&folder), starred("3", "Theirs 2"));
+    folder.assert_clean("twice");
+}
+
+/// A sidecar that is gone when there is nothing to write in it: a failure at once, and none is made.
+#[test]
+fn a_sidecar_that_goes_with_nothing_to_write_is_a_failure() {
+    let mut tool = exiftool();
+    let folder = Folder::new("takeover-older-gone");
+    put(&folder, Some(starred("5", "Before").as_bytes()));
+    let path = folder.sidecar.clone();
+    on_nothing(move || std::fs::remove_file(&path).unwrap());
+    let edits = [whole_property("xmp:Rating", Value::Number("5".to_owned()))];
+    let (result, attempts) = write_after(&mut tool, &folder, &edits, |_| {
+        std::fs::write(&folder.sidecar, starred("3", "Theirs")).unwrap();
+    });
+    let Err(EditError::Write(error)) = result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(error.meanwhile, Some(Meanwhile::Removed));
+    assert_eq!(attempts, 1);
+    assert!(!tool.take_started_over());
+    assert_eq!(taken(&mut tool), None);
+    assert_eq!(bytes_of(&folder), None);
+    folder.assert_clean("gone");
 }
 
 /// With RawStride chosen, ExifTool still writes a JPEG, a TIFF and a DNG, exactly as when it is
