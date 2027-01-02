@@ -728,3 +728,4 @@ was when the task was done, so "this file", "below" and "the Log" in T1–T115 m
 | [T729](T729-licensor-is-an-ordered-list.md) | H2: Licensor is an ordered list, as ExifTool writes it |
 | [T730](T730-what-a-save-kept-or-left.md) | H2: the user is told what a save kept or left; still off |
 | [T731](T731-rawstride-writes-the-sidecars.md) | H2: RawStride writes the sidecars; turned on |
+| [T732](T732-both-writers-compared.md) | H2: both writers compared, and the sidecars counted |

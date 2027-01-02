@@ -1,0 +1,30 @@
+# T733. H2: a clear that finds nothing is not said to be saved — Blocked
+
+- **Why:** ADR 0032 H2 (Q-E24, Q-E25); the independent code review of H2 (2027-01-02), written in the chain's 5 in `plans/h2-chain.md`. The chain's 2 asks that what the engine finds is compared with what the write's reading found, and that it refuses when they differ. For single values, lists of texts and texts in languages this is only done when a copy is made. When RawStride finds nothing to change, no copy is made, and the write ends as `Unchanged` without a word.
+- **The user notices:** a cleared rating or keyword list is really gone after the save, or RawStride says that it could not be saved. Today the save can look successful while the value is still in the file, and it is back when the folder is read again.
+- **What must never happen:** a save that did not do what the user asked is told as done; another program's change is overwritten; a second property is written beside the old one.
+- **Crates:** `rawstride-metadata`. **Files:** `src/sidecar_write.rs`, `src/sidecar_settle.rs`, `src/safe_write.rs`, `src/sidecar_write/tests.rs`, `src/sidecar_write/takeover_tests.rs`, `src/safe_write/meanwhile_tests.rs`, `docs/test-inventory.md`. Not all of them need to change.
+- **What:**
+  1. **A clear that RawStride does not find.** When the write's reading had a value for a property that is to be cleared, and the engine finds no such property in the sidecar, or there is no sidecar, RawStride refuses and ExifTool makes the write, as after any other refusal. The result and what the user is told are then the same as with ExifTool as the writer. It comes up when:
+     - the sidecar has the value in a form that ExifTool reads and the engine does not: a name in another letter case (`xmp:rating`), or a namespace address without its last slash (`http://ns.adobe.com/xap/1.0`, `http://purl.org/dc/elements/1.1`). ExifTool then makes the change with a warning, which the safe write does not accept, so the save fails and says so;
+     - the value comes from the RAW file itself, such as stars set in the camera, and there is no sidecar. `known-limits.md` ("Stars set in the camera") says that the key 0 then fails with a message; since T731 it ends without one.
+  2. **A sidecar that changed meanwhile.** Before a write that had something to do ends as `Unchanged`, the sidecar is compared with the bytes that the engine used, in the same way as just before a replace. If it differs, has gone or has appeared, the write starts over once, and fails the second time, as today (Q-E25, Q-E35). This holds for a clear, and for a value that the older bytes had already: the sidecar had 5 stars, another program saves 3, and the user sets 5. A sidecar that cannot be read again is a failure, as it is there.
+  3. **No second property.** When ExifTool reads a property that is to be set from the old sidecar and the engine did not find it there, RawStride's copy is refused. Today setting 5 stars beside `xmp:rating` 3 leaves both in the file.
+  4. **What does not change:** a part of a change that is absent without the value being so (a position without altitude, a rating without `xmp:RatingPercent`) is no reason to refuse. A write with no arguments ends as today, without the sidecar being read. A value that is in the sidecar already and a sidecar that is the same give `Unchanged`, without a copy and without a note. Writes by ExifTool, and JPEG, TIFF and DNG, are as before.
+- **Edge cases:** a clear together with another change, where a copy is made; keywords with `lr:hierarchicalSubject`; a position, also when only Location Created has it; a corrected capture time; a template that clears a field; a batch where some images have the value and some do not (an image without the value has nothing to do, and is not told as failed); the import's writes.
+- **Tests to add:**
+  - Each form of point 1, for a rating, for keywords and for a text in languages, cleared alone and together with another change: the value is gone from the file, or the write fails and the sidecar has its old bytes. It is never `Unchanged`.
+  - A clear without a sidecar, when the value comes from the RAW file: the same result with both writers. If no small RAW file with a value of its own is among the test files, the values are made by hand in the test; say so in the report.
+  - Point 2 at each of the three: changed, removed, appeared; once, where the second attempt does what the user asked on top of the other program's values, and twice, where it fails.
+  - Point 3 for a rating: the old sidecar is unchanged, and the write fails as with ExifTool as the writer.
+  - Point 4: each of its cases.
+  - `nothing_to_do_changes_nothing` in `sidecar_write/tests.rs` gives a clear of a value that is not there and expects `Unchanged`. It may change only as points 1 and 2 require; say how in the report. No other expected result changes.
+- **Not in this task:** letting the engine understand these forms, or letting the safe write accept ExifTool's warning, so that the clear is saved; any new text in the program; showing the camera's stars (`backlog.md`).
+- **Rules:** `AGENTS.md` §3, §4 (ExifTool's source is not opened), §5; `docs/TESTING.md` §4.8 and §9. No new dependency. The work is on `h2/keep-unknown-details`, as for T724–T732.
+- **Done when:** `.\tools\check.ps1` is all OK on Windows, an independent code review has read the diff (`reviewing.md` §8: the safe write), and `git status` shows only the files above and this task's file.
+
+## Log
+
+| Date | Status | Note |
+|---|---|---|
+| 2027-01-02 | Blocked | Written by the reviewer from the independent review of H2 and the code. The review's finding was read in the code (`make` and `write_made` in `sidecar_write.rs`, `start_over_once` in `edit.rs`) and not yet shown by a test. ExifTool 13.68 was tried on made-up sidecars: it reads all three forms of point 1, and clears and sets them with the warning "[minor] Fixed incorrect …". Added by the reviewer: the value from the RAW file itself, and a set value that the older bytes had already. The owner asked for the task (2027-01-02). Waits for its cold read |

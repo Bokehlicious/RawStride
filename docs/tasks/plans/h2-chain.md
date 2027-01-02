@@ -155,7 +155,7 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    - A caught panic in the engine counts as a refusal (Q-E15).
    - Tests: a failure at each step leaves the sidecar as it was; a sidecar changed, removed or added between the
      reading and the replace, once and twice; a wrong value from the engine is refused; four writes at once; the upper-case `.XMP` keeps its name.
-5. **Both writers compared, on real sidecars** (T732, open 2027-01-02: the tests, with Q-E33's count of the owner's sidecars in them; the owner runs them on the real files after it). The golden tests run with both writers and expect the same
+5. **Both writers compared, on real sidecars** (T732, done 2027-01-02: the tests, with Q-E33's count of the owner's sidecars in them; the owner runs them on the real files after it). The golden tests run with both writers and expect the same
    answers. An ignored test takes the sidecars in `PW_TESTDATA`: it reads them, writes only to copies in a
    temporary folder, and lists where the two writers differ (Q-E29).
    From T692: it also counts the sidecars the engine refuses, by reason. Some sound but unusual frames are refused, for
@@ -170,7 +170,18 @@ Built on (read in the code, 2026-12-23, `feature/gui-workspace` 68aaa88):
    `sidecar_writer = exiftool`, until this part is done. Times of writes to RAW files measured before T731 (such as those of
    `timing_of_apply_to_marked_in_folder_and_catalog_tabs`) are of ExifTool's writing.
 
-   Then an independent code review (the safe write is changed), with the owner's yes, and the owner's hand
+   From T732, for the owner's run: a place with nothing but unknown details, which is not itself changed, is kept by RawStride
+   and lost by ExifTool. It is not in the note, so the comparison lists it as a difference; it is no fault. After a refusal,
+   ExifTool as the chosen writer changes a place that is otherwise left (Q-E40): such lines are marked. The count does not show
+   sidecars between the writer's limit (8 MB) and the engine's (64 MB); the comparison shows those it takes, as refused.
+
+   **The independent code review** (2027-01-02, T724 to T732 at e361e30, by an agent that had not written the code, with the
+   owner's yes): no way found to lose or half-write a sidecar, overwrite another program's change, write a RAW file or write
+   twice after a failure. One fault: a clear that finds nothing in the sidecar ends as saved though the value is still there;
+   and a smaller one with the same cause, a second rating beside `xmp:rating`. Both are in **T733**, which comes before a
+   release. Not read by it: `takeover_tests.rs`, `meanwhile_tests.rs` and the tests of the settling, the changes and the engine.
+
+   Then the owner's hand
    check on copies: a rating, a label, a rotation, a title and keywords, a corrected capture time and a
    template on RAW files whose sidecars come from DxO PhotoLab and from Photo Mechanic, then read again in those
    programs; a RAW file without a sidecar; and one `latency.ps1` run.
