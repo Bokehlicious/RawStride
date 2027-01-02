@@ -41,11 +41,15 @@ the MSI), and writes `SHA256SUMS.txt` (both files) and `release-notes.md` (from 
 section `<name>`) in `target\dist\`. The release workflow
 `.github/workflows/release.yml` runs it on a `v*` tag; a local run rebuilds `target\release\`.
 
-The hooks in `git-hooks/` refuse tool attribution in commit messages. Add new wording to
-`git-hooks/attribution-patterns.txt` with a test message in `git-hooks/test-messages/`. Run
+The hooks in `git-hooks/` refuse tool attribution in commit messages, and a tool as a commit's
+author or committer. Add new wording to `git-hooks/attribution-patterns.txt` with a test message in
+`git-hooks/test-messages/`, and a new tool's name or address to `git-hooks/identity-patterns.txt`.
+A Claude Code session started in this repository sets the hooks itself (`.claude/settings.json`,
+which also turns off the tool's own attribution lines). Otherwise run
 `powershell -ExecutionPolicy Bypass -File .\tools\install-git-hooks.ps1` once per clone. It sets
 `core.hooksPath` to `tools/git-hooks` in the shared configuration for all worktrees. Git then uses
 these hooks in place of the original `.git/hooks/pre-push`. A worktree whose checkout lacks
 `tools/git-hooks` runs no hooks. Run `git config --unset core.hooksPath` to undo the setting.
-`git commit --no-verify` skips the commit-msg hook, and the pre-push hook checks the maintainer's
-own commits that are absent from all remotes for tool attribution before a push.
+`git commit --no-verify` skips the commit-msg hook. Before a push, the pre-push hook checks the
+commits that are absent from all remotes: every one for a tool as author or committer, and the
+maintainer's own for tool attribution in the message.

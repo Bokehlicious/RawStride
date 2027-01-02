@@ -1,14 +1,32 @@
 #!/bin/sh
 
-pattern_file=$(dirname "$0")/attribution-patterns.txt
-if [ ! -r "$pattern_file" ]; then
-    printf 'commit-msg: cannot read %s\n' "$pattern_file" >&2
-    exit 1
-fi
-if ! patterns=$(grep -Ev '^[[:space:]]*(#|$)' "$pattern_file"); then
-    printf 'commit-msg: no usable patterns in %s\n' "$pattern_file" >&2
-    exit 1
-fi
+# The patterns in a file beside this one.
+patterns_in() {
+    file=$(dirname "$0")/$1
+    if [ ! -r "$file" ]; then
+        printf 'commit-msg: cannot read %s\n' "$file" >&2
+        return 1
+    fi
+    if ! grep -Ev '^[[:space:]]*(#|$)' "$file"; then
+        printf 'commit-msg: no usable patterns in %s\n' "$file" >&2
+        return 1
+    fi
+}
+patterns=$(patterns_in attribution-patterns.txt) || exit 1
+identities=$(patterns_in identity-patterns.txt) || exit 1
+
+# Git says here who the commit will have, also with --author.
+author=$(git var GIT_AUTHOR_IDENT) || exit 1
+committer=$(git var GIT_COMMITTER_IDENT) || exit 1
+printf '%s\n%s\n' "$author" "$committer" | grep -Ei -e "$identities" >&2
+case $? in
+    0)
+        printf '%s\n' 'commit-msg: a tool may not be the author or the committer (docs/tasks/reviewing.md 2.4). Set user.name and user.email to the owner'\''s, as in git log.' >&2
+        exit 1
+        ;;
+    1) ;;
+    *) exit 1 ;;
+esac
 
 # Git can leave comments and a verbose diff in the file it passes to this hook.
 message=$(awk '

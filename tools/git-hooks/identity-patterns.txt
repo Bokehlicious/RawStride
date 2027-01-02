@@ -1,0 +1,8 @@
+# Who may not stand as author or committer, as "Name <address>". A person who is called Claude is not stopped.
+# Addresses of the tools' makers.
+@([a-z0-9-]+\.)*(anthropic\.com|claude\.com|claude\.ai|openai\.com|chatgpt\.com|cursor\.com|cursor\.sh)>
+# A tool's name alone, or with what follows it in a product or a model.
+^[[:space:]]*(claude|codex|chatgpt|copilot|gemini|cursor)([[:space:]-]+(code|cli|agent|bot|ai|opus|sonnet|haiku|fable|pro|flash|[0-9][0-9.]*))*[[:space:]]*<
+^[[:space:]]*(github[[:space:]]+copilot|openai|anthropic)\b
+# The accounts of tools on GitHub.
+\b(claude|codex|copilot|gemini|cursor)[a-z-]*\[bot\]
