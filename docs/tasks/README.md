@@ -91,7 +91,7 @@ names another file. Finished tasks are in `done/`; reading them is not needed to
 
 | Task | Title | Status |
 |---|---|---|
-| [T732](T732-both-writers-compared.md) | H2: both writers compared, and the sidecars counted | Open |
+| [T732](T732-both-writers-compared.md) | H2: both writers compared, and the sidecars counted | Ready for review |
 
 ## Writing a task (owner and reviewer)
 

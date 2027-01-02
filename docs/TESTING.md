@@ -91,6 +91,16 @@ The external test dataset is configured through `PW_TESTDATA`.
 
 Tests that require this dataset must be clearly reported as skipped or unavailable when it is missing.
 
+**A folder's own sidecars** (ADR 0032 Q-E29, Q-E33). Two ignored tests in
+`crates/rawstride-metadata/tests/sidecar_writers.rs` go through the folder in `PW_SIDECAR_DIR`, or in
+`PW_TESTDATA` when that is not set, with its subfolders: `count_of_the_sidecars_in_a_folder` counts
+what there is in the sidecars, and `both_writers_on_the_sidecars_in_a_folder` lets ExifTool and
+RawStride write copies of at most 200 of them and compares the results. They only read there; every
+copy is in a temporary folder. They print names of programs and properties, numbers and kinds of
+reasons, and number the files. With `PW_SIDECAR_VALUES=1` they also print the files' paths inside the
+folder, and the comparison the values that differ: that output stays on the computer and is not passed
+on. They are run by hand, by name (§5).
+
 ### 4.5 External Tool Tests
 
 Tests requiring ExifTool must verify that ExifTool is available.
@@ -146,12 +156,16 @@ There are two runs of `.\tools\check.ps1` (`AGENTS.md` §5, `docs/building.md`):
   It builds with the `opt-checked` profile (`opt-level = 3` with `debug-assertions` and
   `overflow-checks` kept, owner, 2026-12-05) in `target\opt-checked\`, so its first run builds
   the workspace again. It skips time measurements and Recycle Bin tests by name using the list in
-  `check.ps1`. A skipped test is not a passed test (§6). Run time measurements by hand with
+  `check.ps1`, and the two tests of a folder's own sidecars (§4.4), since they can take long. A
+  skipped test is not a passed test (§6). Run time measurements by hand with
   `cargo test --workspace --release -- --ignored --nocapture <name>` (§4.6). Without `--nocapture`,
   a passing test's numbers are hidden. The `the_filter_read_of_a_real_folder` test also needs
   `PW_FILTER_TIMING_DIR` or `PW_TESTDATA`. Run Recycle Bin tests by hand during review with
-  `cargo test --workspace -- --ignored <name>` (ADR 0018 B-Q15). Add new ignored tests of either
-  kind to the list in the same task.
+  `cargo test --workspace -- --ignored <name>` (ADR 0018 B-Q15). Run the two tests of a folder's own
+  sidecars by hand, with `PW_SIDECAR_DIR` or `PW_TESTDATA` set and one at a time, with
+  `cargo test --workspace -- --ignored --nocapture <name>`, where the name is
+  `count_of_the_sidecars_in_a_folder` or `both_writers_on_the_sidecars_in_a_folder`. Add new ignored
+  tests of any of these kinds to the list in the same task.
 
 Performance measurements (§4.6) and manual acceptance checks (§4.7) are done separately.
 

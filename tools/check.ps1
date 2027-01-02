@@ -329,7 +329,8 @@ try {
     $testArguments = @('test', '--workspace', '--no-fail-fast')
     if ($Ignored) {
         # Skip time measurements run by hand with --release and Recycle Bin tests run by hand
-        # in the review (ADR 0018 B-Q15).
+        # in the review (ADR 0018 B-Q15), and the two that go through a folder's own sidecars, run
+        # by hand because they can take long (ADR 0032 Q-E29).
         $skippedIgnoredTests = @(
             'timing_of_white_balance'
             'timing_of_exposure'
@@ -372,6 +373,8 @@ try {
             'timing_of_a_delete_of_10000_images_in_1000_folders'
             'timing_of_a_delete_of_20000_images_in_2000_folders'
             'timing_of_a_delete_of_100_images_in_the_recycle_bin'
+            'count_of_the_sidecars_in_a_folder'
+            'both_writers_on_the_sidecars_in_a_folder'
         )
         $testArguments += @('--profile', 'opt-checked', '--', '--ignored')
         foreach ($name in $skippedIgnoredTests) {

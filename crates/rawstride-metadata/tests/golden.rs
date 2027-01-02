@@ -1,5 +1,8 @@
 //! Golden answers through the ExifTool metadata backend (ADR 0032 H1a–H1b).
 //! Set PW_GOLDEN_UPDATE=1 to regenerate the expected text for the tests being run.
+//!
+//! Every write of a manufacturer RAW is made once with ExifTool and once with RawStride, against
+//! the same expected text (ADR 0032 H2, T732). Only ExifTool's answer is ever saved as expected.
 #![cfg(windows)]
 
 use std::collections::{BTreeMap, HashMap};
@@ -16,7 +19,7 @@ use rawstride_metadata::template_file::TemplateFile;
 use rawstride_metadata::value::{LangAlt, Value};
 use rawstride_metadata::{
     BackendFactory, ExifTool, ExifToolFactory, FolderValues, MetadataBackend, Rating, RatingChange,
-    WriteError, reads_focus_point, supports_sidecar,
+    SidecarWriter, WriteError, reads_focus_point, supports_sidecar,
 };
 use serde_json::Value as Json;
 
@@ -124,9 +127,15 @@ impl Drop for Scratch {
 }
 
 fn expect(name: &str, actual: &str) {
+    expect_from(SidecarWriter::ExifTool, name, actual);
+}
+
+/// What RawStride wrote is compared also when the expected texts are made anew.
+fn expect_from(writer: SidecarWriter, name: &str, actual: &str) {
     let path = golden_dir().join("expected").join(format!("{name}.txt"));
     let actual = format!("{actual}\n");
-    if std::env::var("PW_GOLDEN_UPDATE").as_deref() == Ok("1") {
+    if writer == SidecarWriter::ExifTool && std::env::var("PW_GOLDEN_UPDATE").as_deref() == Ok("1")
+    {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, actual).unwrap();
         return;
@@ -139,7 +148,7 @@ fn expect(name: &str, actual: &str) {
     });
     assert!(
         expected == actual,
-        "golden answer differs in {}\nExpected:\n{expected}\nActual:\n{actual}",
+        "{writer:?}: golden answer differs in {}\nExpected:\n{expected}\nActual:\n{actual}",
         path.display(),
     );
 }
@@ -185,8 +194,39 @@ fn listing(tool: &mut ExifTool, path: &Path, scratch: &Scratch) -> String {
     )
 }
 
+/// Each file with who is to write it: a manufacturer RAW with both, ExifTool first.
+fn with_writers<'a>(names: &[&'a str]) -> Vec<(&'a str, SidecarWriter)> {
+    let writers = |name: &&'a str| {
+        let name = *name;
+        let own = supports_sidecar(Path::new(name)).then_some((name, SidecarWriter::RawStride));
+        std::iter::once((name, SidecarWriter::ExifTool)).chain(own)
+    };
+    names.iter().flat_map(writers).collect()
+}
+
+/// A folder for one write.
+fn write_folder(operation: &str, name: &str, writer: SidecarWriter) -> Scratch {
+    Scratch::new(&format!("{operation}-{name}-{writer:?}"))
+}
+
+fn options(writer: SidecarWriter) -> EditOptions {
+    EditOptions {
+        writer,
+        ..EditOptions::default()
+    }
+}
+
+/// The write was made by the one who was to make it.
+fn assert_writer(backend: &mut dyn MetadataBackend, writer: SidecarWriter, name: &str) {
+    let note = backend.take_write_note();
+    let note = note.unwrap_or_else(|| panic!("{name}, {writer:?}: no note"));
+    assert_eq!(note.writer, Some(writer), "{name}");
+    assert_eq!(note.refusal, None, "{name}, {writer:?}");
+}
+
 fn expect_write(
     tool: &mut ExifTool,
+    writer: SidecarWriter,
     scratch: &Scratch,
     image: &Path,
     operation: &str,
@@ -206,7 +246,7 @@ fn expect_write(
         )
         .unwrap();
     }
-    expect(&format!("{}.{operation}", file_name(image)), &text);
+    expect_from(writer, &format!("{}.{operation}", file_name(image)), &text);
 }
 
 #[test]
@@ -299,78 +339,90 @@ fn new_rating() -> Rating {
 
 #[test]
 fn write_rating() {
-    let scratch = Scratch::new("write-rating");
     let mut backend = backend();
     let mut listing = listing_tool();
-    let journal = scratch.journal();
-    for name in IMAGES {
+    for (name, writer) in with_writers(IMAGES) {
+        let scratch = write_folder("write-rating", name, writer);
+        let journal = scratch.journal();
         let image = scratch.copy(name);
         let mut report = backend
             .write_rating_safely(
                 &image,
                 &RatingChange::of_both(new_rating()),
-                &EditOptions::default(),
+                &options(writer),
                 &NoImageCheck,
                 &journal,
             )
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            .unwrap_or_else(|error| panic!("{name}, {writer:?}: {error}"));
         assert!(
             matches!(report, WriteReport::Written { .. }),
             "{name}: {report:?}"
         );
+        assert_writer(&mut *backend, writer, name);
         scratch.normalize_write(&mut report);
-        expect_write(&mut listing, &scratch, &image, "write_rating", &report);
+        expect_write(
+            &mut listing,
+            writer,
+            &scratch,
+            &image,
+            "write_rating",
+            &report,
+        );
     }
 }
 
 #[test]
 fn write_orientation() {
-    let scratch = Scratch::new("write-orientation");
     let mut backend = backend();
     let mut listing = listing_tool();
-    let journal = scratch.journal();
-    for name in IMAGES {
+    for (name, writer) in with_writers(IMAGES) {
+        let scratch = write_folder("write-orientation", name, writer);
+        let journal = scratch.journal();
         let image = scratch.copy(name);
         let mut report = backend
-            .write_orientation_safely(&image, 8, &EditOptions::default(), &NoImageCheck, &journal)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            .write_orientation_safely(&image, 8, &options(writer), &NoImageCheck, &journal)
+            .unwrap_or_else(|error| panic!("{name}, {writer:?}: {error}"));
         assert!(
             matches!(report, WriteReport::Written { .. }),
             "{name}: {report:?}"
         );
+        assert_writer(&mut *backend, writer, name);
         scratch.normalize_write(&mut report);
-        expect_write(&mut listing, &scratch, &image, "write_orientation", &report);
+        expect_write(
+            &mut listing,
+            writer,
+            &scratch,
+            &image,
+            "write_orientation",
+            &report,
+        );
     }
 }
 
 #[test]
 fn write_capture_time() {
-    let scratch = Scratch::new("write-capture-time");
     let mut backend = backend();
     let mut listing = listing_tool();
-    let journal = scratch.journal();
     let change = CaptureTimeChange {
         expected: CAPTURE_TIME.into(),
         shift_seconds: 90,
         zone_minutes: None,
     };
-    for name in ["full.jpg", "raw.ARW"] {
+    for (name, writer) in with_writers(&["full.jpg", "raw.ARW"]) {
+        let scratch = write_folder("write-capture-time", name, writer);
+        let journal = scratch.journal();
         let image = scratch.copy(name);
         let report = backend
-            .write_capture_time_safely(
-                &image,
-                &change,
-                &EditOptions::default(),
-                &NoImageCheck,
-                &journal,
-            )
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            .write_capture_time_safely(&image, &change, &options(writer), &NoImageCheck, &journal)
+            .unwrap_or_else(|error| panic!("{name}, {writer:?}: {error}"));
         assert!(
             matches!(report, CaptureTimeReport::Written { .. }),
             "{name}: {report:?}"
         );
+        assert_writer(&mut *backend, writer, name);
         expect_write(
             &mut listing,
+            writer,
             &scratch,
             &image,
             "write_capture_time",
@@ -389,10 +441,8 @@ fn set(property: &str, value: Value) -> Edit {
 
 #[test]
 fn write_edits() {
-    let scratch = Scratch::new("write-edits");
     let mut backend = backend();
     let mut listing = listing_tool();
-    let journal = scratch.journal();
     let edits = [
         set(
             "dc:title",
@@ -411,47 +461,52 @@ fn write_edits() {
             field: None,
         },
     ];
-    for name in ["full.jpg", "full.tif", "full.dng", "raw.ARW", "empty.jpg"] {
+    for (name, writer) in
+        with_writers(&["full.jpg", "full.tif", "full.dng", "raw.ARW", "empty.jpg"])
+    {
+        let scratch = write_folder("write-edits", name, writer);
+        let journal = scratch.journal();
         let image = scratch.copy(name);
         let mut report = backend
-            .write_edits_safely(
-                &image,
-                &edits,
-                &EditOptions::default(),
-                &NoImageCheck,
-                &journal,
-            )
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            .write_edits_safely(&image, &edits, &options(writer), &NoImageCheck, &journal)
+            .unwrap_or_else(|error| panic!("{name}, {writer:?}: {error}"));
         assert!(
             matches!(report.report, WriteReport::Written { .. }),
             "{name}: {report:?}"
         );
+        assert_writer(&mut *backend, writer, name);
         scratch.normalize_write(&mut report.report);
-        expect_write(&mut listing, &scratch, &image, "write_edits", &report);
+        expect_write(
+            &mut listing,
+            writer,
+            &scratch,
+            &image,
+            "write_edits",
+            &report,
+        );
         if name == "full.jpg" {
             let before = fs::read(&image).unwrap();
             let report = backend
-                .write_edits_safely(
-                    &image,
-                    &edits,
-                    &EditOptions::default(),
-                    &NoImageCheck,
-                    &journal,
-                )
+                .write_edits_safely(&image, &edits, &options(writer), &NoImageCheck, &journal)
                 .unwrap();
             assert_eq!(report.report, WriteReport::Unchanged);
             assert_eq!(fs::read(&image).unwrap(), before);
-            expect_write(&mut listing, &scratch, &image, "write_edits_again", &report);
+            expect_write(
+                &mut listing,
+                writer,
+                &scratch,
+                &image,
+                "write_edits_again",
+                &report,
+            );
         }
     }
 }
 
 #[test]
 fn apply_template_file() {
-    let scratch = Scratch::new("apply-template-file");
     let mut backend = backend();
     let mut listing = listing_tool();
-    let journal = scratch.journal();
     let template = TemplateFile::new(
         vec![
             (
@@ -462,24 +517,28 @@ fn apply_template_file() {
         ],
         vec!["dc:subject".into()],
     );
-    for name in ["full.jpg", "raw.ARW"] {
+    for (name, writer) in with_writers(&["full.jpg", "raw.ARW"]) {
+        let scratch = write_folder("apply-template-file", name, writer);
+        let journal = scratch.journal();
         let image = scratch.copy(name);
         let mut report = backend
             .apply_template_file_safely(
                 &image,
                 &template,
-                &EditOptions::default(),
+                &options(writer),
                 &NoImageCheck,
                 &journal,
             )
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            .unwrap_or_else(|error| panic!("{name}, {writer:?}: {error}"));
         assert!(
             matches!(report.report, WriteReport::Written { .. }),
             "{name}: {report:?}"
         );
+        assert_writer(&mut *backend, writer, name);
         scratch.normalize_write(&mut report.report);
         expect_write(
             &mut listing,
+            writer,
             &scratch,
             &image,
             "apply_template_file",
@@ -490,10 +549,10 @@ fn apply_template_file() {
 
 #[test]
 fn read_only_write() {
-    let scratch = Scratch::new("read-only-write");
     let mut backend = backend();
-    let journal = scratch.journal();
-    for name in ["full.jpg", "raw.ARW"] {
+    for (name, writer) in with_writers(&["full.jpg", "raw.ARW"]) {
+        let scratch = write_folder("read-only-write", name, writer);
+        let journal = scratch.journal();
         let image = scratch.copy(name);
         let target = if supports_sidecar(&image) {
             image.with_extension("xmp")
@@ -509,7 +568,7 @@ fn read_only_write() {
         let result = backend.write_rating_safely(
             &image,
             &RatingChange::of_both(new_rating()),
-            &EditOptions::default(),
+            &options(writer),
             &NoImageCheck,
             &journal,
         );
@@ -527,7 +586,8 @@ fn read_only_write() {
         assert_eq!(kind, WriteError::ReadOnly);
         assert_eq!(fs::read(image).unwrap(), before_image);
         assert_eq!(fs::read(target).unwrap(), before_target);
-        expect(
+        expect_from(
+            writer,
             &format!("{name}.read_only_write"),
             &format!("Write {{\n    stage: {stage:#?},\n    kind: {kind:#?},\n}}"),
         );
